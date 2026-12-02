@@ -126,6 +126,31 @@ def test_a_non_gemm_op_has_no_built_in_starting_kernel(tmp_path: Path):
         workspace.builtin_starting_kernel(schema, root)
 
 
+def test_an_op_with_kept_starting_kernel_files_starts_from_them(tmp_path: Path):
+    root = install_aklr(tmp_path / "aklr")
+    schema = load(write_schema(root, schema_payload("mqa_demo", op_type="mqa_logits")))
+    files = workspace.builtin_starting_kernel(schema, root)
+    assert (
+        "def run(*, q, kv, kv_scales, weights, cu_starts, cu_ends, logits, no_values=None):"
+        in files["kernel.py"]
+    )
+    for name, text in files.items():
+        compile(text, name, "exec")
+
+
+def test_a_kernel_is_delivered_to_the_op_folder_its_schema_is_kept_in(tmp_path: Path):
+    root = install_aklr(tmp_path / "aklr")
+    inside = root / "aklr/plugins/sglang/layers/mqa_logits/impls/triton/demo/0123456789abcdef.json"
+    inside.parent.mkdir(parents=True)
+    kept = write_schema(root, schema_payload())
+    inside.write_text(kept.read_text(encoding="utf-8"), encoding="utf-8")
+    assert workspace.op_dir_in(root, load(inside)) == "aklr/plugins/sglang/layers/mqa_logits"
+    outside = tmp_path / "regimes/gemm/impls/triton/demo/small_m.json"
+    outside.parent.mkdir(parents=True)
+    outside.write_text(kept.read_text(encoding="utf-8"), encoding="utf-8")
+    assert workspace.op_dir_in(root, load(outside)) == "aklr/plugins/aiter/provider/gemm"
+
+
 def test_a_scaled_gemm_has_no_built_in_starting_kernel(tmp_path: Path):
     root = install_aklr(tmp_path / "aklr")
     payload = schema_payload()

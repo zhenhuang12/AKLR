@@ -228,6 +228,27 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={},
         layout_variant_name="row_major",
     ),
+    # the DSA indexer's prefill logits shrunk: 16 heads (32 on GLM-5.2), keys past one 256-column
+    # step; FN as gfx950 holds the queries and keys, FNUZ as gfx942 does
+    *(
+        PointSpec(
+            contract_id="fp8_mqa_logits@1.0",
+            axes={"n_q": 8, "n_k": 300, "n_cols": 512, "n_heads": 16},
+            dtypes={
+                "q": fp8,
+                "kv": fp8,
+                "kv_scales": "float32",
+                "weights": "float32",
+                "cu_starts": "int32",
+                "cu_ends": "int32",
+                "logits": "float32",
+                "no_values": "float32",
+            },
+            attrs={},
+            layout_variant_name="row_major",
+        )
+        for fp8 in ("float8_e4m3fn", "float8_e4m3fnuz")
+    ),
     # the DSA indexer's top-k over a short pool: two sequences, rows above and below topk
     PointSpec(
         contract_id="dsa_topk_transform@1.0",

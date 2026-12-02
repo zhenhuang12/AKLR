@@ -19,6 +19,7 @@ from pathlib import Path
 from .schema import Schema
 
 ASSETS = Path(__file__).resolve().parent / "assets"
+STARTING_KERNELS = ASSETS / "starting_kernels"
 
 # KernelForge keeps its state in forge_experiments/ and stops at the next round when .stop appears; neither may
 # count as a change to the workspace.
@@ -116,10 +117,16 @@ def read_starting_kernel(path: Path) -> dict[str, str]:
 
 
 def builtin_starting_kernel(schema: Schema, aklr_root: Path) -> dict[str, str]:
-    """A plain gemm schema's starting kernel: torch writes the product into the preallocated output. Any other
-    schema needs --starting-kernel: torch does not compute it, and a kernel calling AKLR's baseline fails the
-    audit (SA5)."""
-    no_builtin = f"{schema.name}: only a plain gemm has a built-in starting kernel; pass --starting-kernel"
+    """A plain gemm schema's starting kernel: torch writes the product into the preallocated output; an op with a
+    directory under STARTING_KERNELS starts from its files. Any other schema needs --starting-kernel: torch does
+    not compute it, and a kernel calling AKLR's baseline fails the audit (SA5)."""
+    no_builtin = (
+        f"{schema.name}: only a plain gemm and the ops of {STARTING_KERNELS.name}/ have a built-in starting "
+        "kernel; pass --starting-kernel"
+    )
+    # An op whose starting kernel is kept as files: STARTING_KERNELS/<op_type>/, kernel.py among them.
+    if (STARTING_KERNELS / schema.op_type / "kernel.py").is_file():
+        return read_starting_kernel(STARTING_KERNELS / schema.op_type)
     if schema.op_type != "gemm":
         raise StartingKernelError(no_builtin)
     # The keyword arguments AKLR calls the entry with.
@@ -190,6 +197,15 @@ def program_md(schema: Schema, *, aklr_root: Path, language: str, anchor: str, s
     )
 
 
+def op_dir_in(aklr_root: Path, schema: Schema) -> str:
+    """The op folder a delivered kernel goes to, relative to the checkout: the schema file's own when it is kept
+    in the checkout, any plugin's; else the aiter provider's op of that name, a schema file kept outside."""
+    folder = schema.path.parents[3]
+    if folder.is_relative_to(aklr_root.resolve()):
+        return folder.relative_to(aklr_root.resolve()).as_posix()
+    return f"aklr/plugins/aiter/provider/{schema.op_dir}"
+
+
 def materialize(
     schema: Schema,
     root: Path,
@@ -213,7 +229,7 @@ def materialize(
         {
             "AKLR_ROOT": str(aklr_root),
             "SCHEMA_JSON": str(run.schema_json),
-            "OP_DIR": schema.op_dir,
+            "OP_DIR": op_dir_in(aklr_root, schema),
             "LANGUAGE": language,
             "VALIDATE_DIR": str(run.validate_dir),
         },
