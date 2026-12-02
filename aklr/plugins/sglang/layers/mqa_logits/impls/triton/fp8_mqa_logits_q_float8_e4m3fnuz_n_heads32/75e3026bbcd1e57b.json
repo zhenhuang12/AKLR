@@ -1,0 +1,179 @@
+{
+  "schema_version": 5,
+  "name": "fp8_mqa_logits_q_float8_e4m3fnuz_n_heads32",
+  "contract_id": "fp8_mqa_logits@1.0",
+  "description": "The DSA indexer's prefill logits: for query row r and key c in [cu_starts[r], cu_ends[r]), logits[r, c] = kv_scales[c] * sum over heads h of weights[r, h] * relu(q[r, h] . kv[c]), written in place; logits outside a row's window keep their values.",
+  "op_type": "mqa_logits",
+  "axes": {
+    "n_q": {
+      "type": "var",
+      "description": "Query rows, every request's back to back."
+    },
+    "n_k": {
+      "type": "var",
+      "description": "Keys, every request's back to back."
+    },
+    "n_cols": {
+      "type": "var",
+      "description": "Logits per row: the keys rounded up as aiter allocates them."
+    },
+    "n_heads": {
+      "type": "const",
+      "value": 32,
+      "description": "Indexer heads."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "q": {
+      "shape": [
+        "n_q",
+        "n_heads",
+        128
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Each row's query heads."
+    },
+    "kv": {
+      "shape": [
+        "n_k",
+        128
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "The keys, one fp8 row each."
+    },
+    "kv_scales": {
+      "shape": [
+        "n_k"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -10,
+        "log2_hi": -3
+      },
+      "description": "Each key's fp32 scale, positive: aiter applies it before relu."
+    },
+    "weights": {
+      "shape": [
+        "n_q",
+        "n_heads"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Each row's per-head weights."
+    },
+    "cu_starts": {
+      "shape": [
+        "n_q"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "int_range",
+        "lo": 0,
+        "hi": 0,
+        "distinct": false
+      },
+      "description": "Each row's first key."
+    },
+    "cu_ends": {
+      "shape": [
+        "n_q"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "int_range",
+        "lo": "n_k",
+        "hi": "n_k",
+        "distinct": false
+      },
+      "description": "Each row's end: its first key past the window."
+    },
+    "logits": {
+      "shape": [
+        "n_q",
+        "n_cols"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "The rows' logits, written in place inside each row's window."
+    }
+  },
+  "outputs": {
+    "no_values": {
+      "shape": [0],
+      "dtype": "float32",
+      "description": "No values: the op's one result is logits, and a contract declares an output."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_q": 4096,
+        "n_k": 131072,
+        "n_cols": 131072
+      }
+    },
+    {
+      "axes": {
+        "n_q": 8192,
+        "n_k": 8192,
+        "n_cols": 8192
+      }
+    },
+    {
+      "axes": {
+        "n_q": 8192,
+        "n_k": 65536,
+        "n_cols": 65536
+      }
+    },
+    {
+      "axes": {
+        "n_q": 8192,
+        "n_k": 131072,
+        "n_cols": 131072
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "requires": {
+      "triton": ">=3.8.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"fp8_mqa_logits in Triton: each program scores R query rows against one chunk of keys, tiles of BK keys\nas the MFMA's M side (kv[BK, D] @ q^T[D, R*H]) so every warp works on distinct (row, head) columns of a tile.\nKeys outside a row's [cu_start, cu_end) window are not written; fp8 is read as the call holds it (FNUZ on gfx942).\"\"\"\n\nimport functools\n\nimport triton\nimport triton.language as tl\n\n\n@triton.jit\ndef _fp8_mqa_logits_kernel(\n    q_ptr,\n    kv_ptr,\n    kv_scales_ptr,\n    weights_ptr,\n    cu_start_ptr,\n    cu_end_ptr,\n    logits_ptr,\n    n_q,\n    n_k,\n    chunk,\n    stride_q_s: tl.int64,\n    stride_kv_s: tl.int64,\n    stride_w_s: tl.int64,\n    stride_logits_s: tl.int64,\n    H: tl.constexpr,\n    D: tl.constexpr,\n    BK: tl.constexpr,\n    R: tl.constexpr,\n):\n    pid_r = tl.program_id(0)\n    pid_c = tl.program_id(1)\n    row0 = pid_r * R\n    rh = tl.arange(0, R * H)\n    rows = row0 + rh // H\n    heads = rh % H\n    rows_ok = rows < n_q\n    dims = tl.arange(0, D)\n    qT = tl.load(\n        q_ptr + rows.to(tl.int64)[None, :] * stride_q_s + heads[None, :] * D + dims[:, None],\n        mask=rows_ok[None, :],\n        other=0.0,\n    )  # [D, R*H]\n    w = tl.load(weights_ptr + rows.to(tl.int64) * stride_w_s + heads, mask=rows_ok, other=0.0).to(tl.float32)\n\n    rr = row0 + tl.arange(0, R)\n    rr_ok = rr < n_q\n    st = tl.maximum(tl.load(cu_start_ptr + rr, mask=rr_ok, other=n_k), 0)\n    en = tl.minimum(tl.load(cu_end_ptr + rr, mask=rr_ok, other=0), n_k)\n    st_min = tl.min(st, 0)\n    en_max = tl.max(en, 0)\n    uniform = (st_min == tl.max(st, 0)) & (tl.min(en, 0) == en_max) & (row0 + R <= n_q)\n    c_lo = pid_c * chunk\n    c_hi = tl.minimum(c_lo + chunk, n_k)\n    lo = tl.maximum(st_min, c_lo)\n    hi = tl.minimum(en_max, c_hi)\n    span = tl.maximum(hi - lo, 0)\n    n_full = span // BK * BK\n\n    keys = tl.arange(0, BK)\n    cols = lo + keys\n    kv_ptrs = kv_ptr + cols.to(tl.int64)[:, None] * stride_kv_s + dims[None, :]\n    sc_ptrs = kv_scales_ptr + cols\n    out_ptrs = logits_ptr + rr.to(tl.int64)[None, :] * stride_logits_s + cols[:, None]  # [BK, R]\n    for _ in tl.range(0, n_full, BK):\n        s = tl.dot(tl.load(kv_ptrs), qT)  # [BK, R*H]\n        s = tl.maximum(s * tl.load(sc_ptrs)[:, None], 0.0) * w[None, :]\n        o = tl.sum(tl.reshape(s, (BK, R, H)), axis=2)  # [BK, R]\n        if uniform:\n            tl.store(out_ptrs, o)\n        else:\n            live = (cols[:, None] >= st[None, :]) & (cols[:, None] < en[None, :]) & rr_ok[None, :]\n            tl.store(out_ptrs, o, mask=live)\n        kv_ptrs += BK * stride_kv_s\n        sc_ptrs += BK\n        out_ptrs += BK\n        cols += BK\n    if n_full < span:\n        in_k = cols < hi\n        s = tl.dot(tl.load(kv_ptrs, mask=in_k[:, None], other=0.0), qT)\n        s = tl.maximum(s * tl.load(sc_ptrs, mask=in_k, other=0.0)[:, None], 0.0) * w[None, :]\n        o = tl.sum(tl.reshape(s, (BK, R, H)), axis=2)\n        live = (cols[:, None] >= st[None, :]) & (cols[:, None] < en[None, :]) & rr_ok[None, :] & in_k[:, None]\n        tl.store(out_ptrs, o, mask=live)\n\n\nROWS = 4\nNUM_WARPS = 4\nTARGET_PROGRAMS = 16 * 608\n\n\n@functools.cache\ndef _config(n_q: int, n_k: int):\n    \"\"\"(BK, num_stages, chunk) for a shape.\"\"\"\n    if n_k >= 65536:\n        return 64, 3, 8192\n    if n_k <= 16384:\n        return 128, 1, 2048\n    BK = 64\n    splits = triton.next_power_of_2(triton.cdiv(TARGET_PROGRAMS, max(triton.cdiv(n_q, ROWS), 1)))\n    chunk = triton.cdiv(triton.cdiv(n_k, splits), BK) * BK\n    return BK, 1, min(max(chunk, 16 * BK), n_k)\n\n\ndef run(*, q, kv, kv_scales, weights, cu_starts, cu_ends, logits, no_values=None):\n    n_q, n_heads, head_size = q.shape\n    n_k = kv.shape[0]\n    BK, num_stages, chunk = _config(n_q, n_k)\n    chunk = max(chunk, 1)\n    grid = (triton.cdiv(n_q, ROWS), max(triton.cdiv(n_k, chunk), 1))\n    _fp8_mqa_logits_kernel[grid](\n        q,\n        kv,\n        kv_scales,\n        weights,\n        cu_starts,\n        cu_ends,\n        logits,\n        n_q,\n        n_k,\n        chunk,\n        q.stride(0),\n        kv.stride(0),\n        weights.stride(0),\n        logits.stride(0),\n        H=n_heads,\n        D=head_size,\n        BK=BK,\n        R=ROWS,\n        num_warps=NUM_WARPS,\n        num_stages=num_stages,\n        matrix_instr_nonkdim=32,\n    )\n    return logits.new_empty(0) if no_values is None else no_values\n"
+      }
+    ]
+  }
+}
