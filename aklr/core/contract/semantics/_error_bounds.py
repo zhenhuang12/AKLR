@@ -96,6 +96,7 @@ _TOLERANCES = {
     DType.BFLOAT16: 1e-2,
     DType.FLOAT16: 1e-2,
     DType.FLOAT8_E4M3FN: 1e-1,
+    DType.FLOAT8_E4M3FNUZ: 1e-1,
     DType.FLOAT8_E5M2: 1e-1,
 }
 

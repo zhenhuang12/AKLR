@@ -46,7 +46,8 @@ HIP_VISIBLE_DEVICES=0 python harness/scripts/forge_task prepare --schema bmm_n12
 ```
 
 It checks the starting kernel with AKLR, records AKLR's baseline times and writes the task into `$RUN`. A plain GEMM
-schema starts from torch. Any other needs `--starting-kernel <kernel.py>`, or `--starting-kernel <dir>` for a kernel
+schema starts from torch, and an op with a directory under `assets/starting_kernels/<op_type>/` from its files. Any
+other needs `--starting-kernel <kernel.py>`, or `--starting-kernel <dir>` for a kernel
 of several files: every `*.py` in the directory, `kernel.py` among them.
 
 **2. Optimize.** Hours, and the agents cost money from here: in the Kimi-K3 runs, about $10 an hour on a GEMM

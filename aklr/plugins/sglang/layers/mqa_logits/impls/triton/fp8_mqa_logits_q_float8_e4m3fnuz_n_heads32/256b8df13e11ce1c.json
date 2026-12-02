@@ -1,0 +1,199 @@
+{
+  "schema_version": 5,
+  "name": "fp8_mqa_logits_q_float8_e4m3fnuz_n_heads32",
+  "contract_id": "fp8_mqa_logits@1.0",
+  "description": "The DSA indexer's prefill logits: for query row r and key c in [cu_starts[r], cu_ends[r]), logits[r, c] = kv_scales[c] * sum over heads h of weights[r, h] * relu(q[r, h] . kv[c]), written in place; logits outside a row's window keep their values.",
+  "op_type": "mqa_logits",
+  "axes": {
+    "n_q": {
+      "type": "var",
+      "description": "Query rows, every request's back to back."
+    },
+    "n_k": {
+      "type": "var",
+      "description": "Keys, every request's back to back."
+    },
+    "n_cols": {
+      "type": "var",
+      "description": "Logits per row: the keys rounded up as aiter allocates them."
+    },
+    "n_heads": {
+      "type": "const",
+      "value": 32,
+      "description": "Indexer heads."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "q": {
+      "shape": [
+        "n_q",
+        "n_heads",
+        128
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Each row's query heads."
+    },
+    "kv": {
+      "shape": [
+        "n_k",
+        128
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "The keys, one fp8 row each."
+    },
+    "kv_scales": {
+      "shape": [
+        "n_k"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -10,
+        "log2_hi": -3
+      },
+      "description": "Each key's fp32 scale, positive: aiter applies it before relu."
+    },
+    "weights": {
+      "shape": [
+        "n_q",
+        "n_heads"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Each row's per-head weights."
+    },
+    "cu_starts": {
+      "shape": [
+        "n_q"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "int_range",
+        "lo": 0,
+        "hi": 0,
+        "distinct": false
+      },
+      "description": "Each row's first key."
+    },
+    "cu_ends": {
+      "shape": [
+        "n_q"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "int_range",
+        "lo": "n_k",
+        "hi": "n_k",
+        "distinct": false
+      },
+      "description": "Each row's end: its first key past the window."
+    },
+    "logits": {
+      "shape": [
+        "n_q",
+        "n_cols"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "The rows' logits, written in place inside each row's window."
+    }
+  },
+  "outputs": {
+    "no_values": {
+      "shape": [0],
+      "dtype": "float32",
+      "description": "No values: the op's one result is logits, and a contract declares an output."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_q": 2048,
+        "n_k": 524288,
+        "n_cols": 524288
+      }
+    },
+    {
+      "axes": {
+        "n_q": 2048,
+        "n_k": 1048576,
+        "n_cols": 1048576
+      }
+    },
+    {
+      "axes": {
+        "n_q": 4096,
+        "n_k": 131072,
+        "n_cols": 131072
+      }
+    },
+    {
+      "axes": {
+        "n_q": 4096,
+        "n_k": 524288,
+        "n_cols": 524288
+      }
+    },
+    {
+      "axes": {
+        "n_q": 8192,
+        "n_k": 8192,
+        "n_cols": 8192
+      }
+    },
+    {
+      "axes": {
+        "n_q": 8192,
+        "n_k": 65536,
+        "n_cols": 65536
+      }
+    },
+    {
+      "axes": {
+        "n_q": 8192,
+        "n_k": 131072,
+        "n_cols": 131072
+      }
+    },
+    {
+      "axes": {
+        "n_q": 8192,
+        "n_k": 262144,
+        "n_cols": 262144
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "entry_point": "kernel.py::run",
+    "sources": []
+  }
+}
