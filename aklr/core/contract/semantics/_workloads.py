@@ -5,11 +5,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 from ._distributions import _DISTRIBUTION_ADAPTER
-from ._dtypes import dtype_storage_shape
+from ._dtypes import dtype_storage_shape, torch_dtypes
+
+if TYPE_CHECKING:
+    from torch import Tensor
+
+# the most runs ``encode_runs`` writes for one tensor
+MAX_RUNS = 1024
 
 
 def sorted_key_json(value: Any) -> str:
@@ -38,6 +44,47 @@ def workload_hash(name: str, workload: Mapping[str, Any]) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def encode_runs(tensor: Tensor, max_runs: int = MAX_RUNS) -> list[list[int]] | None:
+    """The row-major values of an integer ``tensor`` as arithmetic runs ``[first, step,
+    count]``, each run taken as long as its step holds (a lone value's step is 0); ``None``
+    when that takes more than ``max_runs``. One copy to the CPU, no loop over the values."""
+    import numpy as np
+
+    values = tensor.detach().reshape(-1).cpu().numpy().astype(np.int64, copy=False)
+    n = len(values)
+    if n < 2:
+        return [[int(v), 0, 1] for v in values]
+    steps = np.diff(values)
+    # the last index of each stretch of equal steps; a run takes a stretch's rest and, to
+    # reach the next run's first value, one step of the next: at most two stretches a run
+    ends = np.flatnonzero(steps[1:] != steps[:-1]).tolist()
+    ends.append(n - 2)
+    if len(ends) > 2 * max_runs:
+        return None
+    runs, start, stretch = [], 0, 0
+    while start < n - 1:
+        while ends[stretch] < start:
+            stretch += 1
+        last = ends[stretch] + 1
+        runs.append([int(values[start]), int(steps[start]), last - start + 1])
+        start = last + 1
+    if start == n - 1:
+        runs.append([int(values[start]), 0, 1])
+    return runs if len(runs) <= max_runs else None
+
+
+def decode_runs(runs: Sequence[Sequence[int]]) -> Tensor:
+    """The int64 values ``encode_runs`` wrote as ``runs``, one dimension."""
+    import torch
+
+    if not runs:
+        return torch.empty(0, dtype=torch.int64)
+    firsts, steps, counts = torch.tensor(runs, dtype=torch.int64).unbind(1)
+    starts = counts.cumsum(0) - counts
+    offsets = torch.arange(int(counts.sum())) - starts.repeat_interleave(counts)
+    return firsts.repeat_interleave(counts) + steps.repeat_interleave(counts) * offsets
+
+
 def default_scalar(scalar_declaration: Mapping[str, Any]) -> bool | int | float:
     """A ``ScalarSpec`` dump's default: ``default``, else ``values[0]``, else 1.0
     clipped into ``interval``."""
@@ -61,7 +108,8 @@ def row_major_inputs(
     """Every present input of ``workload`` row-major, drawn on ``device``, in schema order;
     ``rank`` > 0 draws another rank's own inputs, rank 0 those of a one-rank call. The
     values depend on the device's generator: a GPU's differ from the CPU's and between
-    GPU models."""
+    GPU models. A tensor named in the workload's ``values`` is not drawn: it holds those
+    recorded values, whatever the input set and rank."""
     import torch
 
     symbols = {
@@ -75,6 +123,7 @@ def row_major_inputs(
     group_seed = derive_seed(root_hash, input_set)
     input_set_seed = derive_seed(root_hash, input_set, *([rank] if rank else []))
     scalars = workload.get("scalars", {})
+    values = workload.get("values", {})
     inputs = {}
     for name, declaration in schema["inputs"].items():
         if name in scalars:
@@ -83,6 +132,10 @@ def row_major_inputs(
         elif name in distributions:
             dims = [d if isinstance(d, int) else symbols[d] for d in declaration["shape"]]
             dtype = declaration["dtype"]["any_of"][0]
+            if name in values:
+                recorded = decode_runs(values[name]).to(torch_dtypes(dtype)[0])
+                inputs[name] = recorded.reshape(dtype_storage_shape(dtype, dims)).to(device)
+                continue
             seed = derive_seed(
                 group_seed if declaration.get("shared") else input_set_seed, "initialize", name
             )

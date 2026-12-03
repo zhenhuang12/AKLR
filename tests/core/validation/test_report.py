@@ -214,3 +214,36 @@ class TestWriteBack:
         path, report = self._report(tmp_path, 1.5, 1.6)
         assert report.write_schemas(tmp_path, tmp_path / "out") == 1
         assert json.loads((tmp_path / "out" / path).read_text())["workloads"][0]["speedup"] == 1.6
+
+    def test_a_traced_workload_keeps_its_values_and_weight(self, tmp_path: Path) -> None:
+        """A schema whose workload carries recorded windows and a weight: the measured file is
+        the same workload with the measurement, under the same name, and it parses."""
+        case = OpCase.of("fp8_mqa_logits@1.0")
+        plain = case.schema()
+        traced = {
+            **plain.workloads[0].model_dump(mode="json"),
+            "values": {"cu_starts": [[0, 0, 8]], "cu_ends": [[1, 1, 8]]},
+            "weight": 0.5,
+        }
+        schema = case.contract.narrow(case.point, workloads=[traced], kernel=plain.kernel)
+        (workload,) = schema.workloads
+        path = f"aklr/plugins/sglang/layers/mqa_logits/{schema.relative_path()}"
+        (tmp_path / path).parent.mkdir(parents=True)
+        (tmp_path / path).write_text(schema.schema_text(), encoding="utf-8")
+        # the verdict's evaluation: the workload with its measurement
+        evaluation = workload.model_copy(update={"accuracy": "passed", "speedup": 1.4, "microseconds": 8.0})
+        key = ",".join(f"{a}={v}" for a, v in workload.axes.items())
+        report = ValidationReport(
+            head_sha=self._HEAD,
+            base_sha=None,
+            platform=PlatformRecord("gfx950", "MI355X", 1, "7", "2", "3", "0.3"),
+            schema_paths=(path,),
+            bench_paths=(path,),
+            validators=(BenchReport(status="passed", evaluations={path: {key: evaluation}}),),
+        )
+        assert report.write_schemas(tmp_path, tmp_path / "out") == 1
+        written = json.loads((tmp_path / "out" / path).read_text())["workloads"]
+        assert written == [{**traced, "accuracy": "passed", "speedup": 1.4, "microseconds": 8.0}]
+        report.write(tmp_path / "report")
+        stored = json.loads((tmp_path / "report/report.json").read_text())
+        assert stored["validators"][0]["evaluations"][path][key]["values"] == traced["values"]

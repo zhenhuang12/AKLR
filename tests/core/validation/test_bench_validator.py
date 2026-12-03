@@ -627,3 +627,19 @@ def test_a_trial_draws_its_workloads_own_scalars() -> None:
     schema = case.contract.narrow(case.point, workloads=[workload], kernel=_kernel())
     inputs = InputSampler(schema, workload.axes).draw(0, 0, "cpu")
     assert inputs["epsilon"] == workload.scalars["epsilon"] != 1e-6
+
+
+def test_a_trial_draws_its_workloads_recorded_values() -> None:
+    """Every trial of a traced workload is called on the recorded windows; the rest is drawn per trial."""
+    case = OpCase.of("fp8_mqa_logits@1.0")
+    workload = {
+        **case.contract.workload_for(case.point, {}).model_dump(mode="json"),
+        "values": {"cu_starts": [[0, 0, 5], [100, 0, 3]], "cu_ends": [[1, 1, 5], [101, 1, 3]]},
+    }
+    schema = case.contract.narrow(case.point, workloads=[workload], kernel=_kernel())
+    sampler = InputSampler(schema, workload["axes"])
+    first, second = sampler.draw(0, 0, "cpu"), sampler.draw(1, 0, "cpu")
+    for inputs in (first, second):
+        assert inputs["cu_starts"].tolist() == [0, 0, 0, 0, 0, 100, 100, 100]
+        assert inputs["cu_ends"].tolist() == [1, 2, 3, 4, 5, 101, 102, 103]
+    assert first["weights"].tolist() != second["weights"].tolist()

@@ -125,7 +125,7 @@ aklr/plugins/aiter/
 - Several files may share a `<name>` and its Points; dispatch serves each Point with the best measured one
   (`AKLR_MIN_SPEEDUP`).
 - `<uuid>` is 16 hex digits of `sha256(sorted_key_json([name, authored_parts]))` (`OpContract.authored_parts`): it
-  changes with the kernel, its targets, requires or author, the scalars or the Points, never with `speedup`, `accuracy`, `microseconds` or workload order.
+  changes with the kernel, its targets, requires or author, the scalars, the Points or a workload's `values` or `weight`, never with `speedup`, `accuracy`, `microseconds` or workload order.
   `export check` names the expected path of a file whose uuid is stale.
 
 ## Workflow
@@ -155,6 +155,41 @@ aklr/plugins/aiter/
 5. Self-test: `python -m aklr export check`, then `python -m aklr validate --base origin/main`. The result does
    not count; CI decides.
 6. Open a PR.
+
+### Traced, weighted workloads
+
+A workload is its var axes and scalars; its tensors are drawn from the contract's distributions. Where the time
+of a call depends on what an index tensor holds (the per-row key windows of `fp8_mqa_logits`, which the default
+draw makes the full range), a schema of round shapes does not stand for the real calls. A traced workload does:
+
+1. Record, in a diagnostic run only: `AKLR_EXPORT=1 AKLR_EXPORT_VALUES=1`. Besides the calls file, every
+   in-contract call, served or fallen back, appends one line to `<export dir>/values.pid<p>.<run>.jsonl`: its
+   `contract_id`, var `axes`, `scalars`, `point`, `target`, and under `values` each one-dimension integer tensor
+   input as arithmetic runs `[first, step, count]` (`null` past 1024 runs). No tensor is dumped, but the index
+   tensors are copied to the CPU on every call, which synchronizes the device: never in a measured or production
+   run. A call made while a CUDA graph is captured carries `"captured": true` and `null` values: its tensors are
+   not read, and it is counted once however often the graph replays.
+2. `python -m aklr export mix --from DIR --to DIR --language L [--contract ID] [--top K]` writes, per schema name,
+   one kernel-less file of at most K (default 8) workloads that stand for the recorded calls, read from the
+   values files when there are any, else from the calls files. Equal calls (axes, scalars, values) are counted;
+   sorted by the product of their var axes, they are cut into K strata of equal calls x that product; each
+   stratum gives its most called record as a workload, and representatives at one axes point merge. Unlike
+   `export`, `mix` also keeps the Points a committed file serves: it describes the calls, whoever serves them.
+   It prints a line per workload and ends with one `mix: <json>` line listing each written file.
+
+A workload of such a file carries two more fields, both left out when absent and both authored (the uuid hashes
+them):
+
+- `values`: `{<tensor input>: [[first, step, count], ...]}`, the exact row-major values of an integer tensor
+  input in one recorded call. Bench, the reference and the forge driver give the tensor these values in every
+  trial instead of a draw; the other inputs are drawn as before. `export check` rejects values of a tensor that
+  is not an integer input, of another element count, or outside the tensor's `distribution`.
+- `weight`: the share of the schema name's recorded calls the workload stands for, on every workload or none.
+  `mix` leaves the weights out, and says so, when most of the calls were graph captures.
+
+`validate` and dispatch read neither field as a verdict: bench judges and measures each workload on its own, and
+a Point is served by its own `speedup`. The weights are for scoring a kernel on the mix as a whole, as the forge
+driver does (`docs/forge_task.md`).
 
 ## Schema fields
 
@@ -435,7 +470,8 @@ Each present tensor input carries its `distribution` (a `kind` and its parameter
 var axis): the values a kernel may assume, and how bench draws them. It is the contract's at the Point, written
 once per file; changing it is rejected, not a way to change the inputs.
 
-`workloads` is a list (model `WorkloadSpec`): `{"axes": {<var axis>: int}, "scalars": {...}, "accuracy": "passed" | "failed", "speedup": float, "microseconds": float}`,
+`workloads` is a list (model `WorkloadSpec`): `{"axes": {<var axis>: int}, "scalars": {...}, "values": {...}, "weight": float, "accuracy": "passed" | "failed", "speedup": float, "microseconds": float}`
+(`values` and `weight`: [traced, weighted workloads](#traced-weighted-workloads)),
 axes in contract order, sorted by their values, each Point once. A var axis the contract declares `any_size`
 (the rows of a KV cache, which the kernel does not depend on) is served at every value of its domain: its workload
 values are only the sizes bench runs. `scalars` holds every present scalar input, a
@@ -500,6 +536,7 @@ A schema file carries no semantics stamp. After a change to the schema format, r
 | Command | Does | Exit |
 |---|---|---|
 | `python -m aklr export [--from DIR] [--to DIR] [--language L]` | export (`--from` and `--to` default to `AKLR_EXPORT_DIR`, else `./aklr_export`; `--language` required); fails with `no calls.*.jsonl in DIR` when there are no calls | 0 done, 1 error, 2 usage |
+| `python -m aklr export mix [--from DIR] [--to DIR] [--language L] [--contract ID] [--top K]` | the recorded calls as at most K (default 8) weighted workloads per schema name, traced where values were recorded ([traced, weighted workloads](#traced-weighted-workloads)); fails with `no call to mix in DIR` | 0 done, 1 error, 2 usage |
 | `python -m aklr export check` | checks every committed schema and `impls/`; no GPU, no environment | 0 clean, 1 problems on stderr, 2 usage |
 | `python -m aklr validate [PATH ...] [--base REV] [--validators audit,bench] [--under DIR] [--exclude DIR] [--no-timing] [--num-trials N] [--isolate OP_TYPE] ...` | the audit and bench validators (default: both; `--validators` names which, and each runs whatever the other reports); writes `aklr_validation/report.json`, `report.md` and the measured schemas under `schemas/`. `--under` keeps the schemas under DIR, `--exclude` drops them; `--num-trials N` sets the trials per workload (default 3), `--isolate OP_TYPE` runs that op type's bench tasks in fresh processes; `--no-timing` builds and checks the kernels only, on the workloads not recorded `failed` (dispatch never serves those), timing and writing back nothing; any finding fails it. A schema whose `kernel.requires` the environment misses is skipped, as dispatch skips it | 0 passed, 1 failed, 2 usage, 3 aborted |
 
@@ -515,6 +552,7 @@ Read only by `RuntimeEnv()` in `aklr/core/platform/env.py`.
 | `AKLR_MIN_SPEEDUP` | a finite number | the least measured `speedup` over the baseline that a workload needs to be served, default `1.05`; `0` or less also serves unmeasured workloads, never a `failed` one |
 | `AKLR_KERNEL_CACHE_DIR` | a path | where kernels are materialized; default `${XDG_CACHE_HOME:-$HOME/.cache}/aklr/kernels` |
 | `AKLR_EXPORT` | `1`, `0`, unset | record calls; any other value is an error |
+| `AKLR_EXPORT_VALUES` | `1`, `0`, unset | with `AKLR_EXPORT=1`, also record each call's index tensors' values for `export mix`; copies them to the CPU on every call, so for diagnostic runs only; any other value is an error |
 | `AKLR_EXPORT_DIR` | a path | the export directory, default `./aklr_export`; setting it alone records nothing |
 | `AKLR_MEASURED_DIR` | a path | a directory laid out like the checkout whose schemas replace the committed ones they name |
 | `AKLR_SGLANG_PLUGIN` | `1`, `0`, unset | `1`: the sglang plugin hooks sglang's layers to its ops and registers its monokernel specs (`aklr/plugins/README.md`); any other value is an error |

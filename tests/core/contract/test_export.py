@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
 
+import hashlib
 import json
 from pathlib import Path, PurePosixPath
 
@@ -123,3 +124,165 @@ class TestExport:
         kernel = ContractRegistry.default().parse_schema(path.read_bytes(), str(path)).kernel
         assert (kernel.language, kernel.entry_point) == (language, entry_point)
         assert added.relative_path.parts[2] == language
+
+
+def _mqa_record(n_q: int, n_k: int, n_calls: int = 1) -> export.CallRecord:
+    """The served calls of the mqa case's schema name at ``n_q`` rows and ``n_k`` keys."""
+    point = OpCase.of("fp8_mqa_logits@1.0").point
+    axes = {**point.axes, "n_q": n_q, "n_k": n_k, "n_cols": -(-n_k // 256) * 256}
+    point = point.model_copy(update={"axes": axes})
+    return export.CallRecord(
+        contract_id=point.contract_id,
+        point=point,
+        scalars={},
+        fallback_reason=None,
+        target=KERNEL_TARGET,
+        n_calls=n_calls,
+    )
+
+
+def _values_lines(record: export.CallRecord, ends: list[list[int]] | None, captured: bool = False) -> str:
+    """The values lines of ``record``'s calls: every row's window from key 0 to ``ends`` (runs)."""
+    axes = {a: record.point.axes[a] for a in ("n_q", "n_k", "n_cols")}
+    values = {"cu_starts": [[0, 0, axes["n_q"]]] if ends else None, "cu_ends": ends}
+    line = export.values_line(export.values_line_head(record, axes), values, captured)
+    return f"{line}\n" * record.n_calls
+
+
+class TestMix:
+    """``export mix``: a schema name's recorded calls as a few weighted, traced workloads."""
+
+    # cost (rows x keys: n_cols follows from n_k) x calls: 24000, 9600, 16000, 32000
+    _RECORDS = (_mqa_record(8, 300, 10), _mqa_record(8, 600, 2), _mqa_record(16, 1000), _mqa_record(16, 2000))
+
+    def _calls_dir(self, tmp_path: Path, *, with_values: bool = True, captured: bool = False) -> Path:
+        directory = tmp_path / "calls"
+        export.write_calls(directory, self._RECORDS)
+        if with_values:
+            lines = [
+                _values_lines(record, [[1, 1, record.point.axes["n_q"]]], captured)
+                for record in self._RECORDS
+            ]
+            (directory / "values.pid1.jsonl").write_text("".join(lines))
+        return directory
+
+    def test_strata_of_equal_cost_give_the_record_at_their_middle(self, tmp_path: Path) -> None:
+        """Two strata of the four recorded calls: the two cheap ones (33600) stand behind the one
+        that reaches half of that, the two costly ones (48000) behind the costlier; the weights
+        are the strata's shares of the calls, and the file is a schema of the contract that
+        carries the recorded windows."""
+        mix = export.mix_schemas(self._calls_dir(tmp_path), tmp_path / "out", language="triton", top=2)
+        (schema,) = mix.schemas
+        assert (schema.contract_id, schema.name) == ("fp8_mqa_logits@1.0", "fp8_mqa_logits_n_heads16")
+        assert (schema.n_calls, schema.n_points, schema.n_captured) == (14, 4, 0)
+        assert [(w.axes["n_k"], w.n_calls, w.n_records, w.is_traced) for w in schema.workloads] == [
+            (300, 12, 2, True),
+            (2000, 2, 2, True),
+        ]
+        assert [w.weight for w in schema.workloads] == [12 / 14, 2 / 14]
+        path = tmp_path / "out" / schema.relative_path
+        assert sorted((tmp_path / "out").rglob("*.json")) == [path]
+        parsed = ContractRegistry.default().parse_schema(path.read_bytes(), str(path))
+        assert parsed.kernel.sources == ()
+        assert [w.values["cu_ends"] for w in parsed.workloads] == [((1, 1, 8),), ((1, 1, 16),)]
+        assert sum(w.weight for w in parsed.workloads) == pytest.approx(1)
+
+    def test_every_recorded_call_is_a_workload_when_top_allows(self, tmp_path: Path) -> None:
+        mix = export.mix_schemas(self._calls_dir(tmp_path), tmp_path / "out", language="triton", top=64)
+        assert [w.n_calls for w in mix.schemas[0].workloads] == [10, 2, 1, 1]
+
+    def test_representatives_at_one_point_merge_into_the_most_called(self, tmp_path: Path) -> None:
+        """One Point called with two sets of windows, each its own stratum: one workload of the
+        most called windows, standing for both."""
+        directory = tmp_path / "calls"
+        directory.mkdir()
+        record = _mqa_record(8, 300)
+        lines = _values_lines(record.model_copy(update={"n_calls": 3}), [[300, 0, 8]])
+        lines += _values_lines(record.model_copy(update={"n_calls": 5}), [[1, 1, 8]])
+        (directory / "values.pid1.jsonl").write_text(lines)
+        mix = export.mix_schemas(directory, tmp_path / "out", language="triton", top=2)
+        (workload,) = mix.schemas[0].workloads
+        assert (workload.weight, workload.n_calls, workload.n_records) == (1.0, 8, 2)
+        path = tmp_path / "out" / mix.schemas[0].relative_path
+        assert json.loads(path.read_text())["workloads"][0]["values"]["cu_ends"] == [[1, 1, 8]]
+
+    def test_calls_files_alone_give_weights_without_values(self, tmp_path: Path) -> None:
+        directory = self._calls_dir(tmp_path, with_values=False)
+        mix = export.mix_schemas(directory, tmp_path / "out", language="triton", top=2)
+        assert [(w.weight, w.is_traced) for w in mix.schemas[0].workloads] == [
+            (12 / 14, False),
+            (2 / 14, False),
+        ]
+
+    def test_graph_captures_leave_the_weights_out(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Calls recorded inside a graph capture say nothing of how often the graph replays: the
+        same workloads, no weight, and the output says so."""
+        directory = self._calls_dir(tmp_path, captured=True)
+        argv = ["mix", "--from", str(directory), "--to", str(tmp_path / "out"), "--language", "triton"]
+        assert export.main([*argv, "--top", "2"], export_dir=tmp_path) == 0
+        out = capsys.readouterr().out
+        assert "weights left out: 14 of 14 calls were made inside a graph capture" in out
+        (file,) = json.loads(out.splitlines()[-1].removeprefix("mix: "))
+        assert file["captured_share"] == 1.0
+        assert [(w["axes"]["n_k"], w["weight"], w["calls"]) for w in file["workloads"]] == [
+            (300, None, 12),
+            (2000, None, 2),
+        ]
+        written = json.loads((tmp_path / "out" / file["relative_path"]).read_text())
+        assert all("weight" not in w for w in written["workloads"])
+
+    def test_mix_prints_its_workloads_and_the_same_bytes_every_time(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """One line per workload, the totals, and a last ``mix:`` line a caller parses; a second
+        run over the same calls writes the same file and prints the same."""
+        directory = self._calls_dir(tmp_path)
+        outs = []
+        for name in ("first", "second"):
+            argv = ["mix", "--from", str(directory), "--to", str(tmp_path / name), "--language", "triton"]
+            argv += ["--contract", "fp8_mqa_logits@1.0", "--top", "2"]
+            assert export.main(argv, export_dir=tmp_path) == 0
+            outs.append(capsys.readouterr().out)
+        assert outs[0] == outs[1]
+        lines = outs[0].splitlines()
+        assert lines[1] == (
+            "  n_q=8,n_k=300,n_cols=512  weight 0.8571  stands for 2 distinct recorded calls (12 calls)  traced"
+        )
+        assert lines[3].startswith("14 calls at 4 distinct points; 0 calls had no point, 0 were outside")
+        (file,) = json.loads(lines[-1].removeprefix("mix: "))
+        path = tmp_path / "first" / file["relative_path"]
+        assert path.read_bytes() == (tmp_path / "second" / file["relative_path"]).read_bytes()
+        assert file["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        assert {k: file[k] for k in ("contract_id", "name", "total_calls", "distinct_points")} == {
+            "contract_id": "fp8_mqa_logits@1.0",
+            "name": "fp8_mqa_logits_n_heads16",
+            "total_calls": 14,
+            "distinct_points": 4,
+        }
+        assert file["workloads"][1] == {
+            "axes": {"n_q": 16, "n_k": 2000, "n_cols": 2048},
+            "weight": 2 / 14,
+            "traced": True,
+            "calls": 2,
+        }
+
+    def test_another_contracts_calls_are_left_out(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        directory = self._calls_dir(tmp_path)
+        argv = ["mix", "--from", str(directory), "--to", str(tmp_path / "out"), "--language", "triton"]
+        assert export.main([*argv, "--contract", "gemm@1.0"], export_dir=tmp_path) == 1
+        assert "no call to mix" in capsys.readouterr().err
+        assert not (tmp_path / "out").exists()
+
+    def test_a_values_line_cut_short_is_left_out(self, tmp_path: Path) -> None:
+        """A killed worker's last line has no newline; a bad line before it is an error."""
+        record = _mqa_record(8, 300)
+        line = _values_lines(record, [[1, 1, 8]])
+        (tmp_path / "values.pid1.jsonl").write_text(line + line[:40])
+        assert [r.n_calls for r in export.read_values(tmp_path)] == [1]
+        (tmp_path / "values.pid2.jsonl").write_text(line[:40] + "\n" + line)
+        with pytest.raises(ValueError, match=r"values\.pid2\.jsonl:1: "):
+            export.read_values(tmp_path)

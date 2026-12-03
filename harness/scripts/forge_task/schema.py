@@ -16,9 +16,12 @@ class SchemaError(ValueError):
 
 @dataclass(frozen=True)
 class Workload:
-    """One scored point of a schema: its variable axes."""
+    """One scored point of a schema: its variable axes, and of a recorded mix (`python -m aklr export mix`) the
+    share of the calls it stands for and whether it carries a call's recorded index tensors."""
 
     axes: dict[str, int]
+    weight: float | None = None
+    is_traced: bool = False
 
     @property
     def case_id(self) -> str:
@@ -41,6 +44,11 @@ class Schema:
     outputs: dict[str, dict]
     compare: dict[str, object]
     workloads: tuple[Workload, ...]
+
+    @property
+    def is_weighted(self) -> bool:
+        """Whether the score is the speedup on the workloads' weighted mix, as the driver decides it."""
+        return all(workload.weight is not None for workload in self.workloads)
 
     @property
     def constant_axes(self) -> dict[str, int]:
@@ -87,7 +95,10 @@ def load(path: Path) -> Schema:
             inputs=dict(data["inputs"]),
             outputs=dict(data["outputs"]),
             compare=dict(data.get("compare", {})),
-            workloads=tuple(Workload(axes=dict(w["axes"])) for w in data["workloads"]),
+            workloads=tuple(
+                Workload(axes=dict(w["axes"]), weight=w.get("weight"), is_traced=bool(w.get("values")))
+                for w in data["workloads"]
+            ),
         )
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise SchemaError(f"{path}: not an AKLR schema: {error}") from None

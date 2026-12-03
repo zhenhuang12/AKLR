@@ -3,7 +3,7 @@
 
 import pytest
 
-from aklr.core.platform.env import ENV_DISABLE, RuntimeEnv
+from aklr.core.platform.env import ENV_DISABLE, ENV_EXPORT_VALUES, RuntimeEnv
 
 
 class TestRuntimeEnv:
@@ -13,6 +13,7 @@ class TestRuntimeEnv:
         ("name", "value"),
         [
             ("AKLR_EXPORT", "2"),
+            ("AKLR_EXPORT_VALUES", "yes"),
             ("AKLR_MIN_SPEEDUP", "abc"),
             ("AKLR_MIN_SPEEDUP", "nan"),
         ],
@@ -29,3 +30,9 @@ class TestRuntimeEnv:
         env = RuntimeEnv()
         assert env.disabled_contracts == {"gemm@1.0", "bmm@1.0"}
         assert not env.is_all_disabled
+
+    def test_export_values_is_off_unless_asked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``AKLR_EXPORT_VALUES=1`` asks the recorder for the index tensors' values."""
+        assert not RuntimeEnv().is_export_values_enabled
+        monkeypatch.setenv(ENV_EXPORT_VALUES, "1")
+        assert RuntimeEnv().is_export_values_enabled

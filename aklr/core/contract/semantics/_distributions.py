@@ -10,7 +10,7 @@ from abc import abstractmethod
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, SerializerFunctionWrapHandler, TypeAdapter, model_serializer, model_validator
 
 from aklr.core.contract import expr
 
@@ -142,13 +142,29 @@ class LogUniformDistribution(Distribution):
 
 class IntRangeDistribution(Distribution):
     """Integers in [lo, hi]; with ``distinct``, distinct along the last dim.
-    Drawn uniformly; distinct ones as the top indices of a row of unique integer keys."""
+    Drawn uniformly; distinct ones as the top indices of a row of unique integer keys.
+    ``draw`` "lo" or "hi" draws that end of the range everywhere: a kernel still assumes
+    [lo, hi], which a workload's recorded ``values`` may take anywhere."""
 
     kind: Literal["int_range"] = "int_range"
     lo: str | int
     hi: str | int
     distinct: bool = False
+    draw: Literal["uniform", "lo", "hi"] = "uniform"
     expr_fields = ("lo", "hi")
+
+    @model_validator(mode="after")
+    def _check_draw(self) -> IntRangeDistribution:
+        if self.distinct and self.draw != "uniform":
+            raise ValueError(f"draw {self.draw!r}: distinct values are drawn uniformly")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_default_draw(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        if self.draw == "uniform":  # the files written before ``draw`` stay as they are
+            data.pop("draw", None)
+        return data
 
     def accepts_dtype(self, dtype):
         import torch
@@ -168,6 +184,8 @@ class IntRangeDistribution(Distribution):
         import torch
 
         storage_dtype = torch_dtypes(dtype)[0]
+        if self.draw != "uniform":
+            return torch.full(tuple(shape), self.lo if self.draw == "lo" else self.hi, dtype=storage_dtype)
         span = self.hi - self.lo + 1
         if self.distinct:
             rows, n = math.prod(shape[:-1]), shape[-1]

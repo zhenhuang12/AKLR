@@ -816,8 +816,8 @@ class OpContract(FrozenModel):
 
     @staticmethod
     def authored_parts(schema: Mapping[str, Any]) -> dict[str, Any]:
-        """The kernel and each workload's axes and scalars of a schema's raw json,
-        workloads sorted for comparison only."""
+        """The kernel and each workload's axes, scalars and, where written, values and
+        weight of a schema's raw json, workloads sorted for comparison only."""
         workloads = []
         for w in OpContract._raw_workloads(schema):
             scalars = w.get("scalars", {})
@@ -825,7 +825,8 @@ class OpContract(FrozenModel):
                 raise ValueError(  # noqa: TRY004
                     f"workload scalars {scalars!r} are not a mapping"
                 )
-            workloads.append({"axes": w["axes"], "scalars": dict(scalars)})
+            traced = {k: w[k] for k in ("values", "weight") if k in w}
+            workloads.append({"axes": w["axes"], "scalars": dict(scalars), **traced})
         return {
             "kernel": schema.get("kernel"),
             "workloads": sorted(workloads, key=sorted_key_json),
@@ -921,6 +922,15 @@ class OpContract(FrozenModel):
                 if (reason := scalars[name].value_error(value)) is not None:
                     errors.append(f"{at}: {name}: {reason}")
 
+        for at, w, point in in_domain:  # E10
+            errors += [
+                f"{at}: values of {name}: {reason}" for name, reason in schema._values_errors(w, point)
+            ]
+
+        weighted = [w.weight is not None for w in workloads]  # E11
+        if any(weighted) and not all(weighted):
+            errors.append(f"{path}: some workloads have a weight, some not")
+
         items = [tuple(w.axes.items()) for w in workloads]  # E8
         if (repeated := next((i for i in items if items.count(i) > 1), None)) is not None:
             errors.append(f"{path}: workload {{{axes_text(dict(repeated))}}} repeats")
@@ -932,6 +942,42 @@ class OpContract(FrozenModel):
             targets = schema.kernel.targets
             if len(targets) != 1 or not targets[0].is_complete:
                 errors.append(f"{path}: measurements need one kernel target with arch and hardware")
+        return errors
+
+    def _values_errors(self, workload: WorkloadSpec, point: PointSpec) -> list[tuple[str, str]]:
+        """(tensor, reason) for each of ``workload``'s ``values`` this schema's input of
+        that name cannot hold at ``point``."""
+        import torch
+
+        symbols = self.domain.symbols(point)
+        present = self._present_inputs(point, symbols)
+        errors = []
+        for name, runs in workload.values.items():
+            if not isinstance(present.get(name), TensorSpec):
+                errors.append((name, "not a tensor input"))
+                continue
+            dtype = point.dtypes[name]
+            if not semantics.DTYPE_TRAITS[dtype].is_integral:
+                errors.append((name, f"{dtype} is not an integer dtype"))
+                continue
+            shape = self.dtype_storage_shape_of(name, point)
+            # before decoding: a wrong count may be of any size
+            if (n_values := sum(count for _, _, count in runs)) != math.prod(shape):
+                errors.append((name, f"{n_values} values, the tensor holds {math.prod(shape)}"))
+                continue
+            values = semantics.decode_runs(runs)
+            storage_dtype = semantics.torch_dtypes(dtype)[0]
+            if not torch.equal(values.to(storage_dtype).to(torch.int64), values):
+                errors.append((name, f"do not fit {dtype}"))
+                continue
+            distribution = evaluated_json(present[name].distribution_for(symbols), symbols)
+            try:
+                is_contained = semantics.contains(distribution, values.reshape(shape), dtype)
+            except (ValueError, RuntimeError, IndexError) as e:
+                errors.append((name, f"cannot be checked against the input's distribution: {e}"))
+                continue
+            if not is_contained:
+                errors.append((name, "outside the input's distribution"))
         return errors
 
     def _dtype_assignments(

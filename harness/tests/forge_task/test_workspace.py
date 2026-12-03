@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -92,6 +93,21 @@ def test_the_brief_states_the_operator_and_points_at_aklrs_rules(aklr_root: Path
     assert "faster than the baseline on average" in brief
 
 
+def test_a_weighted_schemas_brief_scores_the_mix(aklr_root: Path, tmp_path: Path):
+    """A recorded mix: the brief lists each workload's weight and whether its index tensors were recorded, and
+    says the score is the speedup on the weighted mix, not the mean over the workloads."""
+    payload = schema_payload()
+    payload["workloads"][0] |= {"weight": 0.75, "values": {"ids": [[0, 1, 8]]}}
+    payload["workloads"][1] |= {"weight": 0.25}
+    write_schema(aklr_root, payload)
+    brief = _materialize(aklr_root, tmp_path).program_md.read_text(encoding="utf-8")
+    assert "| case | `m` | weight | index tensors |" in brief
+    assert "| `m=8` | 8 | 0.7500 | recorded |" in brief
+    assert "| `m=16` | 16 | 0.2500 | drawn |" in brief
+    assert "sum(weight x baseline time) / sum(weight x candidate time)" in brief
+    assert "on average" not in brief
+
+
 def test_the_start_anchor_is_said_in_the_brief(aklr_root: Path, tmp_path: Path):
     run = _materialize(aklr_root, tmp_path, anchor="start")
     assert "not faster than AKLR's baseline" in run.program_md.read_text(encoding="utf-8")
@@ -149,6 +165,22 @@ def test_a_kernel_is_delivered_to_the_op_folder_its_schema_is_kept_in(tmp_path: 
     outside.parent.mkdir(parents=True)
     outside.write_text(kept.read_text(encoding="utf-8"), encoding="utf-8")
     assert workspace.op_dir_in(root, load(outside)) == "aklr/plugins/aiter/provider/gemm"
+
+
+def test_a_schema_kept_outside_is_delivered_where_the_checkout_keeps_its_contract(tmp_path: Path):
+    """A recorded mix is written outside the checkout: its kernel goes to the op folder of the checkout's
+    schemas of that contract, a plugin's too, and to the aiter provider's only when the checkout has none."""
+    root = install_aklr(tmp_path / "aklr")
+    payload = dict(schema_payload(op_type="mqa_logits"), contract_id="fp8_mqa_logits@1.0")
+    inside = root / "aklr/plugins/sglang/layers/mqa_logits/impls/triton/demo/0123456789abcdef.json"
+    inside.parent.mkdir(parents=True)
+    inside.write_text(json.dumps(payload), encoding="utf-8")
+    outside = tmp_path / "workloads/mqa_logits/impls/triton/demo/fedcba9876543210.json"
+    outside.parent.mkdir(parents=True)
+    outside.write_text(json.dumps(payload), encoding="utf-8")
+    assert workspace.op_dir_in(root, load(outside)) == "aklr/plugins/sglang/layers/mqa_logits"
+    outside.write_text(json.dumps(dict(payload, contract_id="unknown@1.0")), encoding="utf-8")
+    assert workspace.op_dir_in(root, load(outside)) == "aklr/plugins/aiter/provider/mqa_logits"
 
 
 def test_a_scaled_gemm_has_no_built_in_starting_kernel(tmp_path: Path):

@@ -4,6 +4,11 @@
 """KernelForge driver for one AKLR schema. Correctness is what ``python -m aklr validate`` returns for the kernel's
 sources (``kernel.py`` and the modules it imports relatively) published as the schema's kernel; timing is AKLR's own
 graph timer on the inputs of validate's first trial, the candidate alone. ``forge_task.workspace`` fills the placeholders below.
+
+KernelForge scores a candidate as the mean over the ``case_ms`` cases of the anchor's time over the candidate's. A
+schema whose workloads carry a ``weight`` (a recorded mix, ``python -m aklr export mix``) is therefore timed as one
+case, ``mix``: the weighted mean of the workloads' times, in the bench output and in the anchor alike, so the score
+is the speedup on the calls as they were made.
 """
 
 from __future__ import annotations
@@ -51,6 +56,23 @@ INCORRECT_CODES = frozenset(
 UNCHECKED_CODES = frozenset({"platform_fault", "baseline_unbound"})
 NOT_COMPARED = "not_compared"
 NOT_AUDITED = "not_audited"
+# The one timed case of a weighted schema: no workload's key reads so, a key holds an "=".
+MIX_CASE = "mix"
+
+
+def _weights() -> dict[str, float] | None:
+    """Each workload's weight by its key's text when the schema's workloads carry one; else None, and every
+    workload is a case of its own. AKLR admits weights on every workload or none."""
+    workloads = json.loads(SCHEMA_JSON.read_text(encoding="utf-8"))["workloads"]
+    if not workloads or any(w.get("weight") is None for w in workloads):
+        return None
+    return {",".join(f"{axis}={value}" for axis, value in w["axes"].items()): w["weight"] for w in workloads}
+
+
+def mix_ms(times: dict[str, float], weights: dict[str, float]) -> float:
+    """The time of one call of the recorded mix: the workloads' times averaged by their weights. The anchor's mix
+    time over the candidate's is sum(weight x anchor time) / sum(weight x candidate time)."""
+    return sum(weights[case_id] * times[case_id] for case_id in weights) / sum(weights.values())
 
 
 def _aklr():
@@ -269,6 +291,9 @@ def _write_baseline(path: Path) -> int:
             file=sys.stderr,
         )
         return 2
+    if (weights := _weights()) is not None:
+        # The one case the bench mode prints: KernelForge divides this by the candidate's mix time.
+        case_times = {MIX_CASE: mix_ms(case_times, weights)}
     payload = {
         "wall_ms": sum(case_times.values()),
         "case_times": case_times,
@@ -320,8 +345,13 @@ def _measure_candidate(warmup: int, rounds: int) -> dict[str, float]:
 
 
 def _run_bench(warmup: int, iterations: int) -> int:
-    """Emit one ``case_ms`` line per workload plus the suite aggregate."""
+    """Emit one ``case_ms`` line per workload plus the suite aggregate. A weighted schema emits one case, the mix,
+    and each workload's time as a ``workload_ms`` line, which KernelForge does not read."""
     times = _measure_candidate(warmup, max(1, iterations))
+    if (weights := _weights()) is not None:
+        for case_id, milliseconds in times.items():
+            print(f"workload_ms: {case_id} {milliseconds:.6f} weight={weights[case_id]:.6g}")
+        times = {MIX_CASE: mix_ms(times, weights)}
     for case_id, milliseconds in times.items():
         print(f"case_ms: {case_id} {milliseconds:.6f}")
     # A schema is served workload by workload, but the loop reads one aggregate: the whole set's time.

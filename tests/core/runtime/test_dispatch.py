@@ -10,7 +10,9 @@ import pytest
 import torch
 
 import aklr.plugins.aiter.provider.gemm
-from aklr.core.contract.export import read_calls
+from aklr.core.contract import semantics
+from aklr.core.contract.export import read_calls, read_values
+from aklr.core.contract.fastkey import FastKeyCodec
 from aklr.core.contract.op import OpContract
 from aklr.core.contract.registry import ContractRegistry
 from aklr.core.contract.spec import WorkloadSpec
@@ -359,6 +361,107 @@ class TestKernelDispatcher:
             1,
         )
         assert {r.target for r in records.values()} == {recorder.target}
+
+
+class TestValueRecording:
+    """``CallRecorder`` with ``records_values``: each in-contract call's index tensors, one line a call."""
+
+    @staticmethod
+    def _counted(recorder: CallRecorder, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Four calls of the mqa case: served, missed, out of contract, and served inside a graph capture."""
+        case = OpCase.of("fp8_mqa_logits@1.0")
+        key = FastKeyCodec.from_contract(case.contract).to_fast_key(case.point)
+        call = case.call(case.inputs())
+        call["cu_starts"] = torch.tensor([0, 0, 0, 0, 0, 100, 100, 100], dtype=torch.int32)
+        call["cu_ends"] = torch.tensor([1, 2, 3, 4, 5, 100, 102, 201], dtype=torch.int32)
+        recorder.count(case.contract, key, call, None)
+        recorder.count(case.contract, key, call, FallbackReason.NO_WORKLOAD)
+        recorder.count(case.contract, None, call, FallbackReason.OUT_OF_CONTRACT)
+        with monkeypatch.context() as patch:
+            patch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+            recorder.count(case.contract, key, call, None)
+        recorder.save_or_warn()
+
+    def test_values_are_written_only_when_asked_and_calls_stay(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Without ``records_values`` no values file; with it, a line per in-contract call, served or
+        missed, holding the one-dimension integer tensors as runs, and the calls file is the same.
+        A call inside a graph capture is marked and holds no values: reading them would synchronize."""
+        target = DeviceTarget.from_names(**KERNEL_TARGET)
+        self._counted(CallRecorder(tmp_path / "plain", target), monkeypatch)
+        self._counted(CallRecorder(tmp_path / "traced", target, records_values=True), monkeypatch)
+        assert not list((tmp_path / "plain").glob("values.*"))
+        assert read_values(tmp_path / "plain") == []
+        assert read_calls(tmp_path / "traced") == read_calls(tmp_path / "plain")
+        (path,) = (tmp_path / "traced").glob("values.pid*.jsonl")
+        assert len(path.read_text().splitlines()) == 3
+        case = OpCase.of("fp8_mqa_logits@1.0")
+        recorded, captured = sorted(read_values(tmp_path / "traced"), key=lambda r: r.captured)
+        assert (recorded.n_calls, recorded.captured) == (2, False)
+        assert (recorded.contract_id, recorded.point, recorded.target) == (
+            case.contract_id,
+            case.point,
+            target,
+        )
+        assert (recorded.axes, recorded.scalars) == ({"n_q": 8, "n_k": 300, "n_cols": 512}, {})
+        assert recorded.values == {
+            "cu_starts": ((0, 0, 5), (100, 0, 3)),
+            "cu_ends": ((1, 1, 5), (100, 2, 2), (201, 0, 1)),
+        }
+        assert (captured.n_calls, captured.captured) == (1, True)
+        assert captured.values == {"cu_starts": None, "cu_ends": None}
+
+    def test_a_tensor_of_too_many_runs_is_null(self, tmp_path: Path) -> None:
+        point = OpCase.of("fp8_mqa_logits@1.0").point
+        axes = {**point.axes, "n_q": 4096, "n_k": 8192, "n_cols": 8192}
+        case = OpCase(point.model_copy(update={"axes": axes}))
+        call = {name: None for name in case.contract.inputs}
+        call["cu_starts"] = torch.zeros(4096, dtype=torch.int32)
+        call["cu_ends"] = torch.randint(0, 8192, (4096,), generator=torch.Generator().manual_seed(0)).int()
+        recorder = CallRecorder(tmp_path, DeviceTarget.from_names(**KERNEL_TARGET), records_values=True)
+        key = FastKeyCodec.from_contract(case.contract).to_fast_key(case.point)
+        recorder.count(case.contract, key, call, None)
+        recorder.save_or_warn()
+        (record,) = read_values(tmp_path)
+        assert record.values == {"cu_starts": ((0, 0, 4096),), "cu_ends": None}
+
+    def test_a_write_error_warns_once_and_serving_goes_on(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        (tmp_path / "file").touch()
+        recorder = CallRecorder(
+            tmp_path / "file", DeviceTarget.from_names(**KERNEL_TARGET), records_values=True
+        )
+        with caplog.at_level("WARNING"):
+            self._counted(recorder, monkeypatch)
+            self._counted(recorder, monkeypatch)
+        assert [r.getMessage().split(",")[0] for r in caplog.records] == [
+            "cannot write call records",
+            "cannot write value records",
+        ]
+
+    def test_a_failure_while_recording_values_stops_the_recording_and_not_the_call(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Recording values is a diagnostic's extra: when it raises, the call is counted as ever,
+        one warning says so, and no later call is read."""
+
+        def broken(tensor: torch.Tensor) -> None:
+            raise RuntimeError("the device is lost")
+
+        monkeypatch.setattr(semantics, "encode_runs", broken)
+        target = DeviceTarget.from_names(**KERNEL_TARGET)
+        recorder = CallRecorder(tmp_path / "traced", target, records_values=True)
+        with caplog.at_level("WARNING"):
+            self._counted(recorder, monkeypatch)
+            self._counted(recorder, monkeypatch)
+        self._counted(CallRecorder(tmp_path / "plain", target), monkeypatch)
+        assert [r.n_calls for r in read_calls(tmp_path / "traced")] == [
+            2 * r.n_calls for r in read_calls(tmp_path / "plain")
+        ]
+        assert not list((tmp_path / "traced").glob("values.*"))
+        assert [r.getMessage().split(",")[0] for r in caplog.records] == ["cannot record call values"]
 
 
 class TestDispatcherRegistry:

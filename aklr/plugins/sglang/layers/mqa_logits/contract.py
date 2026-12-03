@@ -95,14 +95,16 @@ FP8_MQA_LOGITS = OpContract(
             description="Each row's first key.",
             shape=("n_q",),
             dtype=_INT32,
-            # shortcut: every row's window holds every key
-            distribution=IntRangeDistribution(lo="0", hi="0"),
+            # any key, or n_k for a row without one. The default draw is the full window
+            # [0, n_k) in every row; a traced workload's values carry the real windows
+            distribution=IntRangeDistribution(lo="0", hi="n_k", draw="lo"),
         ),
         "cu_ends": TensorSpec(
             description="Each row's end: its first key past the window.",
             shape=("n_q",),
             dtype=_INT32,
-            distribution=IntRangeDistribution(lo="n_k", hi="n_k"),
+            # at or below cu_starts: the row's window is empty
+            distribution=IntRangeDistribution(lo="0", hi="n_k", draw="hi"),
         ),
         "logits": TensorSpec(
             description="The rows' logits, written in place inside each row's window.",

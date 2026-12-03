@@ -14,6 +14,7 @@ __all__ = [
     "ENV_DISABLE",
     "ENV_EXPORT",
     "ENV_EXPORT_DIR",
+    "ENV_EXPORT_VALUES",
     "ENV_KERNEL_CACHE_DIR",
     "ENV_MEASURED_DIR",
     "ENV_MIN_SPEEDUP",
@@ -30,6 +31,7 @@ ENV_MIN_SPEEDUP = "AKLR_MIN_SPEEDUP"
 ENV_KERNEL_CACHE_DIR = "AKLR_KERNEL_CACHE_DIR"
 ENV_EXPORT = "AKLR_EXPORT"
 ENV_EXPORT_DIR = "AKLR_EXPORT_DIR"
+ENV_EXPORT_VALUES = "AKLR_EXPORT_VALUES"
 ENV_MEASURED_DIR = "AKLR_MEASURED_DIR"
 ENV_SGLANG_PLUGIN = "AKLR_SGLANG_PLUGIN"
 ENV_VLLM_PLUGIN = "AKLR_VLLM_PLUGIN"
@@ -65,6 +67,12 @@ class RuntimeEnv:
         if export not in ("0", "1"):
             raise ValueError(f"{ENV_EXPORT}={export!r}: expected '1' or '0'")
         self.is_export_enabled = export == "1"
+        # AKLR_EXPORT_VALUES: "1" also records each call's index tensors while exporting; a
+        # diagnostic run's, as it copies them to the CPU on every call
+        export_values = os.environ.get(ENV_EXPORT_VALUES) or "0"
+        if export_values not in ("0", "1"):
+            raise ValueError(f"{ENV_EXPORT_VALUES}={export_values!r}: expected '1' or '0'")
+        self.is_export_values_enabled = export_values == "1"
         # AKLR_SGLANG_PLUGIN: "1" hooks sglang's layers to the plugin's ops
         plugin = os.environ.get(ENV_SGLANG_PLUGIN) or "0"
         if plugin not in ("0", "1"):

@@ -197,3 +197,96 @@ def test_ranks_draw_shared_inputs_alike() -> None:
             continue
         same = torch.equal(first[name].view(torch.uint8), second[name].view(torch.uint8))
         assert same == bool(declaration.get("shared")), name
+
+
+class TestRuns:
+    """``encode_runs`` and ``decode_runs``: an integer tensor's values as arithmetic runs."""
+
+    @pytest.mark.parametrize(
+        ("values", "runs"),
+        [
+            ([], []),
+            ([7], [[7, 0, 1]]),
+            ([5, 5, 5, 5], [[5, 0, 4]]),
+            ([3, 4, 5, 6], [[3, 1, 4]]),
+            ([0, 0, 0, 9, 9, 9], [[0, 0, 3], [9, 0, 3]]),
+            ([1, 2, 3, 1, 2, 3, 4], [[1, 1, 3], [1, 1, 4]]),
+            ([10, 8, 6, 0], [[10, -2, 3], [0, 0, 1]]),
+            ([4, 9], [[4, 5, 2]]),
+        ],
+        ids=["empty", "one", "constant", "ramp", "blocks", "ramps", "down_then_one", "pair"],
+    )
+    def test_values_round_trip_through_the_fewest_greedy_runs(
+        self, values: list[int], runs: list[list[int]]
+    ) -> None:
+        tensor = torch.tensor(values, dtype=torch.int32)
+        assert semantics.encode_runs(tensor) == runs
+        assert semantics.decode_runs(runs).tolist() == values
+
+    def test_random_values_round_trip(self) -> None:
+        """Values that need a run every element or two still decode to themselves, in int64."""
+        tensor = torch.randint(-50, 50, (4, 100), generator=torch.Generator().manual_seed(0))
+        runs = semantics.encode_runs(tensor)
+        decoded = semantics.decode_runs(runs)
+        assert decoded.dtype == torch.int64
+        assert torch.equal(decoded, tensor.reshape(-1))
+
+    def test_too_many_runs_are_not_encoded(self) -> None:
+        """1024 runs are written, one more is ``None``."""
+        blocks = torch.arange(1024).repeat_interleave(3) * 7
+        assert len(semantics.encode_runs(blocks)) == 1024
+        assert semantics.encode_runs(torch.arange(1025).repeat_interleave(3) * 7) is None
+        assert semantics.encode_runs(torch.tensor([0, 5, 0, 5, 1]), max_runs=2) is None
+
+
+class TestIntRangeDraw:
+    """``IntRangeDistribution.draw``: the support stays [lo, hi], the draw is one end of it."""
+
+    @pytest.mark.parametrize(("draw", "value"), [("lo", 3), ("hi", 9)])
+    def test_draws_the_end_of_the_range(self, draw: str, value: int) -> None:
+        distribution = semantics.IntRangeDistribution(lo=3, hi=9, draw=draw)
+        sample = distribution.sample((5,), "int32", torch.Generator())
+        assert sample.dtype == torch.int32
+        assert sample.tolist() == [value] * 5
+        assert distribution.contains(torch.tensor([3, 6, 9]), "int32")
+        assert not distribution.contains(torch.tensor([10]), "int32")
+
+    def test_the_default_draw_is_left_out_of_the_json(self) -> None:
+        assert "draw" not in semantics.IntRangeDistribution(lo=0, hi=1).model_dump(mode="json")
+        assert semantics.IntRangeDistribution(lo=0, hi=1, draw="hi").model_dump(mode="json")["draw"] == "hi"
+
+    def test_distinct_values_are_drawn_uniformly(self) -> None:
+        with pytest.raises(ValueError, match="distinct values are drawn uniformly"):
+            semantics.IntRangeDistribution(lo=0, hi=9, distinct=True, draw="lo")
+
+
+class TestTracedInputs:
+    """``row_major_inputs`` of a workload with ``values``: those tensors are the recorded ones."""
+
+    def test_a_tensor_named_in_values_is_its_runs(self) -> None:
+        """The mqa case's windows from their runs, int32 and in shape; every other input as drawn
+        without them."""
+        case = OpCase.of("fp8_mqa_logits@1.0")
+        schema = case.schema()
+        schema_json = schema.model_dump(mode="json")
+        workload = schema_json["workloads"][0]
+        starts = [[0, 0, 5], [100, 0, 3]]
+        ends = [[1, 1, 5], [100, 0, 1], [102, 99, 2]]
+        traced = {**workload, "values": {"cu_starts": starts, "cu_ends": ends}}
+        distributions = schema.distributions_at(case.point)
+
+        def draw(w: dict) -> dict:
+            return semantics.row_major_inputs(
+                schema_json, w, distributions, input_set="trial 0", device="cpu"
+            )
+
+        plain, inputs = draw(workload), draw(traced)
+        assert inputs["cu_starts"].dtype == torch.int32
+        assert inputs["cu_starts"].tolist() == [0, 0, 0, 0, 0, 100, 100, 100]
+        assert inputs["cu_ends"].tolist() == [1, 2, 3, 4, 5, 100, 102, 201]
+        assert list(inputs) == list(plain)
+        for name in plain.keys() - {"cu_starts", "cu_ends"}:
+            assert torch.equal(
+                inputs[name].contiguous().view(torch.uint8), plain[name].contiguous().view(torch.uint8)
+            ), name
+        assert semantics.workload_hash(schema.name, traced) == semantics.workload_hash(schema.name, workload)
