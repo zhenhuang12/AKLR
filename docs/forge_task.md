@@ -53,7 +53,7 @@ Every command runs from the clone's root. The example optimizes `bmm_n128_k512`.
 
 **1. Prepare** (minutes, no agent yet). It checks the starting kernel with AKLR, records AKLR's baseline time per
 workload in `$RUN/baseline.json`, and writes the task. A plain GEMM starts from torch, and an op with a directory under
-`harness/scripts/forge_task/assets/starting_kernels/<op_type>/` (`mqa_logits`) from that directory's files. Any other schema needs
+`harness/scripts/forge_task/assets/starting_kernels/<op_type>/` (`mqa_logits`, `mhc_torch`) from that directory's files. Any other schema needs
 `--starting-kernel <kernel.py or a directory of *.py>`: a kernel calling AKLR's baseline fails the audit (SA5: a
 kernel imports nothing of aklr but `aklr.core.jit`).
 
