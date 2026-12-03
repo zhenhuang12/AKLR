@@ -16,7 +16,6 @@ from pydantic import (
 
 from aklr.core.contract.semantics._frozen_model import FrozenModel
 
-
 # One run of recorded values: an arithmetic run, or a repeat of such runs (``semantics.encode_runs``)
 Run = tuple[int, int, PositiveInt] | tuple[int, int, PositiveInt, PositiveInt, int]
 

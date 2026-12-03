@@ -58,10 +58,10 @@ from ._layouts import (
 from ._workloads import (
     MAX_RUNS,
     decode_runs,
-    n_run_values,
     default_scalar,
     derive_seed,
     encode_runs,
+    n_run_values,
     row_major_inputs,
     sorted_key_json,
     workload_hash,
