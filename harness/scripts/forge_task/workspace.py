@@ -218,10 +218,16 @@ def program_md(schema: Schema, *, aklr_root: Path, language: str, anchor: str, s
 
 def op_dir_in(aklr_root: Path, schema: Schema) -> str:
     """The op folder a delivered kernel goes to, relative to the checkout: the schema file's own when it is kept
-    in the checkout, any plugin's; else the aiter provider's op of that name, a schema file kept outside."""
+    in the checkout, any plugin's. A schema file kept outside, such as a recorded mix, goes to the folder of the
+    checkout's schemas of its contract, and to the aiter provider's op of its name when the checkout has none."""
+    root = aklr_root.resolve()
     folder = schema.path.parents[3]
-    if folder.is_relative_to(aklr_root.resolve()):
-        return folder.relative_to(aklr_root.resolve()).as_posix()
+    if folder.is_relative_to(root):
+        return folder.relative_to(root).as_posix()
+    contract_id = json.loads(schema.path.read_text(encoding="utf-8")).get("contract_id")
+    for path in sorted(root.glob("aklr/plugins/**/impls/*/*/*.json")):
+        if json.loads(path.read_text(encoding="utf-8")).get("contract_id") == contract_id:
+            return path.parents[3].relative_to(root).as_posix()
     return f"aklr/plugins/aiter/provider/{schema.op_dir}"
 
 

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -164,6 +165,22 @@ def test_a_kernel_is_delivered_to_the_op_folder_its_schema_is_kept_in(tmp_path: 
     outside.parent.mkdir(parents=True)
     outside.write_text(kept.read_text(encoding="utf-8"), encoding="utf-8")
     assert workspace.op_dir_in(root, load(outside)) == "aklr/plugins/aiter/provider/gemm"
+
+
+def test_a_schema_kept_outside_is_delivered_where_the_checkout_keeps_its_contract(tmp_path: Path):
+    """A recorded mix is written outside the checkout: its kernel goes to the op folder of the checkout's
+    schemas of that contract, a plugin's too, and to the aiter provider's only when the checkout has none."""
+    root = install_aklr(tmp_path / "aklr")
+    payload = dict(schema_payload(op_type="mqa_logits"), contract_id="fp8_mqa_logits@1.0")
+    inside = root / "aklr/plugins/sglang/layers/mqa_logits/impls/triton/demo/0123456789abcdef.json"
+    inside.parent.mkdir(parents=True)
+    inside.write_text(json.dumps(payload), encoding="utf-8")
+    outside = tmp_path / "workloads/mqa_logits/impls/triton/demo/fedcba9876543210.json"
+    outside.parent.mkdir(parents=True)
+    outside.write_text(json.dumps(payload), encoding="utf-8")
+    assert workspace.op_dir_in(root, load(outside)) == "aklr/plugins/sglang/layers/mqa_logits"
+    outside.write_text(json.dumps(dict(payload, contract_id="unknown@1.0")), encoding="utf-8")
+    assert workspace.op_dir_in(root, load(outside)) == "aklr/plugins/aiter/provider/mqa_logits"
 
 
 def test_a_scaled_gemm_has_no_built_in_starting_kernel(tmp_path: Path):
