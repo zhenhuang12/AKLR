@@ -4,14 +4,16 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import sys
 import uuid
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
-from typing import Final, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from pydantic import PositiveInt, ValidationError, field_validator, model_validator
 
@@ -23,17 +25,27 @@ from aklr.core.platform.device import DeviceTarget
 
 __all__ = [
     "CallRecord",
+    "Mix",
+    "MixedSchema",
+    "MixedWorkload",
     "SchemaCalls",
+    "ValuesRecord",
+    "append_values",
     "export_schemas",
     "main",
+    "mix_schemas",
     "read_calls",
+    "read_values",
     "repository_errors",
+    "values_line",
+    "values_line_head",
     "write_calls",
 ]
 
 # The aklr package directory: export never writes into it.
 _AKLR_DIR: Final = Path(__file__).resolve().parents[2]
 _CALLS_PATTERN: Final = "calls.pid*.jsonl"
+_VALUES_PATTERN: Final = "values.pid*.jsonl"
 # Once per process: a restarted container reuses pids, and every save rewrites one file.
 _RUN_ID: Final = uuid.uuid4().hex[:8]
 
@@ -100,6 +112,73 @@ def read_calls(directory: Path) -> list[CallRecord]:
     if errors:
         raise ValueError("\n".join(errors))
     return sorted(merged.values(), key=CallRecord.line)
+
+
+class ValuesRecord(spec.FrozenModel):
+    """The in-contract calls of one values line: where they were made and what their index
+    tensors held."""
+
+    contract_id: spec.ContractId
+    axes: dict[str, int]  # the Point's present var axes: a workload's
+    scalars: dict[str, int | float | bool]  # only the scalars the call gave
+    point: spec.PointSpec
+    target: DeviceTarget
+    # each one-dimension integer tensor input's values as ``semantics.encode_runs`` wrote
+    # them; None: more runs than it writes, or a call inside a graph capture
+    values: dict[str, tuple[tuple[int, int, PositiveInt], ...] | None]
+    # made while a CUDA graph was captured: counted once, however often the graph replays
+    captured: bool = False
+    n_calls: PositiveInt
+
+
+def values_line_head(record: CallRecord, axes: Mapping[str, int]) -> str:
+    """The start of the values lines of the calls ``record`` counts, at var ``axes``: all
+    but their values."""
+    data = record.model_dump(mode="json", include={"contract_id", "scalars", "point", "target"})
+    head = {"contract_id": data["contract_id"], "axes": dict(axes), **data}
+    return semantics.sorted_key_json(head).removesuffix("}")
+
+
+def values_line(head: str, values: Mapping[str, Sequence[Sequence[int]] | None], is_captured: bool) -> str:
+    """One call's values line: ``head`` (``values_line_head``) and its tensors' runs."""
+    captured = ',"captured":true' if is_captured else ""
+    return f'{head},"values":{json.dumps(values, separators=(",", ":"))}{captured}}}'
+
+
+def append_values(export_dir: Path, lines: Iterable[str]) -> Path:
+    """Append ``lines`` (``values_line``) to this process's values file; the path."""
+    path = export_dir / f"values.pid{os.getpid()}.{_RUN_ID}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as file:
+        file.write("".join(f"{line}\n" for line in lines))
+    return path
+
+
+def read_values(directory: Path) -> list[ValuesRecord]:
+    """Every values file in ``directory`` merged (equal lines counted), sorted by line
+    text. A file's last line without its newline is a write cut short and is left out.
+    Raises one ``ValueError`` listing every bad line."""
+    n_calls_by_line: Counter[str] = Counter()
+    where: dict[str, str] = {}
+    for path in sorted(directory.glob(_VALUES_PATTERN)):
+        lines = path.read_text(encoding="utf-8").split("\n")[:-1]
+        n_calls_by_line.update(lines)
+        for number, line in enumerate(lines, 1):
+            where.setdefault(line, f"{path}:{number}")
+    records, errors = [], []
+    for line, n_calls in sorted(n_calls_by_line.items()):
+        try:
+            data = json.loads(line)
+            if not isinstance(data, dict):
+                raise ValueError("not a json object")  # noqa: TRY004, TRY301
+            records.append(ValuesRecord.model_validate({**data, "n_calls": n_calls}))
+        except ValidationError as e:
+            errors += op.OpContract.error_lines(where[line], None, e)
+        except ValueError as e:
+            errors.append(f"{where[line]}: {e}")
+    if errors:
+        raise ValueError("\n".join(errors))
+    return records
 
 
 class SchemaCalls(NamedTuple):
@@ -253,6 +332,234 @@ def export_schemas(
     return sorted(results, key=lambda r: r.relative_path)
 
 
+class MixedWorkload(NamedTuple):
+    """One representative workload of a schema name's recorded calls."""
+
+    axes: dict[str, int]
+    weight: float | None  # its stratum's share of the name's calls; None: left out
+    is_traced: bool  # it carries recorded values
+    n_calls: int  # the calls it stands for
+    n_records: int  # the distinct recorded calls (axes, scalars, values) among them
+
+
+class MixedSchema(NamedTuple):
+    """The schema file ``mix_schemas`` wrote for one schema name."""
+
+    contract_id: str
+    name: str
+    relative_path: PurePosixPath  # <op>/impls/<language>/<schema_name>/<uuid>.json under the export dir
+    sha256: str  # of the file's bytes
+    n_calls: int
+    n_points: int  # distinct axes points called
+    n_captured: int  # calls made inside a graph capture
+    workloads: tuple[MixedWorkload, ...]  # in the file's order
+
+    @property
+    def is_weighted(self) -> bool:
+        """Whether the workloads carry weights: not when most calls are graph captures,
+        which count once however often their graph replays."""
+        return 2 * self.n_captured <= self.n_calls
+
+
+class Mix(NamedTuple):
+    schemas: tuple[MixedSchema, ...]  # sorted by path
+    n_no_point: int  # calls out of contract
+    n_outside_domain: int  # calls at a Point outside their contract's domain
+
+
+class _MixRecord(NamedTuple):
+    workload: dict[str, Any]  # a WorkloadSpec's json: axes, scalars and the recorded values
+    cost: int  # the product of its var axes
+    n_calls: int
+    n_captured: int
+
+
+class _MixPending(NamedTuple):
+    contract: op.OpContract
+    point: spec.PointSpec
+    records: dict[str, _MixRecord]  # by sorted_key_json of the workload
+    targets: set[DeviceTarget]
+
+
+def _representatives(records: Mapping[str, _MixRecord], top: int) -> list[tuple[dict[str, Any], int, int]]:
+    """At most ``top`` (workload, n_calls, n_records) standing for ``records``: sorted by
+    cost and cut into ``top`` strata of equal calls x cost (a record goes where its middle
+    falls), each stratum gives its most called record (then the cheaper, then the lesser
+    key) with the stratum's calls; those at one axes point are merged into the most called."""
+    ordered = sorted(records.items(), key=lambda item: (item[1].cost, item[0]))
+    total = sum(r.n_calls * r.cost for _, r in ordered)
+    strata: dict[int, list[tuple[str, _MixRecord]]] = {}
+    before = 0
+    for key, record in ordered:
+        weight = record.n_calls * record.cost
+        strata.setdefault(top * (2 * before + weight) // (2 * total), []).append((key, record))
+        before += weight
+    merged: dict[str, list[tuple[tuple[int, int, str], int, int]]] = {}
+    for stratum in strata.values():
+        key, record = min(stratum, key=lambda item: (-item[1].n_calls, item[1].cost, item[0]))
+        merged.setdefault(axes_text(record.workload["axes"]), []).append(
+            ((-record.n_calls, record.cost, key), sum(r.n_calls for _, r in stratum), len(stratum))
+        )
+    return [
+        (records[min(parts)[0][2]].workload, sum(p[1] for p in parts), sum(p[2] for p in parts))
+        for parts in merged.values()
+    ]
+
+
+def mix_schemas(
+    calls_dir: Path,
+    export_dir: Path,
+    *,
+    language: Language,
+    contract_id: str | None = None,
+    top: int = 8,
+) -> Mix:
+    """Write into ``export_dir`` one kernel-less ``language`` schema per schema name called
+    in ``calls_dir``, holding at most ``top`` workloads that stand for the name's recorded
+    calls (``_representatives``), each with its ``weight`` and, where the values files
+    recorded them, its ``values``. The values files are read when there are any, else the
+    calls files. Whether a committed schema serves a Point does not matter: the mix
+    describes the calls, whoever serves them."""
+    if export_dir.resolve().is_relative_to(_AKLR_DIR):
+        raise ValueError(f"{export_dir}: inside the aklr source tree; export never writes the repository")
+    if top < 1:
+        raise ValueError(f"--top {top}: at least 1")
+    calls = read_calls(calls_dir)
+    # (contract_id, point, scalars, target, values, n_calls, n_captured) of the in-contract calls
+    sources: list[tuple[str, spec.PointSpec, Mapping[str, Any], DeviceTarget, Mapping[str, Any], int, int]]
+    if values := read_values(calls_dir):
+        sources = [
+            (v.contract_id, v.point, v.scalars, v.target, v.values, v.n_calls, v.n_calls * v.captured)
+            for v in values
+        ]
+    else:
+        sources = [
+            (c.contract_id, c.point, c.scalars, c.target, {}, c.n_calls, 0)
+            for c in calls
+            if c.point is not None
+        ]
+    chosen = [s for s in sources if contract_id is None or s[0] == contract_id]
+    n_no_point = sum(c.n_calls for c in calls if c.point is None and contract_id in (None, c.contract_id))
+    n_outside_domain = 0
+    errors: list[str] = []
+    pending: dict[tuple[str, str], _MixPending] = {}
+    for record_contract_id, point, scalars, target, recorded, n_calls, n_captured in chosen:
+        try:
+            contract = ContractRegistry.default().get(record_contract_id)
+        except UnknownContractError:
+            errors.append(f"{calls_dir}: {record_contract_id}: unknown contract")
+            continue
+        try:
+            contract.check_point(point)
+            if not contract.domain.contains(point):
+                n_outside_domain += n_calls
+                continue
+            workload = contract.workload_for(point, scalars).model_dump(mode="json")
+        except ValueError as e:
+            errors.append(f"{calls_dir}: {point.key()}: {e}")
+            continue
+        if traced := {name: runs for name, runs in recorded.items() if runs is not None}:
+            workload["values"] = traced
+        key = semantics.sorted_key_json(workload)
+        p = pending.setdefault(
+            (contract.op_package, contract.name_at(point)), _MixPending(contract, point, {}, set())
+        )
+        seen = p.records.get(key, _MixRecord(workload, math.prod(workload["axes"].values()), 0, 0))
+        p.records[key] = seen._replace(
+            n_calls=seen.n_calls + n_calls, n_captured=seen.n_captured + n_captured
+        )
+        p.targets.add(target)
+    files: dict[Path, bytes] = {}
+    schemas = []
+    for (pkg, name), p in sorted(pending.items()):
+        n_calls = sum(r.n_calls for r in p.records.values())
+        n_captured = sum(r.n_captured for r in p.records.values())
+        is_weighted = 2 * n_captured <= n_calls
+        representatives = _representatives(p.records, top)
+        kernel = spec.KernelSpec(
+            language=language,
+            targets=DeviceTarget.normalize_targets(list(p.targets)),
+            entry_point=f"kernel{spec.SOURCE_SUFFIXES[language][0]}::run",
+            sources=(),
+        )
+        narrowed = p.contract.narrow(
+            p.point,
+            workloads=[
+                workload | ({"weight": calls_stood_for / n_calls} if is_weighted else {})
+                for workload, calls_stood_for, _ in representatives
+            ],
+            kernel=kernel,
+        )
+        relative_path = locate.op_dir(pkg).name / narrowed.relative_path()
+        path = export_dir / relative_path
+        errors += p.contract.schema_errors(path, narrowed)
+        files[path] = narrowed.schema_text().encode()
+        stood_for = {axes_text(w["axes"]): (n, n_records) for w, n, n_records in representatives}
+        schemas.append(
+            MixedSchema(
+                contract_id=p.contract.contract_id,
+                name=name,
+                relative_path=relative_path,
+                sha256=hashlib.sha256(files[path]).hexdigest(),
+                n_calls=n_calls,
+                n_points=len({axes_text(r.workload["axes"]) for r in p.records.values()}),
+                n_captured=n_captured,
+                workloads=tuple(
+                    MixedWorkload(dict(w.axes), w.weight, bool(w.values), *stood_for[axes_text(w.axes)])
+                    for w in narrowed.workloads
+                ),
+            )
+        )
+    if errors:
+        raise ValueError("\n".join(dict.fromkeys(errors)))
+    for path, data in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_bytes_atomically(path, data)
+    return Mix(tuple(sorted(schemas, key=lambda s: s.relative_path)), n_no_point, n_outside_domain)
+
+
+def _print_mix(mix: Mix) -> None:
+    for schema in mix.schemas:
+        print(
+            f"mixed    {schema.relative_path}   {len(schema.workloads)} workloads for "
+            f"{schema.n_calls} calls at {schema.n_points} distinct points   (sources empty: fill kernel.sources)"
+        )
+        for w in schema.workloads:
+            weight = "-" if w.weight is None else f"{w.weight:.4f}"
+            traced = "  traced" if w.is_traced else ""
+            print(
+                f"  {axes_text(w.axes)}  weight {weight}  stands for {w.n_records} distinct recorded "
+                f"calls ({w.n_calls} calls){traced}"
+            )
+        if not schema.is_weighted:
+            print(
+                f"  weights left out: {schema.n_captured} of {schema.n_calls} calls were made inside a "
+                "graph capture, and a graph's replays are not counted"
+            )
+    print(
+        f"{sum(s.n_calls for s in mix.schemas)} calls at {sum(s.n_points for s in mix.schemas)} distinct "
+        f"points; {mix.n_no_point} calls had no point, {mix.n_outside_domain} were outside their "
+        "contract's domain (in no workload)"
+    )
+    files = [
+        {
+            "contract_id": s.contract_id,
+            "name": s.name,
+            "relative_path": str(s.relative_path),
+            "sha256": s.sha256,
+            "total_calls": s.n_calls,
+            "distinct_points": s.n_points,
+            "captured_share": s.n_captured / s.n_calls,
+            "workloads": [
+                {"axes": w.axes, "weight": w.weight, "traced": w.is_traced, "calls": w.n_calls}
+                for w in s.workloads
+            ],
+        }
+        for s in mix.schemas
+    ]
+    print(f"mix: {json.dumps(files, separators=(',', ':'))}")
+
+
 def repository_errors() -> list[str]:
     """``export check``: every problem of the repository's schemas and ``impls/``
     layout, per op. No GPU or environment; never raises."""
@@ -279,13 +586,16 @@ def repository_errors() -> list[str]:
 
 
 def main(argv: Sequence[str], *, export_dir: Path | None) -> int:
-    """``python -m aklr export [check] [--from D] [--to D] [--language L]``;
-    ``export_dir`` defaults both directories and is ``None`` only for check."""
+    """``python -m aklr export [check|mix] [--from D] [--to D] [--language L]``, and for
+    mix ``[--contract ID] [--top K]``; ``export_dir`` defaults both directories and is
+    ``None`` only for check."""
     parser = argparse.ArgumentParser(prog="python -m aklr export")
-    parser.add_argument("command", nargs="?", choices=["check"])
+    parser.add_argument("command", nargs="?", choices=["check", "mix"])
     parser.add_argument("--from", dest="calls_dir", type=Path, metavar="DIR")
     parser.add_argument("--to", dest="export_dir", type=Path, metavar="DIR")
     parser.add_argument("--language", choices=spec.LANGUAGES, help="of the new schema files")
+    parser.add_argument("--contract", metavar="ID", help="mix: only this contract's calls")
+    parser.add_argument("--top", type=int, metavar="K", help="mix: the most workloads a schema gets (8)")
     args = parser.parse_args(argv)
     if args.command == "check":
         if args.calls_dir or args.export_dir or args.language:
@@ -294,11 +604,30 @@ def main(argv: Sequence[str], *, export_dir: Path | None) -> int:
         for line in errors:
             print(line, file=sys.stderr)
         return int(bool(errors))
+    if args.command != "mix" and (args.contract is not None or args.top is not None):
+        parser.error("--contract and --top are export mix's")
     if args.language is None and len(spec.LANGUAGES) > 1:
         parser.error(f"--language is required: one of {list(spec.LANGUAGES)}")
     language = args.language or spec.LANGUAGES[0]
     assert export_dir is not None
     calls_dir, export_dir = args.calls_dir or export_dir, args.export_dir or export_dir
+    if args.command == "mix":
+        try:
+            mix = mix_schemas(
+                calls_dir,
+                export_dir,
+                language=language,
+                contract_id=args.contract,
+                top=8 if args.top is None else args.top,
+            )
+        except (OSError, ValueError) as e:
+            print(e, file=sys.stderr)
+            return 1
+        if not mix.schemas:
+            print(f"no call to mix in {calls_dir}", file=sys.stderr)
+            return 1
+        _print_mix(mix)
+        return 0
     try:
         records = read_calls(calls_dir)
         if not records:

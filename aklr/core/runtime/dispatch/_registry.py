@@ -144,6 +144,7 @@ class DispatcherRegistry:
                 runtime_env.export_dir,
                 target,
                 previous_recorder=self.recorder,
+                records_values=runtime_env.is_export_values_enabled,
             )
             try:
                 recorder.save()
