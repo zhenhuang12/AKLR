@@ -161,7 +161,12 @@ class CallRecorder:
         if self._has_unsaved_key and time.monotonic() - self._saved_at >= 1.0:
             self.save_or_warn()
         if self._value_lines is not None and fast_key is not None:
-            self._record_values(contract, record_key, call)
+            # a diagnostic's extra: whatever fails in it, the call is served
+            try:
+                self._record_values(contract, record_key, call)
+            except Exception as e:  # noqa: BLE001
+                self._value_lines = None
+                _LOGGER.warning("cannot record call values, serving on without them: %r", e)
 
     def _record_values(self, contract: OpContract, record_key: _RecordKey, call: CallArgs) -> None:
         """Buffer one in-contract call's values line; at most once a second the buffer is

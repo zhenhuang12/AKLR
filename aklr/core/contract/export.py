@@ -17,7 +17,7 @@ from typing import Any, Final, NamedTuple
 
 from pydantic import PositiveInt, ValidationError, field_validator, model_validator
 
-from aklr.core.contract import locate, op, semantics, spec
+from aklr.core.contract import expr, locate, op, semantics, spec
 from aklr.core.contract.registry import ContractRegistry, UnknownContractError
 from aklr.core.contract.spec import Language, WorkloadSpec, axes_text
 from aklr.core.contract.spec._sources import write_bytes_atomically
@@ -369,7 +369,7 @@ class Mix(NamedTuple):
 
 class _MixRecord(NamedTuple):
     workload: dict[str, Any]  # a WorkloadSpec's json: axes, scalars and the recorded values
-    cost: int  # the product of its var axes
+    cost: int  # the product of its free var axes (``_free_axes``)
     n_calls: int
     n_captured: int
 
@@ -381,11 +381,37 @@ class _MixPending(NamedTuple):
     targets: set[DeviceTarget]
 
 
+def _free_axes(contract: op.OpContract) -> frozenset[str]:
+    """The var axes of ``contract`` that no equality constraint derives from the others:
+    ``n_cols == ceil_div(n_k, 256) * 256`` makes ``n_cols`` a function of ``n_k``, and a cost
+    that counted both would count the keys twice."""
+    derived = set()
+    for text in contract.constraints:
+        left, equals, right = text.partition("==")
+        axis = left.strip()
+        if equals and axis in contract.var_axes and expr.parse(right.strip()).symbols - {axis}:
+            derived.add(axis)
+    return frozenset(contract.var_axes) - derived
+
+
+def _middle(stratum: Sequence[tuple[str, _MixRecord]]) -> tuple[str, _MixRecord]:
+    """The record of a cost-ordered ``stratum`` at which half of its calls x cost is reached:
+    as costly as the stratum's calls typically are, where its most called record is its
+    cheapest once every call's recorded values differ."""
+    half = sum(r.n_calls * r.cost for _, r in stratum) / 2
+    reached = 0
+    for key, record in stratum:
+        reached += record.n_calls * record.cost
+        if reached >= half:
+            return key, record
+    return stratum[-1]
+
+
 def _representatives(records: Mapping[str, _MixRecord], top: int) -> list[tuple[dict[str, Any], int, int]]:
     """At most ``top`` (workload, n_calls, n_records) standing for ``records``: sorted by
     cost and cut into ``top`` strata of equal calls x cost (a record goes where its middle
-    falls), each stratum gives its most called record (then the cheaper, then the lesser
-    key) with the stratum's calls; those at one axes point are merged into the most called."""
+    falls), each stratum gives the record at its own middle (``_middle``) with the stratum's
+    calls; those at one axes point are merged into the most called."""
     ordered = sorted(records.items(), key=lambda item: (item[1].cost, item[0]))
     total = sum(r.n_calls * r.cost for _, r in ordered)
     strata: dict[int, list[tuple[str, _MixRecord]]] = {}
@@ -396,7 +422,7 @@ def _representatives(records: Mapping[str, _MixRecord], top: int) -> list[tuple[
         before += weight
     merged: dict[str, list[tuple[tuple[int, int, str], int, int]]] = {}
     for stratum in strata.values():
-        key, record = min(stratum, key=lambda item: (-item[1].n_calls, item[1].cost, item[0]))
+        key, record = _middle(stratum)
         merged.setdefault(axes_text(record.workload["axes"]), []).append(
             ((-record.n_calls, record.cost, key), sum(r.n_calls for _, r in stratum), len(stratum))
         )
@@ -464,7 +490,9 @@ def mix_schemas(
         p = pending.setdefault(
             (contract.op_package, contract.name_at(point)), _MixPending(contract, point, {}, set())
         )
-        seen = p.records.get(key, _MixRecord(workload, math.prod(workload["axes"].values()), 0, 0))
+        free = _free_axes(contract)
+        cost = math.prod(v for a, v in workload["axes"].items() if a in free)
+        seen = p.records.get(key, _MixRecord(workload, cost, 0, 0))
         p.records[key] = seen._replace(
             n_calls=seen.n_calls + n_calls, n_captured=seen.n_captured + n_captured
         )

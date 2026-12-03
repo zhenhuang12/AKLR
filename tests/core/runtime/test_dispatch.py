@@ -10,6 +10,7 @@ import pytest
 import torch
 
 import aklr.plugins.aiter.provider.gemm
+from aklr.core.contract import semantics
 from aklr.core.contract.export import read_calls, read_values
 from aklr.core.contract.fastkey import FastKeyCodec
 from aklr.core.contract.op import OpContract
@@ -439,6 +440,28 @@ class TestValueRecording:
             "cannot write call records",
             "cannot write value records",
         ]
+
+    def test_a_failure_while_recording_values_stops_the_recording_and_not_the_call(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Recording values is a diagnostic's extra: when it raises, the call is counted as ever,
+        one warning says so, and no later call is read."""
+
+        def broken(tensor: torch.Tensor) -> None:
+            raise RuntimeError("the device is lost")
+
+        monkeypatch.setattr(semantics, "encode_runs", broken)
+        target = DeviceTarget.from_names(**KERNEL_TARGET)
+        recorder = CallRecorder(tmp_path / "traced", target, records_values=True)
+        with caplog.at_level("WARNING"):
+            self._counted(recorder, monkeypatch)
+            self._counted(recorder, monkeypatch)
+        self._counted(CallRecorder(tmp_path / "plain", target), monkeypatch)
+        assert [r.n_calls for r in read_calls(tmp_path / "traced")] == [
+            2 * r.n_calls for r in read_calls(tmp_path / "plain")
+        ]
+        assert not list((tmp_path / "traced").glob("values.*"))
+        assert [r.getMessage().split(",")[0] for r in caplog.records] == ["cannot record call values"]
 
 
 class TestDispatcherRegistry:

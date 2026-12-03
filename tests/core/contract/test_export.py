@@ -152,7 +152,7 @@ def _values_lines(record: export.CallRecord, ends: list[list[int]] | None, captu
 class TestMix:
     """``export mix``: a schema name's recorded calls as a few weighted, traced workloads."""
 
-    # cost (the var axes' product) x calls: 12.3M, 7.4M, 16.4M, 65.5M
+    # cost (rows x keys: n_cols follows from n_k) x calls: 24000, 9600, 16000, 32000
     _RECORDS = (_mqa_record(8, 300, 10), _mqa_record(8, 600, 2), _mqa_record(16, 1000), _mqa_record(16, 2000))
 
     def _calls_dir(self, tmp_path: Path, *, with_values: bool = True, captured: bool = False) -> Path:
@@ -166,19 +166,20 @@ class TestMix:
             (directory / "values.pid1.jsonl").write_text("".join(lines))
         return directory
 
-    def test_strata_of_equal_cost_give_their_most_called_record(self, tmp_path: Path) -> None:
-        """Two strata of the four recorded calls: the three cheap ones (36M) stand behind the most
-        called, the costly one (65M) alone; the weights are the strata's shares of the calls, and
-        the file is a schema of the contract that carries the recorded windows."""
+    def test_strata_of_equal_cost_give_the_record_at_their_middle(self, tmp_path: Path) -> None:
+        """Two strata of the four recorded calls: the two cheap ones (33600) stand behind the one
+        that reaches half of that, the two costly ones (48000) behind the costlier; the weights
+        are the strata's shares of the calls, and the file is a schema of the contract that
+        carries the recorded windows."""
         mix = export.mix_schemas(self._calls_dir(tmp_path), tmp_path / "out", language="triton", top=2)
         (schema,) = mix.schemas
         assert (schema.contract_id, schema.name) == ("fp8_mqa_logits@1.0", "fp8_mqa_logits_n_heads16")
         assert (schema.n_calls, schema.n_points, schema.n_captured) == (14, 4, 0)
         assert [(w.axes["n_k"], w.n_calls, w.n_records, w.is_traced) for w in schema.workloads] == [
-            (300, 13, 3, True),
-            (2000, 1, 1, True),
+            (300, 12, 2, True),
+            (2000, 2, 2, True),
         ]
-        assert [w.weight for w in schema.workloads] == [13 / 14, 1 / 14]
+        assert [w.weight for w in schema.workloads] == [12 / 14, 2 / 14]
         path = tmp_path / "out" / schema.relative_path
         assert sorted((tmp_path / "out").rglob("*.json")) == [path]
         parsed = ContractRegistry.default().parse_schema(path.read_bytes(), str(path))
@@ -209,8 +210,8 @@ class TestMix:
         directory = self._calls_dir(tmp_path, with_values=False)
         mix = export.mix_schemas(directory, tmp_path / "out", language="triton", top=2)
         assert [(w.weight, w.is_traced) for w in mix.schemas[0].workloads] == [
-            (13 / 14, False),
-            (1 / 14, False),
+            (12 / 14, False),
+            (2 / 14, False),
         ]
 
     def test_graph_captures_leave_the_weights_out(
@@ -226,8 +227,8 @@ class TestMix:
         (file,) = json.loads(out.splitlines()[-1].removeprefix("mix: "))
         assert file["captured_share"] == 1.0
         assert [(w["axes"]["n_k"], w["weight"], w["calls"]) for w in file["workloads"]] == [
-            (300, None, 13),
-            (2000, None, 1),
+            (300, None, 12),
+            (2000, None, 2),
         ]
         written = json.loads((tmp_path / "out" / file["relative_path"]).read_text())
         assert all("weight" not in w for w in written["workloads"])
@@ -247,7 +248,7 @@ class TestMix:
         assert outs[0] == outs[1]
         lines = outs[0].splitlines()
         assert lines[1] == (
-            "  n_q=8,n_k=300,n_cols=512  weight 0.9286  stands for 3 distinct recorded calls (13 calls)  traced"
+            "  n_q=8,n_k=300,n_cols=512  weight 0.8571  stands for 2 distinct recorded calls (12 calls)  traced"
         )
         assert lines[3].startswith("14 calls at 4 distinct points; 0 calls had no point, 0 were outside")
         (file,) = json.loads(lines[-1].removeprefix("mix: "))
@@ -262,9 +263,9 @@ class TestMix:
         }
         assert file["workloads"][1] == {
             "axes": {"n_q": 16, "n_k": 2000, "n_cols": 2048},
-            "weight": 1 / 14,
+            "weight": 2 / 14,
             "traced": True,
-            "calls": 1,
+            "calls": 2,
         }
 
     def test_another_contracts_calls_are_left_out(
