@@ -168,6 +168,130 @@ def test_bench_output_parses_into_every_case(run, monkeypatch, capsys):
     assert re.search(r"^median_ms: 0\.030000$", stdout, re.MULTILINE)
 
 
+WEIGHTS = {"m=8": 0.75, "m=16": 0.25}
+
+
+@pytest.fixture
+def weighted_run(aklr_root: Path, tmp_path: Path):
+    """A task on the schema as a recorded mix: m=8 stands for three calls in four."""
+    payload = schema_payload()
+    for workload, weight in zip(payload["workloads"], WEIGHTS.values(), strict=True):
+        workload["weight"] = weight
+    write_schema(aklr_root, payload)
+    return _materialize(aklr_root, tmp_path)
+
+
+def test_the_mix_time_is_the_workloads_weighted_mean(weighted_run):
+    """The score KernelForge forms from the two mix times is the speedup on the weighted mix, sum(w x baseline) /
+    sum(w x candidate): a kernel twice as fast on the rare workload alone gains little, where the mean of the
+    workloads' speedups would give it half the gain of one twice as fast everywhere."""
+    driver = _import_driver(weighted_run)
+    assert driver._weights() == WEIGHTS
+    baseline, candidate = {"m=8": 0.010, "m=16": 0.020}, {"m=8": 0.010, "m=16": 0.010}
+    assert driver.mix_ms(baseline, WEIGHTS) == pytest.approx(0.0125)
+    score = driver.mix_ms(baseline, WEIGHTS) / driver.mix_ms(candidate, WEIGHTS)
+    assert score == pytest.approx((0.75 * 0.010 + 0.25 * 0.020) / (0.75 * 0.010 + 0.25 * 0.010))
+    assert score == pytest.approx(1.25)
+    # weights that do not sum to one stand for the same mix
+    assert driver.mix_ms(baseline, {"m=8": 3.0, "m=16": 1.0}) == pytest.approx(0.0125)
+
+
+def test_without_weights_every_workload_is_a_case(run):
+    assert _import_driver(run)._weights() is None
+
+
+def test_a_weighted_bench_times_one_case_the_mix(weighted_run, monkeypatch, capsys):
+    """KernelForge averages the cases' speedups, so a weighted schema gives it one case: the mix. The workloads'
+    own times are printed under a prefix it does not read."""
+    driver = _import_driver(weighted_run)
+    monkeypatch.setattr(driver, "_measure_candidate", lambda warmup, rounds: {"m=8": 0.01, "m=16": 0.02})
+    assert driver._run_bench(1, 2) == 0
+    stdout = capsys.readouterr().out
+    assert stdout.splitlines() == [
+        "workload_ms: m=8 0.010000 weight=0.75",
+        "workload_ms: m=16 0.020000 weight=0.25",
+        "case_ms: mix 0.012500",
+        "median_ms: 0.012500",
+    ]
+    # the parser's line is anchored on case_ms: a workload_ms line is none of its cases
+    assert re.findall(r"^case_ms: (\S+) ", stdout, re.MULTILINE) == ["mix"]
+    runner = pytest.importorskip("kernelforge.evaluation.benchmark.runner")
+    case_times, unscored, duplicates = runner.parse_case_timings(stdout)
+    assert case_times == {"mix": pytest.approx(0.0125)}
+    assert not unscored and not duplicates
+
+
+def test_a_weighted_anchor_is_the_baselines_mix_time(weighted_run, tmp_path: Path):
+    """The anchor names the bench's one case, so KernelForge's score is the baseline's mix time over the
+    candidate's. The stand-in's baseline takes 0.009 ms at m=8 and 0.018 ms at m=16."""
+    path = tmp_path / "baseline.json"
+    _run_driver(weighted_run, "--baseline-json", str(path))
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["case_times"] == {"mix": pytest.approx(0.75 * 0.009 + 0.25 * 0.018)}
+    assert payload["wall_ms"] == pytest.approx(payload["case_times"]["mix"])
+    loop = pytest.importorskip("kernelforge.cli.forge_loop_command")
+    assert loop._load_external_baseline(str(path))[1] == payload["case_times"]
+
+
+def test_a_weighted_schema_is_still_correct_workload_by_workload(weighted_run):
+    weighted_run.kernel.write_text(FAILING_KERNEL, encoding="utf-8")
+    stdout = _run_driver(weighted_run)
+    for case_id in CASES:
+        assert f"aklr_findings: {case_id} numeric_mismatch" in stdout
+    assert "allclose: False" in stdout
+
+
+def test_a_traced_workloads_timed_call_holds_its_recorded_values(tmp_path: Path, monkeypatch):
+    """This checkout's AKLR builds the call the driver times from a traced, weighted mqa schema: the windows are
+    the recorded ones, on the same path as validate's bench draws them."""
+    pytest.importorskip("torch")
+    root = Path(__file__).resolve().parents[3]
+    monkeypatch.setattr(sys, "path", [str(root), *sys.path])
+    from aklr.core.contract.registry import ContractRegistry
+
+    registry = ContractRegistry.default()
+    folder = root / "aklr/plugins/sglang/layers/mqa_logits/impls/triton"
+    committed = next(
+        schema
+        for path in sorted(folder.glob("*/*.json"))
+        if not (schema := registry.parse_schema(path.read_bytes(), str(path))).kernel.sources
+    )
+    contract = registry.get(committed.contract_id)
+    workloads = [
+        {
+            "axes": {"n_q": 8, "n_k": 300, "n_cols": 512},
+            "values": {"cu_starts": [[0, 0, 5], [100, 0, 3]], "cu_ends": [[1, 1, 5], [101, 1, 3]]},
+            "weight": 0.9,
+        },
+        {"axes": {"n_q": 4, "n_k": 600, "n_cols": 768}, "weight": 0.1},
+    ]
+    point = committed.point_with_contract_id(workloads[0]["axes"], contract.contract_id)
+    traced = contract.narrow(point, workloads=workloads, kernel=committed.kernel)
+    path = tmp_path / "ops" / "mqa_logits" / traced.relative_path()
+    path.parent.mkdir(parents=True)
+    path.write_text(traced.schema_text(), encoding="utf-8")
+    assert contract.schema_errors(path, traced) == []
+    schema = load(path)
+    assert schema.is_weighted and [w.is_traced for w in schema.workloads] == [False, True]
+    run = workspace.materialize(
+        schema,
+        tmp_path / "run",
+        aklr_root=root,
+        language="triton",
+        starting_kernel=workspace.builtin_starting_kernel(schema, root),
+        anchor="baseline",
+    )
+    driver = _import_driver(run)
+    assert driver._weights() == {"n_q=4,n_k=600,n_cols=768": 0.1, "n_q=8,n_k=300,n_cols=512": 0.9}
+    calls = driver._calls("cpu")
+    assert set(calls) == set(driver._weights())
+    recorded = calls["n_q=8,n_k=300,n_cols=512"]
+    assert recorded["cu_starts"].tolist() == [0, 0, 0, 0, 0, 100, 100, 100]
+    assert recorded["cu_ends"].tolist() == [1, 2, 3, 4, 5, 101, 102, 103]
+    drawn = calls["n_q=4,n_k=600,n_cols=768"]
+    assert drawn["cu_starts"].tolist() == [0] * 4 and drawn["cu_ends"].tolist() == [600] * 4
+
+
 def test_bench_times_the_candidate_without_validating_it(run, aklr_root: Path, monkeypatch):
     """A validate run times the baseline too, past KernelForge's limit on one benchmark."""
     driver = _import_driver(run)

@@ -47,6 +47,20 @@ _ANCHORS = {
 }
 
 
+# The same anchors for a schema whose workloads carry weights: one score on the recorded mix.
+_WEIGHTED_ANCHORS = {
+    "baseline": "The workloads are a recorded mix: each stands for the share of the real calls in its `weight`. A "
+    "score is AKLR's baseline time on that mix over the candidate's, sum(weight x baseline time) / sum(weight x "
+    "candidate time): above 1.0 is faster than the baseline on the calls as they were made, not on every workload. "
+    "The bench prints each workload's time as a `workload_ms:` line and the mix as its one `case_ms:`.",
+    "start": "The workloads are a recorded mix: each stands for the share of the real calls in its `weight`. A "
+    "score is the starting kernel's time on that mix over the candidate's, sum(weight x starting time) / "
+    "sum(weight x candidate time): above 1.0 is faster than `kernel.py` was when the task began on the calls as "
+    "they were made, not faster than AKLR's baseline. The bench prints each workload's time as a `workload_ms:` "
+    "line and the mix as its one `case_ms:`.",
+}
+
+
 class StartingKernelError(RuntimeError):
     """The task has no starting kernel, or AKLR does not pass it on every workload."""
 
@@ -161,14 +175,19 @@ def _fill(template: str, values: dict[str, str]) -> str:
 
 
 def _workload_table(schema: Schema) -> str:
+    """The workloads by case; a weighted schema's also with each one's weight and whether its index tensors are a
+    recorded call's (`values` in the schema) or drawn."""
     names = list(schema.variable_axes)
+    extra = ["weight", "index tensors"] if schema.is_weighted else []
     rows = [
-        "| case | " + " | ".join(f"`{name}`" for name in names) + " |",
-        "|---" * (len(names) + 1) + "|",
+        "| case | " + " | ".join([*(f"`{name}`" for name in names), *extra]) + " |",
+        "|---" * (len(names) + len(extra) + 1) + "|",
     ]
     for workload in schema.workloads:
-        values = " | ".join(str(workload.axes.get(name, "")) for name in names)
-        rows.append(f"| `{workload.case_id}` | {values} |")
+        values = [str(workload.axes.get(name, "")) for name in names]
+        if schema.is_weighted:
+            values += [f"{workload.weight:.4f}", "recorded" if workload.is_traced else "drawn"]
+        rows.append(f"| `{workload.case_id}` | {' | '.join(values)} |")
     return "\n".join(rows)
 
 
@@ -192,7 +211,7 @@ def program_md(schema: Schema, *, aklr_root: Path, language: str, anchor: str, s
             "COMPARE": json.dumps(schema.compare),
             "AKLR_ROOT": str(aklr_root),
             "WORKLOAD_TABLE": _workload_table(schema),
-            "ANCHOR": _ANCHORS[anchor],
+            "ANCHOR": (_WEIGHTED_ANCHORS if schema.is_weighted else _ANCHORS)[anchor],
         },
     )
 

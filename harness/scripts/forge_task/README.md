@@ -148,6 +148,12 @@ baseline; `--run-dir` (default `./aklr-runs/<schema>-<time>`).
 - **Fast** by AKLR's graph timer on AKLR's timing inputs. A candidate is kept only when it beats the kernel kept so
   far by more than the measured noise.
 - The score is the baseline's time over the candidate's, per workload, averaged over the workloads.
+- A schema whose workloads carry a `weight` (a recorded mix, `python -m aklr export mix`) is scored on the mix
+  instead: sum(weight x baseline time) / sum(weight x candidate time). KernelForge averages the speedups of the
+  `case_ms:` cases, so the driver gives it one case, `mix`, the weighted mean of the workloads' times, in the
+  bench output and in `baseline.json` alike; each workload's own time is printed as a `workload_ms:` line.
+  Correctness stays per workload. A workload's `values` are the index tensors of a recorded call, which every
+  timed and checked call then holds.
 - The agents cannot edit `driver.py`.
 
 ## When something goes wrong
