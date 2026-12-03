@@ -43,6 +43,14 @@ Inside the ROCm container you run AKLR in:
   others. A GEMM splits near the M where reading the weights and computing take the same time. Write each regime's
   workloads into a schema file of its own, outside the clone, at a path shaped like AKLR's, e.g.
   `~/aklr-regimes/gemm/impls/flydsl/<name>/small_m.json`, and give it to `prepare` with `--schema-file`.
+- **Or the real mix.** Record a diagnostic run of the model with `AKLR_EXPORT=1 AKLR_EXPORT_VALUES=1` (it
+  copies every call's index tensors to the CPU, so its timings mean nothing), then
+  `python -m aklr export mix --from <export dir> --to <dir outside the clone> --language <L> --contract <id>`
+  writes a schema file of at most 8 workloads that stand for the calls as they were made: each carries its
+  `weight`, the share of the calls it stands for, and its `values`, the index tensors of one recorded call
+  (`aklr/plugins/aiter/README.md`, Traced, weighted workloads). Give the file to `prepare` with `--schema-file`.
+  Such a run is scored on the mix, sum(weight x baseline time) / sum(weight x candidate time), not on the mean
+  over the workloads; `validate` still judges, and CI still measures, each workload on its own.
 - **One idle GPU per run** (`rocm-smi --showpids`): another process on the card makes every timing meaningless.
 - **Mind the dispatch floor.** AKLR's timer reads every dispatch at about 4.1 µs or more. A workload whose baseline
   runs near that reads as parity in CI, whatever the kernel does there.
