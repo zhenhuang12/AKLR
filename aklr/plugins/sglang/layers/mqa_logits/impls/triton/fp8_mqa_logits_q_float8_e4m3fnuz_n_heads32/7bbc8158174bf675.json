@@ -1,0 +1,179 @@
+{
+  "schema_version": 5,
+  "name": "fp8_mqa_logits_q_float8_e4m3fnuz_n_heads32",
+  "contract_id": "fp8_mqa_logits@1.0",
+  "description": "The DSA indexer's prefill logits: for query row r and key c in [cu_starts[r], cu_ends[r]), logits[r, c] = kv_scales[c] * sum over heads h of weights[r, h] * relu(q[r, h] . kv[c]), written in place; logits outside a row's window keep their values.",
+  "op_type": "mqa_logits",
+  "axes": {
+    "n_q": {
+      "type": "var",
+      "description": "Query rows, every request's back to back."
+    },
+    "n_k": {
+      "type": "var",
+      "description": "Keys, every request's back to back."
+    },
+    "n_cols": {
+      "type": "var",
+      "description": "Logits per row: the keys rounded up as aiter allocates them."
+    },
+    "n_heads": {
+      "type": "const",
+      "value": 32,
+      "description": "Indexer heads."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "q": {
+      "shape": [
+        "n_q",
+        "n_heads",
+        128
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Each row's query heads."
+    },
+    "kv": {
+      "shape": [
+        "n_k",
+        128
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "The keys, one fp8 row each."
+    },
+    "kv_scales": {
+      "shape": [
+        "n_k"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -10,
+        "log2_hi": -3
+      },
+      "description": "Each key's fp32 scale, positive: aiter applies it before relu."
+    },
+    "weights": {
+      "shape": [
+        "n_q",
+        "n_heads"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Each row's per-head weights."
+    },
+    "cu_starts": {
+      "shape": [
+        "n_q"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "int_range",
+        "lo": 0,
+        "hi": 0,
+        "distinct": false
+      },
+      "description": "Each row's first key."
+    },
+    "cu_ends": {
+      "shape": [
+        "n_q"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "int_range",
+        "lo": "n_k",
+        "hi": "n_k",
+        "distinct": false
+      },
+      "description": "Each row's end: its first key past the window."
+    },
+    "logits": {
+      "shape": [
+        "n_q",
+        "n_cols"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "The rows' logits, written in place inside each row's window."
+    }
+  },
+  "outputs": {
+    "no_values": {
+      "shape": [0],
+      "dtype": "float32",
+      "description": "No values: the op's one result is logits, and a contract declares an output."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_q": 4096,
+        "n_k": 131072,
+        "n_cols": 131072
+      }
+    },
+    {
+      "axes": {
+        "n_q": 8192,
+        "n_k": 8192,
+        "n_cols": 8192
+      }
+    },
+    {
+      "axes": {
+        "n_q": 8192,
+        "n_k": 65536,
+        "n_cols": 65536
+      }
+    },
+    {
+      "axes": {
+        "n_q": 8192,
+        "n_k": 131072,
+        "n_cols": 131072
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "requires": {
+      "triton": ">=3.8.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"fp8 MQA logits for the DSA indexer's prefill, in Triton for gfx942. Each program takes ROWS query rows and one\nof KSPLIT BLOCK-aligned key chunks: one fp8 MFMA per tile scores the keys against every (row, head) pair, so a KV tile\nis read once per ROWS rows. Tiles inside every row's window run unmasked and pipelined; edge tiles mask per row.\"\"\"\n\nimport functools\n\nimport triton\nimport triton.language as tl\n\nBLOCK_KV = 128\nROWS_PER_PROGRAM = 4\nFAST_STAGES = 2\n\n\n@triton.jit\ndef _tile(\n    k0,\n    kv_ptr,\n    kv_scales_ptr,\n    logits_ptr,\n    qT,\n    w,\n    rows,\n    start_r,\n    end_r,\n    n_k,\n    stride_kv_s: tl.int64,\n    stride_kv_d,\n    stride_logits_s: tl.int64,\n    NUM_HEADS: tl.constexpr,\n    HEAD_SIZE: tl.constexpr,\n    BLOCK: tl.constexpr,\n    ROWS: tl.constexpr,\n    MASKED: tl.constexpr,\n):\n    keys = k0 + tl.arange(0, BLOCK)\n    dims = tl.arange(0, HEAD_SIZE)\n    keys64 = keys.to(tl.int64)\n    kv_ptrs = kv_ptr + keys64[:, None] * stride_kv_s + dims[None, :] * stride_kv_d\n    out_ptrs = logits_ptr + rows.to(tl.int64)[None, :] * stride_logits_s + keys64[:, None]\n    if MASKED:\n        live = keys < n_k\n        kv = tl.load(kv_ptrs, mask=live[:, None], other=0.0)\n        scale = tl.load(kv_scales_ptr + keys64, mask=live, other=0.0)\n    else:\n        kv = tl.load(kv_ptrs)\n        scale = tl.load(kv_scales_ptr + keys64)\n    s = tl.dot(kv, qT)\n    p = (s + tl.abs(s)) * w[None, :]  # = relu(s) * w exactly: w arrives halved\n    red = tl.sum(tl.reshape(p, (BLOCK, ROWS, NUM_HEADS)), axis=2)\n    out = red * scale[:, None]\n    if MASKED:\n        inside = (keys[:, None] >= start_r[None, :]) & (keys[:, None] < end_r[None, :])\n        tl.store(out_ptrs, out, mask=inside)\n    else:\n        tl.store(out_ptrs, out)\n\n\n@triton.jit\ndef _fp8_mqa_logits_kernel(\n    q_ptr,\n    kv_ptr,\n    kv_scales_ptr,\n    weights_ptr,\n    cu_start_ptr,\n    cu_end_ptr,\n    logits_ptr,\n    n_q,\n    n_k,\n    stride_q_s: tl.int64,\n    stride_q_h: tl.int64,\n    stride_q_d,\n    stride_kv_s: tl.int64,\n    stride_kv_d,\n    stride_w_s: tl.int64,\n    stride_w_h,\n    stride_logits_s: tl.int64,\n    NUM_HEADS: tl.constexpr,\n    HEAD_SIZE: tl.constexpr,\n    BLOCK: tl.constexpr,\n    ROWS: tl.constexpr,\n    KSPLIT: tl.constexpr,\n    CHUNK: tl.constexpr,\n    FAST_STAGES: tl.constexpr,\n):\n    # last rows first, as they have the longest windows; each logits column has one writer, so no merge is needed\n    g = tl.num_programs(0) - tl.program_id(0) - 1\n    pid = g // KSPLIT\n    kc = g % KSPLIT\n    r0 = pid * ROWS\n    hn = tl.arange(0, ROWS * NUM_HEADS)  # (row, head) flattened\n    rr = hn // NUM_HEADS\n    hh = hn % NUM_HEADS\n    row_n = tl.minimum(r0 + rr, n_q - 1).to(tl.int64)\n    dims = tl.arange(0, HEAD_SIZE)\n    qT = tl.load(\n        q_ptr + row_n[None, :] * stride_q_s + hh[None, :] * stride_q_h + dims[:, None] * stride_q_d,\n        cache_modifier=\".cg\",\n    )\n    w = tl.load(weights_ptr + row_n * stride_w_s + hh * stride_w_h, cache_modifier=\".cg\").to(tl.float32) * 0.5\n\n    rows = r0 + tl.arange(0, ROWS)\n    row_ok = rows < n_q\n    rows_c = tl.minimum(rows, n_q - 1)\n    start_r = tl.maximum(tl.load(cu_start_ptr + rows_c), 0)\n    end_r = tl.minimum(tl.load(cu_end_ptr + rows_c), n_k)\n    start_r = tl.where(row_ok, start_r, n_k)\n    end_r = tl.where(row_ok, end_r, 0)\n\n    c_lo = kc * CHUNK\n    c_hi = tl.minimum(c_lo + CHUNK, n_k)\n    lo = tl.maximum(tl.min(start_r, axis=0), c_lo)\n    hi = tl.minimum(tl.max(end_r, axis=0), c_hi)\n    max_start = tl.maximum(tl.max(start_r, axis=0), c_lo)\n    min_end = tl.minimum(tl.min(end_r, axis=0), c_hi)\n    # tiles start at multiples of BLOCK; the unmasked ones lie inside every row's window and the chunk\n    lo_a = lo // BLOCK * BLOCK\n    fast_lo = (max_start + BLOCK - 1) // BLOCK * BLOCK\n    fast_hi = min_end // BLOCK * BLOCK\n    has_fast = (fast_hi > fast_lo) & (lo < hi)\n    fast_lo = tl.where(has_fast, fast_lo, lo_a)\n    fast_hi = tl.where(has_fast, fast_hi, lo_a)\n    hi_eff = tl.where(lo < hi, hi, lo_a)\n    lo_a = tl.multiple_of(lo_a, BLOCK)\n    fast_lo = tl.multiple_of(fast_lo, BLOCK)\n    fast_hi = tl.multiple_of(fast_hi, BLOCK)\n\n    for k0 in tl.range(lo_a, fast_lo, BLOCK, num_stages=1):\n        _tile(\n            k0,\n            kv_ptr,\n            kv_scales_ptr,\n            logits_ptr,\n            qT,\n            w,\n            rows,\n            start_r,\n            end_r,\n            n_k,\n            stride_kv_s,\n            stride_kv_d,\n            stride_logits_s,\n            NUM_HEADS,\n            HEAD_SIZE,\n            BLOCK,\n            ROWS,\n            True,\n        )\n    for k0 in tl.range(fast_lo, fast_hi, BLOCK, num_stages=FAST_STAGES):\n        _tile(\n            k0,\n            kv_ptr,\n            kv_scales_ptr,\n            logits_ptr,\n            qT,\n            w,\n            rows,\n            start_r,\n            end_r,\n            n_k,\n            stride_kv_s,\n            stride_kv_d,\n            stride_logits_s,\n            NUM_HEADS,\n            HEAD_SIZE,\n            BLOCK,\n            ROWS,\n            False,\n        )\n    for k0 in tl.range(fast_hi, hi_eff, BLOCK, num_stages=1):\n        _tile(\n            k0,\n            kv_ptr,\n            kv_scales_ptr,\n            logits_ptr,\n            qT,\n            w,\n            rows,\n            start_r,\n            end_r,\n            n_k,\n            stride_kv_s,\n            stride_kv_d,\n            stride_logits_s,\n            NUM_HEADS,\n            HEAD_SIZE,\n            BLOCK,\n            ROWS,\n            True,\n        )\n\n\n# key chunks per row block, so that long windows still fill the GPU; other shapes split by n_k\n_KSPLIT = {(8192, 8192): 1, (8192, 65536): 8, (8192, 131072): 8, (4096, 131072): 16}\n\n\n@functools.cache\ndef _ksplit_chunk(n_q: int, n_k: int):\n    ksplit = _KSPLIT.get((n_q, n_k), 1 if n_k <= 16384 else 8)\n    return ksplit, triton.cdiv(triton.cdiv(n_k, BLOCK_KV), ksplit) * BLOCK_KV\n\n\ndef run(*, q, kv, kv_scales, weights, cu_starts, cu_ends, logits, no_values=None):\n    n_q, n_heads, head_size = q.shape\n    n_k = kv.shape[0]\n    ksplit, chunk = _ksplit_chunk(n_q, n_k)\n    _fp8_mqa_logits_kernel[(triton.cdiv(n_q, ROWS_PER_PROGRAM) * ksplit,)](\n        q,\n        kv,\n        kv_scales,\n        weights,\n        cu_starts,\n        cu_ends,\n        logits,\n        n_q,\n        n_k,\n        q.stride(0),\n        q.stride(1),\n        q.stride(2),\n        kv.stride(0),\n        kv.stride(1),\n        weights.stride(0),\n        weights.stride(1),\n        logits.stride(0),\n        NUM_HEADS=n_heads,\n        HEAD_SIZE=head_size,\n        BLOCK=BLOCK_KV,\n        ROWS=ROWS_PER_PROGRAM,\n        KSPLIT=ksplit,\n        CHUNK=chunk,\n        FAST_STAGES=FAST_STAGES,\n        num_warps=4,\n        num_stages=1,\n        matrix_instr_nonkdim=32,\n    )\n    return logits.new_empty(0) if no_values is None else no_values\n"
+      }
+    ]
+  }
+}
