@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from pydantic import (
     PositiveFloat,
+    PositiveInt,
     SerializerFunctionWrapHandler,
     model_serializer,
     model_validator,
@@ -22,6 +23,12 @@ class WorkloadSpec(FrozenModel):
     axes: dict[str, int]  # every var axis of the schema, contract order; {}: none
     # every scalar input present in the schema, its order; {}: none. Smart union keeps bool/int/float types
     scalars: dict[str, bool | int | float] = {}  # noqa: RUF012
+    # a traced workload's integer tensor inputs by name: the exact row-major values of one
+    # recorded call as arithmetic runs [first, step, count] (``semantics.decode_runs``);
+    # an input not named is drawn from its distribution. {}: none
+    values: dict[str, tuple[tuple[int, int, PositiveInt], ...]] = {}  # noqa: RUF012
+    # the share of the recorded calls this workload stands for; None: not a recorded mix
+    weight: PositiveFloat | None = None
     # validation's correctness verdict on this workload; None: not measured
     accuracy: Literal["passed", "failed"] | None = None
     # over aiter (validation's formula); None: not measured
@@ -49,6 +56,10 @@ class WorkloadSpec(FrozenModel):
         data = handler(self)
         if not self.scalars:
             data.pop("scalars", None)
+        if not self.values:
+            data.pop("values", None)
+        if self.weight is None:
+            data.pop("weight", None)
         if self.accuracy is None:
             data.pop("accuracy", None)
         if self.speedup is None:

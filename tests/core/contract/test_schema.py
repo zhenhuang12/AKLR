@@ -319,3 +319,82 @@ def _with_tensor(contract: OpContract, name: str, **update: object) -> OpContrac
     tensors = getattr(contract, group)
     tensors = {**tensors, name: tensors[name].model_copy(update=update)}
     return OpContract.model_validate({**fields, group: tensors})
+
+
+class TestTracedWorkload:
+    """A workload's ``values`` and ``weight``: recorded index tensors and the share of the calls."""
+
+    def test_values_and_weight_are_left_out_when_absent(self) -> None:
+        assert WorkloadSpec(axes={"m": 1}).model_dump(mode="json") == {"axes": {"m": 1}}
+        traced = WorkloadSpec(axes={"m": 3}, values={"ids": [[0, 1, 3]]}, weight=0.25)
+        dumped = traced.model_dump(mode="json")
+        assert dumped == {"axes": {"m": 3}, "values": {"ids": [[0, 1, 3]]}, "weight": 0.25}
+        assert WorkloadSpec.model_validate(dumped) == traced
+
+    @pytest.mark.parametrize(
+        "bad",
+        [{"values": {"ids": [[0, 1, 0]]}}, {"values": {"ids": [[0, 1]]}}, {"weight": 0}],
+        ids=["empty_run", "short_run", "zero_weight"],
+    )
+    def test_a_run_holds_a_value_and_a_weight_is_positive(self, bad: dict) -> None:
+        with pytest.raises(ValueError, match="values|weight"):
+            WorkloadSpec.model_validate({"axes": {"m": 1}, **bad})
+
+    def test_a_traced_schema_round_trips_under_another_uuid(self) -> None:
+        """The mqa schema with one workload's windows and weight: the text parses back to it,
+        measurements keep both, and the file name follows the values."""
+        case = OpCase.of("fp8_mqa_logits@1.0")
+        schema = case.schema()
+        workload = {
+            **schema.workloads[0].model_dump(mode="json"),
+            "values": {"cu_starts": [[0, 0, 8]], "cu_ends": [[1, 1, 8]]},
+            "weight": 0.5,
+        }
+        traced = case.contract.narrow(case.point, workloads=[workload], kernel=schema.kernel)
+        text = traced.schema_text()
+        assert '"cu_ends": [\n          [1, 1, 8]\n        ]' in text
+        parsed = ContractRegistry.default().parse_schema(text.encode(), "schema.json")
+        assert parsed == traced
+        assert traced.relative_path() != schema.relative_path()
+        assert case.contract.schema_errors(Path("mqa_logits") / traced.relative_path(), traced) == []
+        measured = traced.with_measurements(
+            {
+                "n_q=8,n_k=300,n_cols=512": WorkloadSpec(
+                    axes=workload["axes"], accuracy="passed", speedup=1.5, microseconds=9.0
+                )
+            }
+        )
+        (w,) = measured.workloads
+        assert (w.values, w.weight, w.speedup) == (traced.workloads[0].values, 0.5, 1.5)
+        assert measured.relative_path() == traced.relative_path()
+
+    @pytest.mark.parametrize(
+        ("values", "reason"),
+        [
+            ({"no_such": [[0, 0, 8]]}, "values of no_such: not a tensor input"),
+            ({"kv_scales": [[1, 0, 300]]}, "values of kv_scales: float32 is not an integer dtype"),
+            ({"cu_starts": [[0, 0, 7]]}, "values of cu_starts: 7 values, the tensor holds 8"),
+            ({"cu_ends": [[294, 1, 8]]}, "values of cu_ends: outside the input's distribution"),
+            ({"cu_starts": [[-1, 0, 8]]}, "values of cu_starts: outside the input's distribution"),
+            ({"cu_starts": [[2**40, 0, 8]]}, "values of cu_starts: do not fit int32"),
+        ],
+        ids=["unknown", "not_integer", "count", "past_the_keys", "negative", "overflow"],
+    )
+    def test_bad_values_are_schema_errors(self, values: dict, reason: str) -> None:
+        case = OpCase.of("fp8_mqa_logits@1.0")
+        schema = case.schema()
+        workload = {**schema.workloads[0].model_dump(mode="json"), "values": values}
+        traced = case.contract.narrow(case.point, workloads=[workload], kernel=schema.kernel)
+        path = Path("mqa_logits") / traced.relative_path()
+        assert case.contract.schema_errors(path, traced) == [
+            f"{path}: workload {{n_q=8,n_k=300,n_cols=512}}: {reason}"
+        ]
+
+    def test_weights_are_on_every_workload_or_none(self) -> None:
+        case = OpCase.of("fp8_mqa_logits@1.0")
+        schema = case.schema()
+        first = schema.workloads[0].model_dump(mode="json")
+        second = {"axes": {"n_q": 4, "n_k": 600, "n_cols": 768}, "weight": 0.5}
+        mixed = case.contract.narrow(case.point, workloads=[first, second], kernel=schema.kernel)
+        path = Path("mqa_logits") / mixed.relative_path()
+        assert case.contract.schema_errors(path, mixed) == [f"{path}: some workloads have a weight, some not"]

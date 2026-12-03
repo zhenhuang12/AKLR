@@ -79,8 +79,9 @@
       "distribution": {
         "kind": "int_range",
         "lo": 0,
-        "hi": 0,
-        "distinct": false
+        "hi": "n_k",
+        "distinct": false,
+        "draw": "lo"
       },
       "description": "Each row's first key."
     },
@@ -91,9 +92,10 @@
       "dtype": "int32",
       "distribution": {
         "kind": "int_range",
-        "lo": "n_k",
+        "lo": 0,
         "hi": "n_k",
-        "distinct": false
+        "distinct": false,
+        "draw": "hi"
       },
       "description": "Each row's end: its first key past the window."
     },
