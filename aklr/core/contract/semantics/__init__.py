@@ -58,6 +58,7 @@ from ._layouts import (
 from ._workloads import (
     MAX_RUNS,
     decode_runs,
+    n_run_values,
     default_scalar,
     derive_seed,
     encode_runs,
@@ -99,6 +100,7 @@ __all__ = [
     "MAX_RUNS",
     "contains",
     "decode_runs",
+    "n_run_values",
     "default_scalar",
     "derive_seed",
     "encode_runs",

@@ -125,7 +125,7 @@ class ValuesRecord(spec.FrozenModel):
     target: DeviceTarget
     # each one-dimension integer tensor input's values as ``semantics.encode_runs`` wrote
     # them; None: more runs than it writes, or a call inside a graph capture
-    values: dict[str, tuple[tuple[int, int, PositiveInt], ...] | None]
+    values: dict[str, tuple[spec.Run, ...] | None]
     # made while a CUDA graph was captured: counted once, however often the graph replays
     captured: bool = False
     n_calls: PositiveInt
@@ -484,8 +484,9 @@ def mix_schemas(
         except ValueError as e:
             errors.append(f"{calls_dir}: {point.key()}: {e}")
             continue
-        if traced := {name: runs for name, runs in recorded.items() if runs is not None}:
-            workload["values"] = traced
+        # all of a call's index tensors or none: a recorded start beside a drawn end is no call
+        if recorded and all(runs is not None for runs in recorded.values()):
+            workload["values"] = dict(recorded)
         key = semantics.sorted_key_json(workload)
         p = pending.setdefault(
             (contract.op_package, contract.name_at(point)), _MixPending(contract, point, {}, set())

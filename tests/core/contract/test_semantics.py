@@ -200,7 +200,8 @@ def test_ranks_draw_shared_inputs_alike() -> None:
 
 
 class TestRuns:
-    """``encode_runs`` and ``decode_runs``: an integer tensor's values as arithmetic runs."""
+    """``encode_runs`` and ``decode_runs``: an integer tensor's values as arithmetic runs and
+    repeats of them."""
 
     @pytest.mark.parametrize(
         ("values", "runs"),
@@ -231,12 +232,34 @@ class TestRuns:
         assert decoded.dtype == torch.int64
         assert torch.equal(decoded, tensor.reshape(-1))
 
-    def test_too_many_runs_are_not_encoded(self) -> None:
-        """1024 runs are written, one more is ``None``."""
+    def test_too_many_runs_fold_into_repeats(self) -> None:
+        """1024 runs are written as they are. One more folds: a staircase is one repeat, as are
+        the key windows of a prefill over pooled keys, which end one key later every few rows."""
         blocks = torch.arange(1024).repeat_interleave(3) * 7
         assert len(semantics.encode_runs(blocks)) == 1024
-        assert semantics.encode_runs(torch.arange(1025).repeat_interleave(3) * 7) is None
-        assert semantics.encode_runs(torch.tensor([0, 5, 0, 5, 1]), max_runs=2) is None
+        stairs = torch.arange(1025).repeat_interleave(3) * 7
+        assert semantics.encode_runs(stairs) == [[0, 0, 3, 1025, 7]]
+        assert torch.equal(semantics.decode_runs([[0, 0, 3, 1025, 7]]), stairs)
+        # two requests back to back, each a short first stair and then whole ones: a few runs
+        # around one repeat a request
+        ends = torch.cat([(torch.arange(8192) + 3) // 4 + offset for offset in (500, 9000)])
+        runs = semantics.encode_runs(ends)
+        assert len(runs) <= 8
+        assert sorted(run[3] for run in runs if len(run) == 5) == [2046, 2046]
+        assert semantics.n_run_values(runs) == 16384
+        assert torch.equal(semantics.decode_runs(runs), ends)
+
+    def test_values_no_repeat_holds_are_not_encoded(self) -> None:
+        """What neither runs nor repeats hold in ``max_runs`` is ``None``, and so is what would
+        take more plain runs than are worth folding."""
+        generator = torch.Generator().manual_seed(0)
+        assert semantics.encode_runs(torch.randint(0, 8192, (4096,), generator=generator)) is None
+        assert semantics.encode_runs(torch.tensor([0, 5, 0, 7, 1, 9, 2]), max_runs=2) is None
+        assert semantics.encode_runs(torch.tensor([0, 5, 0, 5, 1]), max_runs=2) == [
+            [0, 5, 2, 2, 0],
+            [1, 0, 1],
+        ]
+        assert semantics.encode_runs(torch.randint(0, 9, (200_000,), generator=generator)) is None
 
 
 class TestIntRangeDraw:

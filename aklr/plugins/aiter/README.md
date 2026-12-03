@@ -165,7 +165,10 @@ draw makes the full range), a schema of round shapes does not stand for the real
 1. Record, in a diagnostic run only: `AKLR_EXPORT=1 AKLR_EXPORT_VALUES=1`. Besides the calls file, every
    in-contract call, served or fallen back, appends one line to `<export dir>/values.pid<p>.<run>.jsonl`: its
    `contract_id`, var `axes`, `scalars`, `point`, `target`, and under `values` each one-dimension integer tensor
-   input as arithmetic runs `[first, step, count]` (`null` past 1024 runs). No tensor is dumped, but the index
+   input as runs (`null` past 1024 of them): an arithmetic run `[first, step, count]`, or a repeat
+   `[first, step, count, repeat, rise]`, that many such runs back to back whose firsts rise by `rise`. A ramp
+   is one run and a staircase one repeat, so the key windows of a prefill over pooled keys, which end one key
+   later every few rows, are a few entries a request. No tensor is dumped, but the index
    tensors are copied to the CPU on every call, which synchronizes the device: never in a measured or production
    run. A call made while a CUDA graph is captured carries `"captured": true` and `null` values: its tensors are
    not read, and it is counted once however often the graph replays.
@@ -180,8 +183,9 @@ draw makes the full range), a schema of round shapes does not stand for the real
 A workload of such a file carries two more fields, both left out when absent and both authored (the uuid hashes
 them):
 
-- `values`: `{<tensor input>: [[first, step, count], ...]}`, the exact row-major values of an integer tensor
-  input in one recorded call. Bench, the reference and the forge driver give the tensor these values in every
+- `values`: `{<tensor input>: [[first, step, count], ...]}`, with repeats as above, the exact row-major values
+  of an integer tensor input in one recorded call. A workload carries the values of all of a call's index
+  tensors or of none: `export mix` leaves them out of a call one of whose tensors was not recorded. Bench, the reference and the forge driver give the tensor these values in every
   trial instead of a draw; the other inputs are drawn as before. `export check` rejects values of a tensor that
   is not an integer input, of another element count, or outside the tensor's `distribution`.
 - `weight`: the share of the schema name's recorded calls the workload stands for, on every workload or none.

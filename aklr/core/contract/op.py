@@ -962,7 +962,7 @@ class OpContract(FrozenModel):
                 continue
             shape = self.dtype_storage_shape_of(name, point)
             # before decoding: a wrong count may be of any size
-            if (n_values := sum(count for _, _, count in runs)) != math.prod(shape):
+            if (n_values := semantics.n_run_values(runs)) != math.prod(shape):
                 errors.append((name, f"{n_values} values, the tensor holds {math.prod(shape)}"))
                 continue
             values = semantics.decode_runs(runs)

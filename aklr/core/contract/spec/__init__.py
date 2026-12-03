@@ -38,7 +38,7 @@ from aklr.core.contract.spec._points import (
     derived_axis,
 )
 from aklr.core.contract.spec._sources import SourceFile, write_sources
-from aklr.core.contract.spec._workloads import WorkloadSpec, axes_text
+from aklr.core.contract.spec._workloads import Run, WorkloadSpec, axes_text
 
 __all__ = [
     "CONTRACT_ID_PATTERN",
@@ -64,6 +64,7 @@ __all__ = [
     "SourceFile",
     "TensorLifetime",
     "TensorSpec",
+    "Run",
     "WorkloadSpec",
     "attr",
     "attr_value",

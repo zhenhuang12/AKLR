@@ -277,6 +277,22 @@ class TestMix:
         assert "no call to mix" in capsys.readouterr().err
         assert not (tmp_path / "out").exists()
 
+    def test_a_call_whose_index_tensors_were_not_all_recorded_is_not_traced(self, tmp_path: Path) -> None:
+        """A call with one tensor's values and not the other's would be a recorded start beside
+        a drawn end, which is no call anybody made: its workload carries no values at all."""
+        directory = tmp_path / "calls"
+        directory.mkdir()
+        record = _mqa_record(8, 300)
+        axes = {a: record.point.axes[a] for a in ("n_q", "n_k", "n_cols")}
+        head = export.values_line_head(record, axes)
+        line = export.values_line(head, {"cu_starts": [[0, 0, 8]], "cu_ends": None}, False)
+        (directory / "values.pid1.jsonl").write_text(f"{line}\n")
+        mix = export.mix_schemas(directory, tmp_path / "out", language="triton", top=2)
+        (workload,) = mix.schemas[0].workloads
+        assert (workload.is_traced, workload.n_calls) == (False, 1)
+        written = json.loads((tmp_path / "out" / mix.schemas[0].relative_path).read_text())
+        assert "values" not in written["workloads"][0]
+
     def test_a_values_line_cut_short_is_left_out(self, tmp_path: Path) -> None:
         """A killed worker's last line has no newline; a bad line before it is an error."""
         record = _mqa_record(8, 300)
