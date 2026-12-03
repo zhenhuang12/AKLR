@@ -24,6 +24,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -316,6 +317,24 @@ def _aklr_timer():
     return registry.get(json.loads(_candidate_text()[0])["contract_id"]).baseline.profile
 
 
+# KernelForge ends a benchmark process after 300 s. A slow kernel (a torch incumbent of 140 launches takes seconds per
+# profile) must not spend that on readings it does not need: each workload gets an equal share of this budget.
+BENCH_BUDGET_S = 200.0
+MIN_READINGS = 3
+
+
+def _readings(profile, call, rounds: int, share_s: float) -> list[float]:
+    """Up to ``rounds`` readings of ``profile(call)``, stopping once ``share_s`` seconds are spent, after at least
+    ``MIN_READINGS``."""
+    readings = []
+    started = time.monotonic()
+    while len(readings) < rounds:
+        if len(readings) >= min(rounds, MIN_READINGS) and time.monotonic() - started > share_s:
+            break
+        readings.append(profile(call))
+    return readings
+
+
 def _measure_candidate(warmup: int, rounds: int) -> dict[str, float]:
     """Per workload, the candidate's median time over ``rounds`` readings of AKLR's graph timer on the call
     validate's bench times."""
@@ -328,7 +347,8 @@ def _measure_candidate(warmup: int, rounds: int) -> dict[str, float]:
     profile = _aklr_timer()
     candidate = _load_candidate()
     times = {}
-    for index, (case_id, call) in enumerate(_calls("cuda").items()):
+    calls = _calls("cuda")
+    for index, (case_id, call) in enumerate(calls.items()):
 
         def call_once(call=call) -> None:
             candidate.run(**call)
@@ -339,7 +359,7 @@ def _measure_candidate(warmup: int, rounds: int) -> dict[str, float]:
         torch.cuda.synchronize()
         if index == 0:
             profile(call_once)  # the process's first profile, not recorded
-        readings = [profile(call_once) for _ in range(rounds)]
+        readings = _readings(profile, call_once, rounds, BENCH_BUDGET_S / len(calls))
         times[case_id] = statistics.median(readings)
     return times
 

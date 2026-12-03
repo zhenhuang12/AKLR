@@ -656,3 +656,19 @@ def test_stress_reports_a_call_that_never_finishes_as_hung(real_run, monkeypatch
     out = capsys.readouterr().out
     assert f"hung, no result within 60 s: {schema.workloads[0].case_id} on 16 CUs" in out
     assert out.strip().endswith("stress: FAIL")
+
+
+def test_readings_stop_at_the_workloads_share_of_the_bench_budget(run, monkeypatch):
+    """A slow incumbent's profile takes seconds: 30 readings of 8 workloads outrun KernelForge's 300 s."""
+    driver = _import_driver(run)
+    clock = [0.0]
+    monkeypatch.setattr(driver.time, "monotonic", lambda: clock[0])
+
+    def slow(_call) -> float:
+        clock[0] += 10.0
+        return 1.0
+
+    assert len(driver._readings(slow, None, 30, 25.0)) == 3
+    assert len(driver._readings(slow, None, 2, 25.0)) == 2
+    clock[0] = 0.0
+    assert len(driver._readings(lambda _call: 1.0, None, 30, 25.0)) == 30
