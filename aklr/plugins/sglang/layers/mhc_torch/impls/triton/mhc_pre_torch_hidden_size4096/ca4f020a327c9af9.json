@@ -1,0 +1,270 @@
+{
+  "schema_version": 5,
+  "name": "mhc_pre_torch_hidden_size4096",
+  "contract_id": "mhc_pre_torch@1.0",
+  "description": "sglang's mHC pre in torch (_mhc_pre_torch, the path of a HIP arch without aiter's mHC such as gfx942): mix four residual streams into a layer input and derive the post mixes. A profile shows the incumbent as about 170 short torch kernels a call and no kernel of its own: aten::sum (reduce_kernel), aten::add (vectorized_elementwise_kernel) and aten::div (elementwise_kernel_manual_unroll) of the 20 Sinkhorn normalizations, aten::mul, aten::sigmoid, aten::softmax, aten::pow, aten::mean and one aten::mm, twice a layer of every decode step.",
+  "op_type": "mhc_torch",
+  "axes": {
+    "n_tokens": {
+      "type": "var",
+      "description": "Tokens of a decode step."
+    },
+    "hidden_size": {
+      "type": "const",
+      "value": 4096,
+      "description": "Hidden size of one stream."
+    },
+    "projection_size": {
+      "type": "const",
+      "value": 16384,
+      "description": "Projection input: four streams."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "residual": {
+      "shape": [
+        "n_tokens",
+        4,
+        "hidden_size"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Four residual streams."
+    },
+    "proj_weight": {
+      "shape": [
+        24,
+        "projection_size"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "lecun_normal",
+        "fan_in": 16384
+      },
+      "description": "Projects the flattened streams to 24 mix logits."
+    },
+    "mix_scale": {
+      "shape": [3],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": 0,
+        "log2_hi": 0
+      },
+      "description": "Scale of the pre, post and combination logits."
+    },
+    "mix_bias": {
+      "shape": [24],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Bias of the 24 mix logits."
+    },
+    "rms_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Added to the mean square of the streams."
+    },
+    "pre_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Added to each pre mix after its sigmoid."
+    },
+    "sinkhorn_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Added in each Sinkhorn normalization."
+    },
+    "post_multiplier": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Multiplies each post mix after its sigmoid."
+    },
+    "sinkhorn_iters": {
+      "shape": null,
+      "dtype": "int32",
+      "description": "Sinkhorn normalizations of the combination mix."
+    },
+    "norm_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Added to the mean square of layer_input."
+    }
+  },
+  "outputs": {
+    "post_mix": {
+      "shape": [
+        "n_tokens",
+        4,
+        1
+      ],
+      "dtype": "float32",
+      "description": "Post mix of the next mHC post."
+    },
+    "comb_mix": {
+      "shape": [
+        "n_tokens",
+        4,
+        4
+      ],
+      "dtype": "float32",
+      "description": "Combination mix of the next mHC post."
+    },
+    "layer_input": {
+      "shape": [
+        "n_tokens",
+        "hidden_size"
+      ],
+      "dtype": "bfloat16",
+      "description": "The streams summed under the pre mix."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_tokens": 48
+      },
+      "scalars": {
+        "rms_eps": 9.999999747378752e-06,
+        "pre_eps": 9.999999974752427e-07,
+        "sinkhorn_eps": 9.999999974752427e-07,
+        "post_multiplier": 2.0,
+        "sinkhorn_iters": 20,
+        "norm_eps": 9.999999974752427e-07
+      },
+      "weight": 0.41237113402061853
+    },
+    {
+      "axes": {
+        "n_tokens": 108
+      },
+      "scalars": {
+        "rms_eps": 9.999999747378752e-06,
+        "pre_eps": 9.999999974752427e-07,
+        "sinkhorn_eps": 9.999999974752427e-07,
+        "post_multiplier": 2.0,
+        "sinkhorn_iters": 20,
+        "norm_eps": 9.999999974752427e-07
+      },
+      "weight": 0.1134020618556701
+    },
+    {
+      "axes": {
+        "n_tokens": 144
+      },
+      "scalars": {
+        "rms_eps": 9.999999747378752e-06,
+        "pre_eps": 9.999999974752427e-07,
+        "sinkhorn_eps": 9.999999974752427e-07,
+        "post_multiplier": 2.0,
+        "sinkhorn_iters": 20,
+        "norm_eps": 9.999999974752427e-07
+      },
+      "weight": 0.1134020618556701
+    },
+    {
+      "axes": {
+        "n_tokens": 156
+      },
+      "scalars": {
+        "rms_eps": 9.999999747378752e-06,
+        "pre_eps": 9.999999974752427e-07,
+        "sinkhorn_eps": 9.999999974752427e-07,
+        "post_multiplier": 2.0,
+        "sinkhorn_iters": 20,
+        "norm_eps": 9.999999974752427e-07
+      },
+      "weight": 0.09278350515463918
+    },
+    {
+      "axes": {
+        "n_tokens": 190
+      },
+      "scalars": {
+        "rms_eps": 9.999999747378752e-06,
+        "pre_eps": 9.999999974752427e-07,
+        "sinkhorn_eps": 9.999999974752427e-07,
+        "post_multiplier": 2.0,
+        "sinkhorn_iters": 20,
+        "norm_eps": 9.999999974752427e-07
+      },
+      "weight": 0.08247422680412371
+    },
+    {
+      "axes": {
+        "n_tokens": 208
+      },
+      "scalars": {
+        "rms_eps": 9.999999747378752e-06,
+        "pre_eps": 9.999999974752427e-07,
+        "sinkhorn_eps": 9.999999974752427e-07,
+        "post_multiplier": 2.0,
+        "sinkhorn_iters": 20,
+        "norm_eps": 9.999999974752427e-07
+      },
+      "weight": 0.061855670103092786
+    },
+    {
+      "axes": {
+        "n_tokens": 241
+      },
+      "scalars": {
+        "rms_eps": 9.999999747378752e-06,
+        "pre_eps": 9.999999974752427e-07,
+        "sinkhorn_eps": 9.999999974752427e-07,
+        "post_multiplier": 2.0,
+        "sinkhorn_iters": 20,
+        "norm_eps": 9.999999974752427e-07
+      },
+      "weight": 0.061855670103092786
+    },
+    {
+      "axes": {
+        "n_tokens": 249
+      },
+      "scalars": {
+        "rms_eps": 9.999999747378752e-06,
+        "pre_eps": 9.999999974752427e-07,
+        "sinkhorn_eps": 9.999999974752427e-07,
+        "post_multiplier": 2.0,
+        "sinkhorn_iters": 20,
+        "norm_eps": 9.999999974752427e-07
+      },
+      "weight": 0.061855670103092786
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bounded"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "requires": {
+      "triton": ">=3.8.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"mHC pre (sglang's _mhc_pre_torch) in two Triton launches.\n\nLaunch A (_proj_partial): split-K projection of the flattened bf16 streams [T, 16384] onto the 24 fp32 projection\nrows with tl.dot (fp32, ieee), plus the partial sum of squares, written per (token, K block) as one 32-float row of\na workspace (columns 0..23 the dot, column 24 the sum of squares). Each program holds one K block of the weight and\nwalks a strided set of 16-token chunks.\n\nLaunch B (_finish): per token, a fixed-order reduction of the partials (deterministic), the RMS scale, the pre and\npost sigmoids, the softmax plus Sinkhorn normalizations of the 4x4 combination mix in registers (one hardware\nreciprocal per row or column sum), the post/comb\nstores, and the pre-weighted sum of the four streams (layer_input) over a block of the hidden dimension.\n\"\"\"\n\nimport functools\n\nimport torch\nimport triton\nimport triton.language as tl\n\n_H = 4096\n_K = 4 * _H\n\n\n@triton.jit\ndef _proj_partial(res, w, part, T, NCHUNK, K: tl.constexpr, NKB: tl.constexpr, BT: tl.constexpr,\n                  BK: tl.constexpr, TG: tl.constexpr):\n    tg = tl.program_id(0)\n    kb = tl.program_id(1)\n    offs_k = kb * BK + tl.arange(0, BK)\n    offs_n = tl.arange(0, 32)\n    # weight-stationary: this K block of the 24 projection rows is read once and reused for every token chunk\n    wt = tl.load(w + offs_n[None, :] * K + offs_k[:, None], mask=offs_n[None, :] < 24, other=0.0)\n    for c in range(tg, NCHUNK, TG):\n        offs_t = c * BT + tl.arange(0, BT)\n        tmask = offs_t < T\n        x = tl.load(res + offs_t[:, None] * K + offs_k[None, :], mask=tmask[:, None], other=0.0).to(tl.float32)\n        acc = tl.dot(x, wt, input_precision=\"ieee\")\n        s = tl.sum(x * x, axis=1)\n        acc = tl.where(offs_n[None, :] == 24, s[:, None], acc)\n        tl.store(part + (offs_t[:, None] * NKB + kb) * 32 + offs_n[None, :], acc, mask=tmask[:, None])\n\n\n@triton.jit\ndef _rcp(x):\n    # v_rcp_f32 (1 ulp): the precise fp32 divide expands to a div_scale/div_fmas chain that serializes on VCC\n    return tl.inline_asm_elementwise(\"v_rcp_f32 $0, $1\", \"=v,v\", [x], dtype=tl.float32, is_pure=True, pack=1)\n\n\n@triton.jit\ndef _finish(res, part, scale, bias, post_mix, comb_mix, layer_input, rms_eps, pre_eps, sk_eps, post_mult,\n            NKB: tl.constexpr, ITERS: tl.constexpr, H: tl.constexpr, BH: tl.constexpr):\n    t = tl.program_id(0)\n    hb = tl.program_id(1)\n    i4 = tl.arange(0, 4)\n    offs_h = hb * BH + tl.arange(0, BH)\n    x = tl.load(res + t * 4 * H + i4[:, None] * H + offs_h[None, :]).to(tl.float32)\n\n    kk = tl.arange(0, NKB)\n    base = part + (t * NKB + kk) * 32\n    mpre = tl.sum(tl.load(base[:, None] + i4[None, :]), axis=0)\n    mpost = tl.sum(tl.load(base[:, None] + 4 + i4[None, :]), axis=0)\n    ss = tl.sum(tl.load(base + 24), axis=0)\n\n    r = 1.0 / tl.sqrt(ss / (4 * H) + rms_eps)\n    s0 = tl.load(scale)\n    s1 = tl.load(scale + 1)\n    s2 = tl.load(scale + 2)\n    pre = tl.sigmoid(mpre * r * s0 + tl.load(bias + i4)) + pre_eps\n    li = tl.sum(pre[:, None] * x, axis=0)\n    tl.store(layer_input + t * H + offs_h, li.to(tl.bfloat16))\n\n    if hb == 0:\n        post = post_mult * tl.sigmoid(mpost * r * s1 + tl.load(bias + 4 + i4))\n        tl.store(post_mix + t * 4 + i4, post)\n        mcomb = tl.sum(tl.load(base[:, None, None] + 8 + i4[None, :, None] * 4 + i4[None, None, :]), axis=0)\n        c = mcomb * (r * s2) + tl.load(bias + 8 + i4[:, None] * 4 + i4[None, :])\n        c = tl.exp(c - tl.max(c, axis=1)[:, None])\n        c = c * _rcp(tl.sum(c, axis=1))[:, None] + sk_eps\n        c = c * _rcp(tl.sum(c, axis=0) + sk_eps)[None, :]\n        for _ in tl.static_range(ITERS - 1):\n            c = c * _rcp(tl.sum(c, axis=1) + sk_eps)[:, None]\n            c = c * _rcp(tl.sum(c, axis=0) + sk_eps)[None, :]\n        tl.store(comb_mix + t * 16 + i4[:, None] * 4 + i4[None, :], c)\n\n\n@functools.cache\ndef _config(n_tokens):\n    # (BT, BK, warps_a, BH, warps_b, TG, stages_a): raced offline at n_tokens 48, 156, 249\n    return 16, 128, 2, 4096, 4, min(4, triton.cdiv(n_tokens, 16)), 2\n\n\ndef run(\n    *,\n    residual,\n    proj_weight,\n    mix_scale,\n    mix_bias,\n    rms_eps,\n    pre_eps,\n    sinkhorn_eps,\n    post_multiplier,\n    sinkhorn_iters,\n    norm_eps,\n    post_mix,\n    comb_mix,\n    layer_input,\n):\n    T = residual.shape[0]\n    BT, BK, wa, BH, wb, TG, sa = _config(T)\n    NKB = _K // BK\n    part = torch.empty(T * NKB * 32, dtype=torch.float32, device=residual.device)\n    _proj_partial[(TG, NKB)](residual, proj_weight, part, T, triton.cdiv(T, BT), _K, NKB, BT, BK, TG,\n                                 num_warps=wa, num_stages=sa)\n    _finish[(T, _H // BH)](residual, part, mix_scale, mix_bias, post_mix, comb_mix, layer_input,\n                           rms_eps, pre_eps, sinkhorn_eps, post_multiplier,\n                           NKB, int(sinkhorn_iters), _H, BH, num_warps=wb)\n"
+      }
+    ]
+  }
+}
