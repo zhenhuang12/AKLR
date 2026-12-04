@@ -1,0 +1,144 @@
+{
+  "schema_version": 5,
+  "name": "gemm_a8w8_blockscale_fnuz_n4096_k3072",
+  "contract_id": "gemm_a8w8_blockscale_fnuz@1.0",
+  "description": "fp8 gemm dequantized per block on float8_e4m3fnuz operands: out = (a * a_scale) @ (b * b_scale)^T, a fp32 scale per 1 x 128 of a (K-major, (m, ceil(k / 128))) and per 128 x 128 of b, b as (n, k), tail blocks partial, no bias; sglang's block-scaled fp8 linear on gfx942",
+  "op_type": "gemm_a8w8_blockscale_fnuz",
+  "axes": {
+    "m": {
+      "type": "var",
+      "description": "Tokens."
+    },
+    "n": {
+      "type": "const",
+      "value": 4096,
+      "description": "Output columns."
+    },
+    "k": {
+      "type": "const",
+      "value": 3072,
+      "description": "Reduction length."
+    },
+    "scale_rows": {
+      "type": "const",
+      "value": 32,
+      "description": "Weight-scale rows."
+    },
+    "scale_columns": {
+      "type": "const",
+      "value": 24,
+      "description": "Scale columns."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "a": {
+      "shape": [
+        "m",
+        "k"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Activations, quantized per 1 x 128."
+    },
+    "b": {
+      "shape": [
+        "n",
+        "k"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Weights, (n, k)."
+    },
+    "a_scale": {
+      "shape": [
+        "m",
+        "scale_columns"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "Per 1 x 128 block of a."
+    },
+    "b_scale": {
+      "shape": [
+        "scale_rows",
+        "scale_columns"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "Per 128 x 128 block of b."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "m",
+        "n"
+      ],
+      "dtype": "bfloat16",
+      "description": "a @ b^T, scaled."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "m": 7475
+      },
+      "weight": 0.27251908396946567
+    },
+    {
+      "axes": {
+        "m": 8106
+      },
+      "weight": 0.035114503816793895
+    },
+    {
+      "axes": {
+        "m": 8192
+      },
+      "weight": 0.6923664122137405
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "requires": {
+      "triton": ">=3.8.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"Block-scaled fp8 GEMM out = (a * a_scale) @ (b * b_scale)^T on e4m3fnuz operands, from aiter's Triton\ngemm_a8w8_blockscale kernel (aiter/ops/triton/_triton_kernels/gemm/basic/gemm_a8w8_blockscale.py, MIT) without\nits split-K. On gfx942 a Gluon kernel runs it; elsewhere the Triton kernel below.\"\"\"\n\nimport functools\n\nimport torch\nimport triton\nimport triton.language as tl\nfrom triton.experimental import gluon\nfrom triton.experimental.gluon import language as gl\n\nGROUP_K = 128\nGROUP_N = 128\n\n\n@triton.jit\ndef _transpose_scale_kernel(\n    src_ptr, dst_ptr, M, KB, LD, stride_sm, stride_sk, BLOCK_R: tl.constexpr, BLOCK_C: tl.constexpr\n):\n    pid = tl.program_id(0)\n    rows = pid * BLOCK_R + tl.arange(0, BLOCK_R)\n    cols = tl.arange(0, BLOCK_C)\n    msk = (rows[:, None] < M) & (cols[None, :] < KB)\n    v = tl.load(src_ptr + rows[:, None] * stride_sm + cols[None, :] * stride_sk, mask=msk)\n    tl.store(dst_ptr + cols[None, :] * LD + rows[:, None], v, mask=msk)\n\n\n@gluon.jit\ndef _slice_step(acc, a, bt, J: gl.constexpr, SN: gl.constexpr, s2, b_op: gl.constexpr, mfma: gl.constexpr):\n    bj = bt.slice(J * SN, SN, dim=1).load(layout=b_op)\n    p = gl.amd.cdna3.mfma(a, bj, gl.zeros([a.shape[0], SN], gl.float32, layout=mfma))\n    return gl.fma(p, s2, acc)\n\n\n@gluon.jit\ndef _store_slice(\n    c_ptr,\n    acc,\n    rows,\n    pid_n,\n    J: gl.constexpr,\n    SN: gl.constexpr,\n    BN: gl.constexpr,\n    M,\n    stride_cm,\n    mfma: gl.constexpr,\n):\n    cols = pid_n * BN + J * SN + gl.arange(0, SN, layout=gl.SliceLayout(0, mfma))\n    off = rows[:, None] * stride_cm + cols[None, :]\n    msk = (rows[:, None] < M) & (cols[None, :] >= 0)\n    gl.amd.cdna3.buffer_store(acc.to(c_ptr.dtype.element_ty), c_ptr, off, mask=msk)\n\n\n@gluon.jit\ndef _gemm_gluon_kernel(\n    a_ptr,\n    b_ptr,\n    c_ptr,\n    as_ptr,\n    bs_ptr,\n    M,\n    SAK,\n    stride_am,\n    stride_bn,\n    stride_cm,\n    stride_bsn,\n    stride_bsk,\n    N: gl.constexpr,\n    BM: gl.constexpr,\n    BN: gl.constexpr,\n    BK: gl.constexpr,\n    NK: gl.constexpr,\n):\n    # A goes from global memory straight into MFMA operand registers; B through a two-slot LDS ring.\n    # The K loop is fully unrolled so no loop-carried register copy waits on a load in flight.\n    SN: gl.constexpr = 32\n    mfma: gl.constexpr = gl.amd.AMDMFMALayout(\n        version=3, instr_shape=[16, 16, 32], transposed=False, warps_per_cta=[4, 1]\n    )\n    a_op: gl.constexpr = gl.DotOperandLayout(operand_index=0, parent=mfma, k_width=16)\n    b_op: gl.constexpr = gl.DotOperandLayout(operand_index=1, parent=mfma, k_width=16)\n    blk_b: gl.constexpr = gl.BlockedLayout(\n        size_per_thread=[1, 16], threads_per_warp=[8, 8], warps_per_cta=[4, 1], order=[1, 0]\n    )\n    shl: gl.constexpr = gl.SwizzledSharedLayout(vec=16, per_phase=1, max_phase=8, order=[1, 0])\n\n    pid = gl.program_id(0)\n    num_pid_n: gl.constexpr = N // BN\n    pid_m = pid // num_pid_n\n    pid_n = pid % num_pid_n\n\n    ra = (pid_m * BM + gl.arange(0, BM, layout=gl.SliceLayout(1, a_op))) % M\n    ka = gl.arange(0, BK, layout=gl.SliceLayout(0, a_op))\n    a_off = ra[:, None] * stride_am + ka[None, :]\n    rb = pid_n * BN + gl.arange(0, BN, layout=gl.SliceLayout(1, blk_b))\n    kb = gl.arange(0, BK, layout=gl.SliceLayout(0, blk_b))\n    b_off = rb[:, None] * stride_bn + kb[None, :]\n    rs = pid_m * BM + gl.arange(0, BM, layout=gl.SliceLayout(1, mfma))\n    bs_base = bs_ptr + pid_n * stride_bsn\n\n    smem0 = gl.allocate_shared_memory(b_ptr.dtype.element_ty, [BN, BK], shl)\n    smem1 = gl.allocate_shared_memory(b_ptr.dtype.element_ty, [BN, BK], shl)\n\n    # B(0) fills slot 0 and B(1) waits in registers; A is loaded one step ahead, the scales two\n    b0 = gl.amd.cdna3.buffer_load(b_ptr, b_off)\n    smem0.store(b0)\n    bq = gl.amd.cdna3.buffer_load(b_ptr, b_off + BK)\n    a0 = gl.amd.cdna3.buffer_load(a_ptr, a_off)\n    as0 = gl.amd.cdna3.buffer_load(as_ptr, rs)\n    bs0 = gl.load(bs_base)\n    as1 = gl.amd.cdna3.buffer_load(as_ptr, rs + SAK)\n    bs1 = gl.load(bs_base + stride_bsk)\n    acc0 = gl.zeros([BM, SN], gl.float32, layout=mfma)\n    acc1 = gl.zeros([BM, SN], gl.float32, layout=mfma)\n    acc2 = gl.zeros([BM, SN], gl.float32, layout=mfma)\n    acc3 = gl.zeros([BM, SN], gl.float32, layout=mfma)\n    gl.barrier()\n    for i in gl.static_range(NK):\n        sw = smem1 if i % 2 == 0 else smem0\n        sr = smem0 if i % 2 == 0 else smem1\n        if i + 1 < NK:\n            sw.store(bq)\n        if i + 2 < NK:\n            bq = gl.amd.cdna3.buffer_load(b_ptr, b_off + (i + 2) * BK)\n        if i + 1 < NK:\n            a_new = gl.amd.cdna3.buffer_load(a_ptr, a_off + (i + 1) * BK)\n        else:\n            a_new = a0\n        if i + 2 < NK:\n            as_new = gl.amd.cdna3.buffer_load(as_ptr, rs + (i + 2) * SAK)\n            bs_new = gl.load(bs_base + (i + 2) * stride_bsk)\n        else:\n            as_new = as0\n            bs_new = bs0\n        s2 = gl.expand_dims(as0 * bs0, 1)\n        bt = sr.permute([1, 0])\n        acc0 = _slice_step(acc0, a0, bt, 0, SN, s2, b_op, mfma)\n        acc1 = _slice_step(acc1, a0, bt, 1, SN, s2, b_op, mfma)\n        acc2 = _slice_step(acc2, a0, bt, 2, SN, s2, b_op, mfma)\n        acc3 = _slice_step(acc3, a0, bt, 3, SN, s2, b_op, mfma)\n        if i + 1 < NK:\n            gl.barrier()\n        a0 = a_new\n        as0 = as1\n        bs0 = bs1\n        as1 = as_new\n        bs1 = bs_new\n\n    rows = pid_m * BM + gl.arange(0, BM, layout=gl.SliceLayout(1, mfma))\n    _store_slice(c_ptr, acc0, rows, pid_n, 0, SN, BN, M, stride_cm, mfma)\n    _store_slice(c_ptr, acc1, rows, pid_n, 1, SN, BN, M, stride_cm, mfma)\n    _store_slice(c_ptr, acc2, rows, pid_n, 2, SN, BN, M, stride_cm, mfma)\n    _store_slice(c_ptr, acc3, rows, pid_n, 3, SN, BN, M, stride_cm, mfma)\n\n\n@triton.jit\ndef _gemm_a8w8_blockscale_kernel(\n    a_ptr,\n    b_ptr,\n    c_ptr,\n    a_scale_ptr,\n    b_scale_ptr,\n    M,\n    N,\n    K,\n    stride_am,\n    stride_ak,\n    stride_bn,\n    stride_bk,\n    stride_cm,\n    stride_cn,\n    stride_ascale_m,\n    stride_ascale_k,\n    stride_bscale_n,\n    stride_bscale_k,\n    BLOCK_M: tl.constexpr,\n    BLOCK_N: tl.constexpr,\n    BLOCK_K: tl.constexpr,\n    SCALE_GROUP_N: tl.constexpr,\n):\n    pid = tl.program_id(0)\n    num_pid_n = tl.cdiv(N, BLOCK_N)\n    pid_m = pid // num_pid_n\n    pid_n = pid % num_pid_n\n\n    offs_k = tl.arange(0, BLOCK_K)\n    offs_am = (pid_m * BLOCK_M + tl.arange(0, BLOCK_M)) % M\n    offs_bn = (pid_n * BLOCK_N + tl.arange(0, BLOCK_N)) % N\n    a_ptrs = a_ptr + offs_am[:, None] * stride_am + offs_k[None, :] * stride_ak\n    b_ptrs = b_ptr + offs_k[:, None] * stride_bk + offs_bn[None, :] * stride_bn\n    a_scale_ptrs = a_scale_ptr + offs_am * stride_ascale_m\n    # BLOCK_N fits in one scale block, so a K step needs a single b_scale\n    b_scale_ptrs = b_scale_ptr + ((pid_n * BLOCK_N) // SCALE_GROUP_N) * stride_bscale_n\n\n    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\n    # K is a multiple of 128 by the contract, and BLOCK_K is one scale block\n    for _ in tl.range(0, tl.cdiv(K, BLOCK_K), num_stages=2):\n        a = tl.load(a_ptrs)\n        b = tl.load(b_ptrs)\n        a_s = tl.load(a_scale_ptrs)\n        b_s = tl.load(b_scale_ptrs)\n        acc += tl.dot(a, b) * (a_s * b_s)[:, None]\n        a_ptrs += BLOCK_K * stride_ak\n        b_ptrs += BLOCK_K * stride_bk\n        a_scale_ptrs += stride_ascale_k\n        b_scale_ptrs += stride_bscale_k\n\n    c = acc.to(c_ptr.type.element_ty)\n    offs_cm = pid_m * BLOCK_M + tl.arange(0, BLOCK_M).to(tl.int64)\n    offs_cn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N).to(tl.int64)\n    c_ptrs = c_ptr + offs_cm[:, None] * stride_cm + offs_cn[None, :] * stride_cn\n    tl.store(c_ptrs, c, mask=(offs_cm[:, None] < M) & (offs_cn[None, :] < N))\n\n\n@functools.cache\ndef _use_gluon(device, n, k):\n    arch = torch.cuda.get_device_properties(device).gcnArchName.split(\":\")[0]\n    return arch == \"gfx942\" and n % GROUP_N == 0 and k % GROUP_K == 0\n\n\ndef run(*, a, b, a_scale, b_scale, out_dtype=None, out=None):\n    m, k = a.shape\n    n = b.shape[0]\n    if out is None:\n        out = torch.empty((m, n), dtype=out_dtype or torch.bfloat16, device=a.device)\n    block_m, block_n, block_k = 128, GROUP_N, GROUP_K\n    # a (K blocks, M) copy makes a K step's row scales contiguous; its unwritten padding scales no stored row\n    kb = a_scale.shape[1]\n    mp = triton.cdiv(m, block_m) * block_m\n    a_scale_t = torch.empty((kb, mp), dtype=a_scale.dtype, device=a.device)\n    _transpose_scale_kernel[(triton.cdiv(m, 256),)](\n        a_scale,\n        a_scale_t,\n        m,\n        kb,\n        mp,\n        a_scale.stride(0),\n        a_scale.stride(1),\n        BLOCK_R=256,\n        BLOCK_C=triton.next_power_of_2(kb),\n        num_warps=4,\n    )\n    grid = (triton.cdiv(m, block_m) * triton.cdiv(n, block_n),)\n    if _use_gluon(a.device, n, k):\n        _gemm_gluon_kernel[grid](\n            a,\n            b,\n            out,\n            a_scale_t,\n            b_scale,\n            m,\n            mp,\n            a.stride(0),\n            b.stride(0),\n            out.stride(0),\n            b_scale.stride(0),\n            b_scale.stride(1),\n            N=n,\n            BM=block_m,\n            BN=block_n,\n            BK=block_k,\n            NK=k // block_k,\n            num_warps=4,\n        )\n        return\n    _gemm_a8w8_blockscale_kernel[grid](\n        a,\n        b,\n        out,\n        a_scale_t,\n        b_scale,\n        m,\n        n,\n        k,\n        a.stride(0),\n        a.stride(1),\n        b.stride(0),\n        b.stride(1),\n        out.stride(0),\n        out.stride(1),\n        1,\n        mp,\n        b_scale.stride(0),\n        b_scale.stride(1),\n        BLOCK_M=block_m,\n        BLOCK_N=block_n,\n        BLOCK_K=block_k,\n        SCALE_GROUP_N=GROUP_N,\n        num_warps=4,\n        num_stages=2,\n        matrix_instr_nonkdim=16,\n        # LLVM's occupancy-first scheduler gives the loads more time; Triton exposes it only this way\n        llvm_fn_attrs=\"amdgpu-sched-strategy=iterative-maxocc\",\n    )\n"
+      }
+    ]
+  }
+}

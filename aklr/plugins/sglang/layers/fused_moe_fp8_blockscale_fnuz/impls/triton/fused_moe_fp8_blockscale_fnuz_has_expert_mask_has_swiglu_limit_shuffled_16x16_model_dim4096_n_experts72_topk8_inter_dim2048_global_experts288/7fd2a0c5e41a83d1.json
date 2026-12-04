@@ -1,0 +1,273 @@
+{
+  "schema_version": 5,
+  "name": "fused_moe_fp8_blockscale_fnuz_has_expert_mask_has_swiglu_limit_shuffled_16x16_model_dim4096_n_experts72_topk8_inter_dim2048_global_experts288",
+  "contract_id": "fused_moe_fp8_blockscale_fnuz@1.0",
+  "description": "Routed experts of an fp8 MoE at a scale per 128 x 128 block, on float8_e4m3fnuz weights: each token through its top-k experts, each expert down(silu(gate(x)) * up(x)), with swiglu_limit L first gate(x) clamped to at most L and up(x) to within +/- L, w1 holding the gate rows then the up rows, each linear taking its input as aiter's per_128x128 scheme quantizes it on gfx942 (in bf16, then each 1 x 128 group in e4m3fnuz at a scale of its amax / 240), weighted by topk_weights and summed; under expert parallelism topk_ids are global ids and an expert expert_mask does not hold adds nothing",
+  "op_type": "fused_moe_fp8_blockscale_fnuz",
+  "axes": {
+    "n_tokens": {
+      "type": "var",
+      "description": "Tokens routed in this call."
+    },
+    "model_dim": {
+      "type": "const",
+      "value": 4096,
+      "description": "Hidden size."
+    },
+    "n_experts": {
+      "type": "const",
+      "value": 72,
+      "description": "Local experts on this rank."
+    },
+    "topk": {
+      "type": "const",
+      "value": 8,
+      "description": "Experts per token."
+    },
+    "inter_dim": {
+      "type": "const",
+      "value": 2048,
+      "description": "Expert intermediate size on this rank."
+    },
+    "global_experts": {
+      "type": "const",
+      "value": 288,
+      "description": "Experts of the whole expert-parallel group."
+    },
+    "gate_up_rows": {
+      "type": "const",
+      "value": 4096,
+      "description": "w1 rows: gate and up concatenated."
+    },
+    "model_blocks": {
+      "type": "const",
+      "value": 32,
+      "description": "128-blocks of the hidden size."
+    },
+    "gate_up_blocks": {
+      "type": "const",
+      "value": 32,
+      "description": "128-blocks of w1's rows."
+    },
+    "inter_blocks": {
+      "type": "const",
+      "value": 16,
+      "description": "128-blocks of the intermediate size."
+    }
+  },
+  "attrs": {
+    "has_expert_mask": true,
+    "has_swiglu_limit": true
+  },
+  "inputs": {
+    "hidden_states": {
+      "shape": [
+        "n_tokens",
+        "model_dim"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Token activations."
+    },
+    "w1": {
+      "shape": [
+        "n_experts",
+        "gate_up_rows",
+        "model_dim"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "lecun_normal",
+        "fan_in": 4096
+      },
+      "description": "Gate-up projection per expert: gate rows, then up rows."
+    },
+    "w2": {
+      "shape": [
+        "n_experts",
+        "model_dim",
+        "inter_dim"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "lecun_normal",
+        "fan_in": 2048
+      },
+      "description": "Down projection per expert."
+    },
+    "topk_weights": {
+      "shape": [
+        "n_tokens",
+        "topk"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -6,
+        "log2_hi": 0
+      },
+      "description": "Routing weight of each chosen expert."
+    },
+    "topk_ids": {
+      "shape": [
+        "n_tokens",
+        "topk"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "int_range",
+        "lo": 0,
+        "hi": 287,
+        "distinct": true
+      },
+      "description": "Chosen experts per token, distinct within a row; global ids under expert parallelism."
+    },
+    "w1_scale": {
+      "shape": [
+        "n_experts",
+        "gate_up_blocks",
+        "model_blocks"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "w1's dequant scale per 128 x 128 block."
+    },
+    "w2_scale": {
+      "shape": [
+        "n_experts",
+        "model_blocks",
+        "inter_blocks"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "w2's dequant scale per 128 x 128 block."
+    },
+    "expert_mask": {
+      "shape": [
+        "global_experts"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "expert_mask",
+        "local_experts": 72
+      },
+      "description": "1 for the experts this rank holds, in the order w1 holds them."
+    },
+    "swiglu_limit": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Clamped SiLU bound: gate at most this, up within +/- this, before silu(gate) * up."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "n_tokens",
+        "model_dim"
+      ],
+      "dtype": "bfloat16",
+      "description": "Routing-weighted sum of the chosen experts' outputs; under expert parallelism, this rank's share."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_tokens": 7475
+      },
+      "scalars": {
+        "swiglu_limit": 10.0
+      },
+      "values": {
+        "expert_mask": [
+          [0, 0, 72],
+          [1, 0, 72],
+          [0, 0, 144]
+        ]
+      },
+      "weight": 0.2756249226033577
+    },
+    {
+      "axes": {
+        "n_tokens": 8104
+      },
+      "scalars": {
+        "swiglu_limit": 10.0
+      },
+      "values": {
+        "expert_mask": [
+          [1, 0, 72],
+          [0, 0, 216]
+        ]
+      },
+      "weight": 0.03518230226263556
+    },
+    {
+      "axes": {
+        "n_tokens": 8192
+      },
+      "scalars": {
+        "swiglu_limit": 10.0
+      },
+      "values": {
+        "expert_mask": [
+          [0, 0, 144],
+          [1, 0, 72],
+          [0, 0, 72]
+        ]
+      },
+      "weight": 0.6891927751340068
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "shuffled_16x16": {
+        "layouts": {
+          "w1": {
+            "kind": "preshuffle",
+            "tile": [16, 16]
+          },
+          "w2": {
+            "kind": "preshuffle",
+            "tile": [16, 16]
+          }
+        },
+        "detect_facts": [
+          {
+            "location": "tensor_attr",
+            "name": "w1.is_shuffled",
+            "expected_value": true
+          },
+          {
+            "location": "tensor_attr",
+            "name": "w2.is_shuffled",
+            "expected_value": true
+          }
+        ]
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bounded"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "entry_point": "kernel.py::run",
+    "sources": []
+  }
+}

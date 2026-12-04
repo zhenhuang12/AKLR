@@ -1064,6 +1064,49 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={},
         layout_variant_name="row_major",
     ),
+    # sglang's block-scaled fp8 linear on gfx942, with a partial tail block of n
+    PointSpec(
+        contract_id="gemm_a8w8_blockscale_fnuz@1.0",
+        axes={"m": 4, "n": 144, "k": 256},
+        dtypes={
+            "a": "float8_e4m3fnuz",
+            "b": "float8_e4m3fnuz",
+            "a_scale": "float32",
+            "b_scale": "float32",
+            "out": "bfloat16",
+        },
+        attrs={},
+        layout_variant_name="row_major",
+    ),
+    # GLM-5.3-Flash FP8's routed experts under expert parallelism, shrunk: 4 of 16 experts here, with and
+    # without its SiLU clamp
+    *(
+        PointSpec(
+            contract_id="fused_moe_fp8_blockscale_fnuz@1.0",
+            axes={
+                "n_tokens": 4,
+                "model_dim": 256,
+                "n_experts": 4,
+                "topk": 2,
+                "inter_dim": 128,
+                "global_experts": 16,
+            },
+            dtypes={
+                "hidden_states": "bfloat16",
+                "w1": "float8_e4m3fnuz",
+                "w2": "float8_e4m3fnuz",
+                "topk_weights": "float32",
+                "topk_ids": "int32",
+                "w1_scale": "float32",
+                "w2_scale": "float32",
+                "expert_mask": "int32",
+                "out": "bfloat16",
+            },
+            attrs={"has_expert_mask": True, "has_swiglu_limit": clamped},
+            layout_variant_name="row_major",
+        )
+        for clamped in (False, True)
+    ),
     # DeepSeek-V4's sqrtsoftplus router shrunk to aiter topk_gating's smallest expert count:
     # three routed experts and the fused shared one, then with padded rows (DP attention)
     *(

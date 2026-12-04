@@ -1,0 +1,281 @@
+{
+  "schema_version": 5,
+  "name": "fused_moe_fp8_blockscale_fnuz_has_expert_mask_has_swiglu_limit_shuffled_16x16_model_dim4096_n_experts72_topk8_inter_dim2048_global_experts288",
+  "contract_id": "fused_moe_fp8_blockscale_fnuz@1.0",
+  "description": "Routed experts of an fp8 MoE at a scale per 128 x 128 block, on float8_e4m3fnuz weights: each token through its top-k experts, each expert down(silu(gate(x)) * up(x)), with swiglu_limit L first gate(x) clamped to at most L and up(x) to within +/- L, w1 holding the gate rows then the up rows, each linear taking its input as aiter's per_128x128 scheme quantizes it on gfx942 (in bf16, then each 1 x 128 group in e4m3fnuz at a scale of its amax / 240), weighted by topk_weights and summed; under expert parallelism topk_ids are global ids and an expert expert_mask does not hold adds nothing",
+  "op_type": "fused_moe_fp8_blockscale_fnuz",
+  "axes": {
+    "n_tokens": {
+      "type": "var",
+      "description": "Tokens routed in this call."
+    },
+    "model_dim": {
+      "type": "const",
+      "value": 4096,
+      "description": "Hidden size."
+    },
+    "n_experts": {
+      "type": "const",
+      "value": 72,
+      "description": "Local experts on this rank."
+    },
+    "topk": {
+      "type": "const",
+      "value": 8,
+      "description": "Experts per token."
+    },
+    "inter_dim": {
+      "type": "const",
+      "value": 2048,
+      "description": "Expert intermediate size on this rank."
+    },
+    "global_experts": {
+      "type": "const",
+      "value": 288,
+      "description": "Experts of the whole expert-parallel group."
+    },
+    "gate_up_rows": {
+      "type": "const",
+      "value": 4096,
+      "description": "w1 rows: gate and up concatenated."
+    },
+    "model_blocks": {
+      "type": "const",
+      "value": 32,
+      "description": "128-blocks of the hidden size."
+    },
+    "gate_up_blocks": {
+      "type": "const",
+      "value": 32,
+      "description": "128-blocks of w1's rows."
+    },
+    "inter_blocks": {
+      "type": "const",
+      "value": 16,
+      "description": "128-blocks of the intermediate size."
+    }
+  },
+  "attrs": {
+    "has_expert_mask": true,
+    "has_swiglu_limit": true
+  },
+  "inputs": {
+    "hidden_states": {
+      "shape": [
+        "n_tokens",
+        "model_dim"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Token activations."
+    },
+    "w1": {
+      "shape": [
+        "n_experts",
+        "gate_up_rows",
+        "model_dim"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "lecun_normal",
+        "fan_in": 4096
+      },
+      "description": "Gate-up projection per expert: gate rows, then up rows."
+    },
+    "w2": {
+      "shape": [
+        "n_experts",
+        "model_dim",
+        "inter_dim"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "lecun_normal",
+        "fan_in": 2048
+      },
+      "description": "Down projection per expert."
+    },
+    "topk_weights": {
+      "shape": [
+        "n_tokens",
+        "topk"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -6,
+        "log2_hi": 0
+      },
+      "description": "Routing weight of each chosen expert."
+    },
+    "topk_ids": {
+      "shape": [
+        "n_tokens",
+        "topk"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "int_range",
+        "lo": 0,
+        "hi": 287,
+        "distinct": true
+      },
+      "description": "Chosen experts per token, distinct within a row; global ids under expert parallelism."
+    },
+    "w1_scale": {
+      "shape": [
+        "n_experts",
+        "gate_up_blocks",
+        "model_blocks"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "w1's dequant scale per 128 x 128 block."
+    },
+    "w2_scale": {
+      "shape": [
+        "n_experts",
+        "model_blocks",
+        "inter_blocks"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "w2's dequant scale per 128 x 128 block."
+    },
+    "expert_mask": {
+      "shape": [
+        "global_experts"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "expert_mask",
+        "local_experts": 72
+      },
+      "description": "1 for the experts this rank holds, in the order w1 holds them."
+    },
+    "swiglu_limit": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Clamped SiLU bound: gate at most this, up within +/- this, before silu(gate) * up."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "n_tokens",
+        "model_dim"
+      ],
+      "dtype": "bfloat16",
+      "description": "Routing-weighted sum of the chosen experts' outputs; under expert parallelism, this rank's share."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_tokens": 7475
+      },
+      "scalars": {
+        "swiglu_limit": 10.0
+      },
+      "values": {
+        "expert_mask": [
+          [0, 0, 72],
+          [1, 0, 72],
+          [0, 0, 144]
+        ]
+      },
+      "weight": 0.2756249226033577
+    },
+    {
+      "axes": {
+        "n_tokens": 8104
+      },
+      "scalars": {
+        "swiglu_limit": 10.0
+      },
+      "values": {
+        "expert_mask": [
+          [1, 0, 72],
+          [0, 0, 216]
+        ]
+      },
+      "weight": 0.03518230226263556
+    },
+    {
+      "axes": {
+        "n_tokens": 8192
+      },
+      "scalars": {
+        "swiglu_limit": 10.0
+      },
+      "values": {
+        "expert_mask": [
+          [0, 0, 144],
+          [1, 0, 72],
+          [0, 0, 72]
+        ]
+      },
+      "weight": 0.6891927751340068
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "shuffled_16x16": {
+        "layouts": {
+          "w1": {
+            "kind": "preshuffle",
+            "tile": [16, 16]
+          },
+          "w2": {
+            "kind": "preshuffle",
+            "tile": [16, 16]
+          }
+        },
+        "detect_facts": [
+          {
+            "location": "tensor_attr",
+            "name": "w1.is_shuffled",
+            "expected_value": true
+          },
+          {
+            "location": "tensor_attr",
+            "name": "w2.is_shuffled",
+            "expected_value": true
+          }
+        ]
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bounded"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "requires": {
+      "triton": ">=3.8.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"fused_moe_fp8_blockscale_fnuz on gfx942: device routing to expert-sorted rows, two Triton grouped GEMMs over\nthe block-scaled fp8 weights in shuffle_weight's layout, and a per-token combine in fixed slot order, so the\nresult is deterministic and nothing waits on the host.\"\"\"\n\nimport torch\nimport triton\nimport triton.language as tl\n\nGROUP = 128\nFNUZ_MAX = tl.constexpr(240.0)\nSCALE_MIN = tl.constexpr(torch.finfo(torch.float32).tiny)\nBLOCK_M = 128  # rows per block of the sort and of both GEMMs\nBLOCK_N2 = 256  # stage 2 output columns per block, two scale blocks\nROUTE_CHUNK = 4096  # pairs per routing program\nROUTE_TILE = 1024  # pairs per routing step\nQUANT_GROUPS = 16  # quantization groups per quantize program\nS1_STAGES = 2\nS2_STAGES = 2\nCOMBINE_N = 2048  # output columns per combine program\nY_DTYPE = torch.bfloat16  # stage 2 rows before the combine\n\n\n@triton.jit\ndef _shuffled_off(offs_n, offs_k, K: tl.constexpr):\n    # offsets of a tile of w^T, w [N, K] in shuffle_weight's 16 x 16 tiles: adjacent K tiles of a row group are\n    # contiguous, so its K block is one contiguous run\n    n = offs_n[None, :]\n    k = offs_k[:, None]\n    return (n // 16) * (16 * K) + (k // 16) * 256 + (n % 16) * 16 + (k % 16)\n\n\n@triton.jit\ndef _stage1_kernel(\n    xq_ptr,\n    xs_ptr,\n    w1_ptr,\n    w1s_ptr,\n    rows_ptr,\n    block_expert_ptr,\n    hq_ptr,\n    hs_ptr,\n    limit_ptr,\n    limit_val,\n    TOPK: tl.constexpr,\n    MODEL_DIM: tl.constexpr,\n    INTER_DIM: tl.constexpr,\n    LIMIT_MODE: tl.constexpr,\n    BLOCK_M: tl.constexpr,\n    GROUP: tl.constexpr,\n):\n    pid_n = tl.program_id(0)\n    pid_b = tl.program_id(1)\n    expert = tl.load(block_expert_ptr + pid_b)\n    if expert < 0:\n        return\n    offs_m = pid_b * BLOCK_M + tl.arange(0, BLOCK_M)\n    rows = tl.load(rows_ptr + offs_m)\n    live = rows >= 0\n    token = tl.where(live, rows // TOPK, 0).to(tl.int64)\n    offs_k = tl.arange(0, GROUP)\n    offs_n = pid_n * GROUP + tl.arange(0, GROUP)\n    K_BLOCKS: tl.constexpr = MODEL_DIM // GROUP\n    N_BLOCKS: tl.constexpr = INTER_DIM // GROUP\n    w1_e = w1_ptr + expert.to(tl.int64) * (2 * INTER_DIM * MODEL_DIM)\n    w1s_e = w1s_ptr + expert.to(tl.int64) * (2 * N_BLOCKS * K_BLOCKS)\n    w1u_e = w1_e + INTER_DIM * MODEL_DIM\n    b_off = _shuffled_off(offs_n, offs_k, MODEL_DIM)\n    acc_g = tl.zeros((BLOCK_M, GROUP), dtype=tl.float32)\n    acc_u = tl.zeros((BLOCK_M, GROUP), dtype=tl.float32)\n    # a padding row reads token 0: its output is never used\n    for kb in range(0, K_BLOCKS):\n        a = tl.load(xq_ptr + token[:, None] * MODEL_DIM + kb * GROUP + offs_k[None, :])\n        a_s = tl.load(xs_ptr + token * K_BLOCKS + kb)\n        bg = tl.load(w1_e + kb * (GROUP * 16) + b_off)\n        bu = tl.load(w1u_e + kb * (GROUP * 16) + b_off)\n        sg = tl.load(w1s_e + pid_n * K_BLOCKS + kb)\n        su = tl.load(w1s_e + (N_BLOCKS + pid_n) * K_BLOCKS + kb)\n        acc_g += tl.dot(a, bg) * (a_s[:, None] * sg)\n        acc_u += tl.dot(a, bu) * (a_s[:, None] * su)\n    if LIMIT_MODE != 0:\n        if LIMIT_MODE == 2:\n            limit = tl.load(limit_ptr)\n        else:\n            limit = limit_val\n        acc_g = tl.minimum(acc_g, limit)\n        acc_u = tl.minimum(tl.maximum(acc_u, -limit), limit)\n    h = acc_g / (1.0 + tl.exp(-acc_g)) * acc_u\n    h = h.to(tl.bfloat16).to(tl.float32)\n    scale = tl.maximum(tl.max(tl.abs(h), axis=1) / FNUZ_MAX, SCALE_MIN)\n    q = (h / scale[:, None]).to(hq_ptr.dtype.element_ty)\n    offs_m64 = offs_m.to(tl.int64)\n    tl.store(hq_ptr + offs_m64[:, None] * INTER_DIM + offs_n[None, :], q)\n    tl.store(hs_ptr + offs_m64 * N_BLOCKS + pid_n, scale)\n\n\n@triton.jit\ndef _stage2_kernel(\n    hq_ptr,\n    hs_ptr,\n    w2_ptr,\n    w2s_ptr,\n    rows_ptr,\n    block_expert_ptr,\n    topk_weights_ptr,\n    y_ptr,\n    MODEL_DIM: tl.constexpr,\n    INTER_DIM: tl.constexpr,\n    BLOCK_M: tl.constexpr,\n    BLOCK_N: tl.constexpr,\n    GROUP: tl.constexpr,\n):\n    pid_n = tl.program_id(0)\n    pid_b = tl.program_id(1)\n    expert = tl.load(block_expert_ptr + pid_b)\n    if expert < 0:\n        return\n    offs_m = pid_b * BLOCK_M + tl.arange(0, BLOCK_M)\n    offs_m64 = offs_m.to(tl.int64)\n    rows = tl.load(rows_ptr + offs_m)\n    live = rows >= 0\n    offs_k = tl.arange(0, GROUP)\n    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)\n    K_BLOCKS: tl.constexpr = INTER_DIM // GROUP\n    w2_e = w2_ptr + expert.to(tl.int64) * (MODEL_DIM * INTER_DIM)\n    w2s_e = w2s_ptr + expert.to(tl.int64) * ((MODEL_DIM // GROUP) * K_BLOCKS)\n    b_off = _shuffled_off(offs_n, offs_k, INTER_DIM)\n    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\n    for kb in range(0, K_BLOCKS):\n        a = tl.load(hq_ptr + offs_m64[:, None] * INTER_DIM + kb * GROUP + offs_k[None, :])\n        a_s = tl.load(hs_ptr + offs_m64 * K_BLOCKS + kb)\n        b = tl.load(w2_e + kb * (GROUP * 16) + b_off)\n        s = tl.load(w2s_e + (offs_n // GROUP) * K_BLOCKS + kb)\n        acc += tl.dot(a, b) * (a_s[:, None] * s[None, :])\n    safe = tl.where(live, rows, 0).to(tl.int64)\n    weight = tl.load(topk_weights_ptr + safe, mask=live, other=0.0)\n    acc = acc * weight[:, None]\n    tl.store(\n        y_ptr + offs_m64[:, None] * MODEL_DIM + offs_n[None, :],\n        acc.to(y_ptr.dtype.element_ty),\n        mask=live[:, None],\n    )\n\n\n@triton.jit\ndef _quant_kernel(x_ptr, q_ptr, s_ptr, n_groups, G: tl.constexpr, GROUP: tl.constexpr):\n    pid = tl.program_id(0)\n    offs_g = pid * G + tl.arange(0, G)\n    live = offs_g < n_groups\n    offs_g64 = offs_g.to(tl.int64)\n    offs = offs_g64[:, None] * GROUP + tl.arange(0, GROUP)[None, :]\n    x = tl.load(x_ptr + offs, mask=live[:, None], other=0.0).to(tl.float32)\n    scale = tl.maximum(tl.max(tl.abs(x), axis=1) * (1.0 / FNUZ_MAX), SCALE_MIN)\n    q = (x / scale[:, None]).to(q_ptr.dtype.element_ty)\n    tl.store(q_ptr + offs, q, mask=live[:, None])\n    tl.store(s_ptr + offs_g64, scale, mask=live)\n\n\n@triton.jit\ndef _global_id(mask_ptr, s, N_GLOBAL: tl.constexpr, N_GLOBAL_P2: tl.constexpr, HAS_MASK: tl.constexpr):\n    # the global id of local slot s: the (s + 1)-th expert the mask holds\n    if HAS_MASK:\n        offs = tl.arange(0, N_GLOBAL_P2)\n        m = tl.load(mask_ptr + offs, mask=offs < N_GLOBAL, other=0)\n        c = tl.cumsum((m != 0).to(tl.int32), axis=0)\n        g = tl.sum((c <= s).to(tl.int32), axis=0)\n    else:\n        g = s\n    return g\n\n\n@triton.jit\ndef _count_kernel(\n    ids_ptr,\n    mask_ptr,\n    count_ptr,\n    pos_ptr,\n    n_pairs,\n    N_EXPERTS: tl.constexpr,\n    N_GLOBAL: tl.constexpr,\n    N_GLOBAL_P2: tl.constexpr,\n    HAS_MASK: tl.constexpr,\n    CHUNK: tl.constexpr,\n    TILE: tl.constexpr,\n):\n    s = tl.program_id(0)\n    c = tl.program_id(1)\n    g = _global_id(mask_ptr, s, N_GLOBAL, N_GLOBAL_P2, HAS_MASK)\n    total = tl.zeros((TILE,), dtype=tl.int32)\n    for start in range(0, CHUNK, TILE):\n        offs = c * CHUNK + start + tl.arange(0, TILE)\n        ids = tl.load(ids_ptr + offs, mask=offs < n_pairs, other=-1)\n        total += (ids == g).to(tl.int32)\n    tl.store(count_ptr + c * N_EXPERTS + s, tl.sum(total, axis=0))\n    if s == 0:\n        for start in range(0, CHUNK, TILE):\n            offs = c * CHUNK + start + tl.arange(0, TILE)\n            tl.store(pos_ptr + offs, tl.full((TILE,), -1, tl.int32), mask=offs < n_pairs)\n\n\n@triton.jit\ndef _scatter_kernel(\n    ids_ptr,\n    mask_ptr,\n    count_ptr,\n    pos_ptr,\n    rows_ptr,\n    block_expert_ptr,\n    n_pairs,\n    n_chunks,\n    max_blocks,\n    N_EXPERTS: tl.constexpr,\n    N_EXPERTS_P2: tl.constexpr,\n    N_GLOBAL: tl.constexpr,\n    N_GLOBAL_P2: tl.constexpr,\n    HAS_MASK: tl.constexpr,\n    BM: tl.constexpr,\n    CHUNK: tl.constexpr,\n    TILE: tl.constexpr,\n):\n    # slot s's pairs of chunk c, in pair order, after those of the earlier chunks; the run padded to BM rows\n    s = tl.program_id(0)\n    c = tl.program_id(1)\n    g = _global_id(mask_ptr, s, N_GLOBAL, N_GLOBAL_P2, HAS_MASK)\n    offs_e = tl.arange(0, N_EXPERTS_P2)\n    counts = tl.zeros((N_EXPERTS_P2,), dtype=tl.int32)\n    before = tl.zeros((N_EXPERTS_P2,), dtype=tl.int32)\n    for cc in range(0, n_chunks):\n        part = tl.load(count_ptr + cc * N_EXPERTS + offs_e, mask=offs_e < N_EXPERTS, other=0)\n        counts += part\n        before += tl.where(cc < c, part, 0)\n    blocks = (counts + BM - 1) // BM\n    bstart = tl.sum(tl.where(offs_e < s, blocks, 0), axis=0)\n    nb = tl.sum(tl.where(offs_e == s, blocks, 0), axis=0)\n    cnt = tl.sum(tl.where(offs_e == s, counts, 0), axis=0)\n    run = bstart * BM + tl.sum(tl.where(offs_e == s, before, 0), axis=0)\n    for start in range(0, CHUNK, TILE):\n        offs = c * CHUNK + start + tl.arange(0, TILE)\n        ids = tl.load(ids_ptr + offs, mask=offs < n_pairs, other=-1)\n        eq = (ids == g).to(tl.int32)\n        r = tl.cumsum(eq, axis=0) - 1\n        tl.store(rows_ptr + run + r, offs, mask=eq != 0)\n        tl.store(pos_ptr + offs, run + r, mask=eq != 0)\n        run += tl.sum(eq, axis=0)\n    if c == 0:\n        base = bstart * BM\n        pad = tl.arange(0, BM)\n        tl.store(rows_ptr + base + cnt + pad, tl.full((BM,), -1, tl.int32), mask=cnt + pad < nb * BM)\n        for b in range(0, nb, TILE):\n            ob = b + tl.arange(0, TILE)\n            tl.store(block_expert_ptr + bstart + ob, tl.full((TILE,), 0, tl.int32) + s, mask=ob < nb)\n        if s == 0:\n            total = tl.sum(blocks, axis=0)\n            for b in range(total, max_blocks, TILE):\n                ob = b + tl.arange(0, TILE)\n                tl.store(block_expert_ptr + ob, tl.full((TILE,), -1, tl.int32), mask=ob < max_blocks)\n\n\n@triton.jit\ndef _combine_kernel(\n    y_ptr, pos_ptr, out_ptr, TOPK: tl.constexpr, MODEL_DIM: tl.constexpr, BLOCK_N: tl.constexpr\n):\n    # a token's rows of stage 2 summed in slot order: zero when no slot is on this rank\n    t = tl.program_id(0).to(tl.int64)\n    offs_n = tl.program_id(1) * BLOCK_N + tl.arange(0, BLOCK_N)\n    acc = tl.zeros((BLOCK_N,), dtype=tl.float32)\n    for j in tl.static_range(TOPK):\n        p = tl.load(pos_ptr + t * TOPK + j)\n        if p >= 0:\n            acc += tl.load(y_ptr + p.to(tl.int64) * MODEL_DIM + offs_n).to(tl.float32)\n    tl.store(out_ptr + t * MODEL_DIM + offs_n, acc.to(out_ptr.dtype.element_ty))\n\n\ndef run(\n    *,\n    hidden_states,\n    w1,\n    w2,\n    topk_weights,\n    topk_ids,\n    w1_scale,\n    w2_scale,\n    expert_mask=None,\n    swiglu_limit=None,\n    out_dtype=None,\n    out=None,\n):\n    n_tokens, model_dim = hidden_states.shape\n    n_experts, gate_up_rows, _ = w1.shape\n    inter_dim = gate_up_rows // 2\n    topk = topk_ids.shape[1]\n    if out is None:\n        out = torch.empty(\n            (n_tokens, model_dim), dtype=out_dtype or hidden_states.dtype, device=hidden_states.device\n        )\n    device = hidden_states.device\n    n_pairs = topk_ids.numel()\n    max_blocks = triton.cdiv(n_pairs, BLOCK_M) + n_experts\n    ids = topk_ids.reshape(-1)\n    has_mask = expert_mask is not None\n    mask_arg = expert_mask if has_mask else ids\n    n_global = expert_mask.numel() if has_mask else n_experts\n    n_chunks = triton.cdiv(n_pairs, ROUTE_CHUNK)\n    count = torch.empty((n_chunks, n_experts), dtype=torch.int32, device=device)\n    rows = torch.empty((max_blocks * BLOCK_M,), dtype=torch.int32, device=device)\n    pos = torch.empty((n_pairs,), dtype=torch.int32, device=device)\n    block_expert = torch.empty((max_blocks,), dtype=torch.int32, device=device)\n    n_global_p2 = triton.next_power_of_2(n_global)\n    _count_kernel[(n_experts, n_chunks)](\n        ids,\n        mask_arg,\n        count,\n        pos,\n        n_pairs,\n        N_EXPERTS=n_experts,\n        N_GLOBAL=n_global,\n        N_GLOBAL_P2=n_global_p2,\n        HAS_MASK=has_mask,\n        CHUNK=ROUTE_CHUNK,\n        TILE=ROUTE_TILE,\n        num_warps=4,\n    )\n    _scatter_kernel[(n_experts, n_chunks)](\n        ids,\n        mask_arg,\n        count,\n        pos,\n        rows,\n        block_expert,\n        n_pairs,\n        n_chunks,\n        max_blocks,\n        N_EXPERTS=n_experts,\n        N_EXPERTS_P2=triton.next_power_of_2(n_experts),\n        N_GLOBAL=n_global,\n        N_GLOBAL_P2=n_global_p2,\n        HAS_MASK=has_mask,\n        BM=BLOCK_M,\n        CHUNK=ROUTE_CHUNK,\n        TILE=ROUTE_TILE,\n        num_warps=4,\n    )\n    xq = torch.empty((n_tokens, model_dim), dtype=torch.float8_e4m3fnuz, device=device)\n    xs = torch.empty((n_tokens, model_dim // GROUP), dtype=torch.float32, device=device)\n    n_groups = n_tokens * (model_dim // GROUP)\n    _quant_kernel[(triton.cdiv(n_groups, QUANT_GROUPS),)](\n        hidden_states, xq, xs, n_groups, G=QUANT_GROUPS, GROUP=GROUP, num_warps=4\n    )\n    hq = torch.empty((max_blocks * BLOCK_M, inter_dim), dtype=torch.float8_e4m3fnuz, device=device)\n    hs = torch.empty((max_blocks * BLOCK_M, inter_dim // GROUP), dtype=torch.float32, device=device)\n    # a tensor bound is read on the device, never back to the host; a float one goes in as a runtime scalar\n    if isinstance(swiglu_limit, torch.Tensor):\n        limit = swiglu_limit.reshape(1).to(device=device, dtype=torch.float32)\n        limit_val, limit_mode = 0.0, 2\n    else:\n        limit = xs\n        limit_val, limit_mode = float(swiglu_limit or 0.0), (0 if swiglu_limit is None else 1)\n    _stage1_kernel[(inter_dim // GROUP, max_blocks)](\n        xq,\n        xs,\n        w1,\n        w1_scale.contiguous(),\n        rows,\n        block_expert,\n        hq,\n        hs,\n        limit,\n        limit_val,\n        TOPK=topk,\n        MODEL_DIM=model_dim,\n        INTER_DIM=inter_dim,\n        LIMIT_MODE=limit_mode,\n        BLOCK_M=BLOCK_M,\n        GROUP=GROUP,\n        num_warps=8,\n        num_stages=S1_STAGES,\n    )\n    y = torch.empty((max_blocks * BLOCK_M, model_dim), dtype=Y_DTYPE, device=device)\n    _stage2_kernel[(model_dim // BLOCK_N2, max_blocks)](\n        hq,\n        hs,\n        w2,\n        w2_scale.contiguous(),\n        rows,\n        block_expert,\n        topk_weights.reshape(-1).to(torch.float32),\n        y,\n        MODEL_DIM=model_dim,\n        INTER_DIM=inter_dim,\n        BLOCK_M=BLOCK_M,\n        BLOCK_N=BLOCK_N2,\n        GROUP=GROUP,\n        num_warps=8,\n        num_stages=S2_STAGES,\n    )\n    _combine_kernel[(n_tokens, model_dim // COMBINE_N)](\n        y, pos, out, TOPK=topk, MODEL_DIM=model_dim, BLOCK_N=COMBINE_N, num_warps=4\n    )\n"
+      }
+    ]
+  }
+}
