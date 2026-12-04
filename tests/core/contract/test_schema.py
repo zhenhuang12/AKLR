@@ -368,6 +368,25 @@ class TestTracedWorkload:
         assert (w.values, w.weight, w.speedup) == (traced.workloads[0].values, 0.5, 1.5)
         assert measured.relative_path() == traced.relative_path()
 
+    def test_a_staircase_of_windows_is_a_repeat(self) -> None:
+        """Windows over pooled keys end one key later every two rows: one repeat of four
+        two-row runs, held and checked like plain runs; a repeat of the wrong size is refused."""
+        case = OpCase.of("fp8_mqa_logits@1.0")
+        schema = case.schema()
+        base = schema.workloads[0].model_dump(mode="json")
+
+        def narrowed(ends: list[list[int]]) -> OpContract:
+            workload = {**base, "values": {"cu_starts": [[0, 0, 8]], "cu_ends": ends}}
+            return case.contract.narrow(case.point, workloads=[workload], kernel=schema.kernel)
+
+        stairs = narrowed([[1, 0, 2, 4, 1]])
+        parsed = ContractRegistry.default().parse_schema(stairs.schema_text().encode(), "schema.json")
+        assert parsed.workloads[0].values["cu_ends"] == ((1, 0, 2, 4, 1),)
+        path = Path("mqa_logits") / stairs.relative_path()
+        assert case.contract.schema_errors(path, stairs) == []
+        errors = case.contract.schema_errors(path, narrowed([[1, 0, 2, 5, 1]]))
+        assert any("values of cu_ends: 10 values, the tensor holds 8" in e for e in errors)
+
     @pytest.mark.parametrize(
         ("values", "reason"),
         [

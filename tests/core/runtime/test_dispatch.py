@@ -426,6 +426,22 @@ class TestValueRecording:
         (record,) = read_values(tmp_path)
         assert record.values == {"cu_starts": ((0, 0, 4096),), "cu_ends": None}
 
+    def test_windows_over_pooled_keys_are_one_repeat(self, tmp_path: Path) -> None:
+        """A prefill over keys pooled four to one: each row's window ends one key later every
+        four rows, which is 2048 plain runs and one repeat."""
+        point = OpCase.of("fp8_mqa_logits@1.0").point
+        axes = {**point.axes, "n_q": 8192, "n_k": 16384, "n_cols": 16384}
+        case = OpCase(point.model_copy(update={"axes": axes}))
+        call = {name: None for name in case.contract.inputs}
+        call["cu_starts"] = torch.zeros(8192, dtype=torch.int32)
+        call["cu_ends"] = (torch.arange(8192, dtype=torch.int32) // 4) + 14336
+        recorder = CallRecorder(tmp_path, DeviceTarget.from_names(**KERNEL_TARGET), records_values=True)
+        key = FastKeyCodec.from_contract(case.contract).to_fast_key(case.point)
+        recorder.count(case.contract, key, call, None)
+        recorder.save_or_warn()
+        (record,) = read_values(tmp_path)
+        assert record.values == {"cu_starts": ((0, 0, 8192),), "cu_ends": ((14336, 0, 4, 2048, 1),)}
+
     def test_a_write_error_warns_once_and_serving_goes_on(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:

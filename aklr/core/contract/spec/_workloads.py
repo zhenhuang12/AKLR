@@ -16,6 +16,9 @@ from pydantic import (
 
 from aklr.core.contract.semantics._frozen_model import FrozenModel
 
+# One run of recorded values: an arithmetic run, or a repeat of such runs (``semantics.encode_runs``)
+Run = tuple[int, int, PositiveInt] | tuple[int, int, PositiveInt, PositiveInt, int]
+
 
 class WorkloadSpec(FrozenModel):
     """One item of a schema's ``workloads``: var axes, scalars and measurement."""
@@ -24,9 +27,10 @@ class WorkloadSpec(FrozenModel):
     # every scalar input present in the schema, its order; {}: none. Smart union keeps bool/int/float types
     scalars: dict[str, bool | int | float] = {}  # noqa: RUF012
     # a traced workload's integer tensor inputs by name: the exact row-major values of one
-    # recorded call as arithmetic runs [first, step, count] (``semantics.decode_runs``);
-    # an input not named is drawn from its distribution. {}: none
-    values: dict[str, tuple[tuple[int, int, PositiveInt], ...]] = {}  # noqa: RUF012
+    # recorded call as runs, [first, step, count] or a repeat [first, step, count, repeat,
+    # rise] (``semantics.decode_runs``); an input not named is drawn from its distribution.
+    # {}: none
+    values: dict[str, tuple[Run, ...]] = {}  # noqa: RUF012
     # the share of the recorded calls this workload stands for; None: not a recorded mix
     weight: PositiveFloat | None = None
     # validation's correctness verdict on this workload; None: not measured

@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 
 # the most runs ``encode_runs`` writes for one tensor
 MAX_RUNS = 1024
+# the most arithmetic runs ``encode_runs`` folds into repeats before it gives up
+_MAX_PLAIN_RUNS = 64 * MAX_RUNS
 
 
 def sorted_key_json(value: Any) -> str:
@@ -44,10 +46,37 @@ def workload_hash(name: str, workload: Mapping[str, Any]) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def _folded(runs: list[list[int]]) -> list[list[int]]:
+    """``runs`` with each stretch of two or more runs of one step and count, whose firsts
+    rise by one amount, as a repeat ``[first, step, count, repeat, rise]``."""
+    folded, i = [], 0
+    while i < len(runs):
+        first, step, count = runs[i]
+        j = i + 1
+        if j < len(runs) and runs[j][1:] == [step, count]:
+            rise = runs[j][0] - first
+            j += 1
+            while j < len(runs) and runs[j][1:] == [step, count] and runs[j][0] - runs[j - 1][0] == rise:
+                j += 1
+            folded.append([first, step, count, j - i, rise])
+        else:
+            folded.append([first, step, count])
+        i = j
+    return folded
+
+
+def n_run_values(runs: Sequence[Sequence[int]]) -> int:
+    """How many values ``runs`` (``encode_runs``) hold."""
+    return sum(run[2] * (run[3] if len(run) == 5 else 1) for run in runs)
+
+
 def encode_runs(tensor: Tensor, max_runs: int = MAX_RUNS) -> list[list[int]] | None:
-    """The row-major values of an integer ``tensor`` as arithmetic runs ``[first, step,
-    count]``, each run taken as long as its step holds (a lone value's step is 0); ``None``
-    when that takes more than ``max_runs``. One copy to the CPU, no loop over the values."""
+    """The row-major values of an integer ``tensor`` as runs: an arithmetic run ``[first,
+    step, count]``, taken as long as its step holds (a lone value's step is 0), or a repeat
+    ``[first, step, count, repeat, rise]``, that many such runs back to back whose firsts
+    rise by ``rise``. A ramp is one run and a staircase one repeat: a prefill's key windows
+    over pooled keys end at ``[k, 0, pool, n, 1]``. ``None`` when that takes more than
+    ``max_runs``. One copy to the CPU, no loop over the values."""
     import numpy as np
 
     values = tensor.detach().reshape(-1).cpu().numpy().astype(np.int64, copy=False)
@@ -59,7 +88,7 @@ def encode_runs(tensor: Tensor, max_runs: int = MAX_RUNS) -> list[list[int]] | N
     # reach the next run's first value, one step of the next: at most two stretches a run
     ends = np.flatnonzero(steps[1:] != steps[:-1]).tolist()
     ends.append(n - 2)
-    if len(ends) > 2 * max_runs:
+    if len(ends) > 2 * max(max_runs, _MAX_PLAIN_RUNS):
         return None
     runs, start, stretch = [], 0, 0
     while start < n - 1:
@@ -70,6 +99,8 @@ def encode_runs(tensor: Tensor, max_runs: int = MAX_RUNS) -> list[list[int]] | N
         start = last + 1
     if start == n - 1:
         runs.append([int(values[start]), 0, 1])
+    if len(runs) > max_runs:
+        runs = _folded(runs)
     return runs if len(runs) <= max_runs else None
 
 
@@ -79,7 +110,12 @@ def decode_runs(runs: Sequence[Sequence[int]]) -> Tensor:
 
     if not runs:
         return torch.empty(0, dtype=torch.int64)
-    firsts, steps, counts = torch.tensor(runs, dtype=torch.int64).unbind(1)
+    plain = []
+    for run in runs:
+        first, step, count = run[:3]
+        repeat, rise = run[3:] if len(run) == 5 else (1, 0)
+        plain += [[first + k * rise, step, count] for k in range(repeat)]
+    firsts, steps, counts = torch.tensor(plain, dtype=torch.int64).unbind(1)
     starts = counts.cumsum(0) - counts
     offsets = torch.arange(int(counts.sum())) - starts.repeat_interleave(counts)
     return firsts.repeat_interleave(counts) + steps.repeat_interleave(counts) * offsets
