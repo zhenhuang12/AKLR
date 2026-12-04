@@ -210,6 +210,39 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={},
         layout_variant_name="row_major",
     ),
+    # the fp8 checkpoints' indexer, shrunk as dsa_indexer_prepare's: block-fp8 wq_b and wk
+    # preshuffled as sglang holds them for aiter's GEMM
+    PointSpec(
+        contract_id="dsa_indexer_prepare_fp8@1.0",
+        axes={
+            "n_tokens": 4,
+            "model_dim": 256,
+            "n_positions": 64,
+            "n_pages": 1,
+            "q_lora_rank": 256,
+            "n_heads": 16,
+        },
+        dtypes={
+            "x": "bfloat16",
+            "q_lora": "bfloat16",
+            "wq_b": "float8_e4m3fn",
+            "wk": "float8_e4m3fn",
+            "weights_proj": "bfloat16",
+            "k_norm_weight": "bfloat16",
+            "k_norm_bias": "bfloat16",
+            "cos_cache": "bfloat16",
+            "sin_cache": "bfloat16",
+            "positions": "int64",
+            "out_cache_loc": "int64",
+            "index_k_cache": "float8_e4m3fn",
+            "wq_b_scale": "float32",
+            "wk_scale": "float32",
+            "q_fp8": "float8_e4m3fn",
+            "head_weights": "float32",
+        },
+        attrs={},
+        layout_variant_name="shuffled_16x16",
+    ),
     PointSpec(
         contract_id="dsa_indexer_key_prepare@1.0",
         axes={"n_tokens": 4, "model_dim": 256, "n_positions": 64, "n_pages": 1},
@@ -313,9 +346,9 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={"topk": 16},
         layout_variant_name="gate_up_interleaved",
     ),
-    # Kimi-K3's MLA decode: two heads over a small latent cache
+    # absorbed MLA decode: two heads over a small latent cache
     PointSpec(
-        contract_id="kimi_k3_mla_decode@1.0",
+        contract_id="mla_decode@1.0",
         axes={"n_seqs": 4, "n_heads": 2, "n_slots": 64, "n_offsets": 5, "n_kv_tokens": 40},
         dtypes={
             "q": "bfloat16",
@@ -658,6 +691,104 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         },
         attrs={},
         layout_variant_name="row_major",
+    ),
+    # two requests of a draft chain, a buffer row and a draft step to spare
+    PointSpec(
+        contract_id="gdn_verify_group_fp8_quant@1.0",
+        axes={
+            "n_sequences": 2,
+            "n_tokens": 8,
+            "n_slots": 3,
+            "n_inter_rows": 3,
+            "inter_steps": 5,
+            "n_v_heads": 4,
+            "key_dim": 16,
+            "value_dim": 128,
+            "conv_dim": 544,
+        },
+        dtypes={
+            "projected_qkvz": "bfloat16",
+            "projected_ba": "bfloat16",
+            "conv_state": "bfloat16",
+            "delta_state": "bfloat16",
+            "cache_indices": "int32",
+            "inter_indices": "int32",
+            "inter_ssm": "bfloat16",
+            "inter_conv": "bfloat16",
+            "conv_weight": "bfloat16",
+            "a_log": "float32",
+            "dt_bias": "bfloat16",
+            "norm_weight": "bfloat16",
+            "values": "float8_e4m3fn",
+            "scales": "float32",
+        },
+        attrs={"draft_tokens": 4},
+        layout_variant_name="row_major",
+    ),
+    # the same with projections sliced from one packed buffer
+    PointSpec(
+        contract_id="gdn_verify_token_fp8_quant@1.0",
+        axes={
+            "n_sequences": 2,
+            "n_tokens": 8,
+            "n_slots": 3,
+            "n_inter_rows": 3,
+            "inter_steps": 5,
+            "n_v_heads": 4,
+            "key_dim": 16,
+            "value_dim": 128,
+            "conv_dim": 544,
+        },
+        dtypes={
+            "projected_qkvz": "bfloat16",
+            "projected_ba": "bfloat16",
+            "conv_state": "bfloat16",
+            "delta_state": "bfloat16",
+            "cache_indices": "int32",
+            "inter_indices": "int32",
+            "inter_ssm": "bfloat16",
+            "inter_conv": "bfloat16",
+            "conv_weight": "bfloat16",
+            "a_log": "float32",
+            "dt_bias": "bfloat16",
+            "norm_weight": "bfloat16",
+            "values": "float8_e4m3fn",
+            "scales": "float32",
+        },
+        attrs={"draft_tokens": 4},
+        layout_variant_name="strided_rows",
+    ),
+    # the same on FP32 state pools
+    PointSpec(
+        contract_id="gdn_verify@1.0",
+        axes={
+            "n_sequences": 2,
+            "n_tokens": 8,
+            "n_slots": 3,
+            "n_inter_rows": 3,
+            "inter_steps": 5,
+            "n_v_heads": 4,
+            "key_dim": 16,
+            "value_dim": 128,
+            "conv_dim": 544,
+        },
+        dtypes={
+            "projected_qkvz": "bfloat16",
+            "projected_ba": "bfloat16",
+            "conv_state": "bfloat16",
+            "delta_state": "float32",
+            "cache_indices": "int32",
+            "inter_indices": "int32",
+            "inter_ssm": "float32",
+            "inter_conv": "bfloat16",
+            "conv_weight": "bfloat16",
+            "a_log": "float32",
+            "dt_bias": "bfloat16",
+            "norm_weight": "bfloat16",
+            "normalized": "bfloat16",
+        },
+        attrs={"draft_tokens": 4},
+        layout_variant_name="strided_rows",
     ),
     # Qwen3-Next's GDN shrunk: two key heads, so that the grouped projections differ from
     # contiguous ones
@@ -1252,6 +1383,14 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={},
         layout_variant_name="row_major",
     ),
+    # DeepSeek-V4's mHC mixing coefficients from the boundary's partials
+    PointSpec(
+        contract_id="deepseek_v4_hc_sinkhorn@1.0",
+        axes={"n_tokens": 6, "hc_mult": 4, "n_mix": 24, "n_slices": 4},
+        dtypes={t: "float32" for t in ("part_mix", "part_sq", "hc_scale", "hc_base", "pre", "post", "comb")},
+        attrs={"sinkhorn_iters": 20},
+        layout_variant_name="row_major",
+    ),
     # DeepSeek-V4.1's grouped output-LoRA projection, two groups as TP4 shards them
     PointSpec(
         contract_id="deepseek_v4_wo_a_mxfp8@1.0",
@@ -1301,41 +1440,5 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
             (4, 3, 2, 8, 4, 4, True),
             (3, 2, 1, 5, 4, 2, False),
         )
-    ),
-    PointSpec(  # one rank's group at small widths: two requests, a 4-page context
-        contract_id="muse_spark_layer@1.0",
-        axes={
-            "n_rows": 16,
-            "n_requests": 2,
-            "n_slots": 256,
-            "n_next_slots": 256,
-            "n_map_slots": 256,
-            "max_blocks": 4,
-            "n_positions": 32,
-            "model_dim": 128,
-            "n_heads": 4,
-            "n_kv_heads": 2,
-            "n_experts": 16,
-            "pooled_dim": 256,
-            "inter_dim": 256,
-        },
-        dtypes={
-            **dict.fromkeys(
-                ("q", "o_gate", "o_proj", "router_hi", "router_lo", "pooler", "unpooler"), "bfloat16"
-            ),
-            **dict.fromkeys(("pre_norm_weight", "pooled_norm_weight", "expert_norm_weight"), "bfloat16"),
-            **dict.fromkeys(("post_ffn_weight", "next_norm_weight", "next_qkvg"), "bfloat16"),
-            **dict.fromkeys(("next_input", "next_k", "next_v"), "bfloat16"),
-            **dict.fromkeys(
-                ("residual", "alpha", "beta", "alpha2", "beta2", "router_bias", "rotary"), "float32"
-            ),
-            **dict.fromkeys(("k_cache", "v_cache", "next_k_cache", "next_v_cache"), "float8_e4m3fn"),
-            **dict.fromkeys(("page_table", "context_lens"), "int32"),
-            **dict.fromkeys(("positions", "slots", "swa_map"), "int64"),
-            **dict.fromkeys(("w13", "w2"), "float4_e2m1"),
-            **dict.fromkeys(("w13_scale", "w2_scale"), "float8_e8m0"),
-        },
-        attrs={"tp_size": 1},
-        layout_variant_name="row_major",
     ),
 )

@@ -101,7 +101,7 @@
         "m": 64
       },
       "accuracy": "passed",
-      "speedup": 1.45,
+      "speedup": 1.452,
       "microseconds": 4.46
     }
   ],

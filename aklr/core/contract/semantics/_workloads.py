@@ -155,8 +155,6 @@ def row_major_inputs(
     }
     symbols.update(workload["axes"])
     root_hash = workload_hash(schema["name"], workload)
-    # a shared input is the group's: every rank draws rank 0's values
-    group_seed = derive_seed(root_hash, input_set)
     input_set_seed = derive_seed(root_hash, input_set, *([rank] if rank else []))
     scalars = workload.get("scalars", {})
     values = workload.get("values", {})
@@ -172,9 +170,7 @@ def row_major_inputs(
                 recorded = decode_runs(values[name]).to(torch_dtypes(dtype)[0])
                 inputs[name] = recorded.reshape(dtype_storage_shape(dtype, dims)).to(device)
                 continue
-            seed = derive_seed(
-                group_seed if declaration.get("shared") else input_set_seed, "initialize", name
-            )
+            seed = derive_seed(input_set_seed, "initialize", name)
             generator = torch.Generator(device).manual_seed(seed)
             try:
                 with torch.device(device):
