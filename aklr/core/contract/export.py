@@ -31,6 +31,7 @@ __all__ = [
     "SchemaCalls",
     "ValuesRecord",
     "append_values",
+    "call_line_parts",
     "export_schemas",
     "main",
     "mix_schemas",
@@ -39,6 +40,7 @@ __all__ = [
     "repository_errors",
     "values_line",
     "values_line_head",
+    "write_call_lines",
     "write_calls",
 ]
 
@@ -84,9 +86,23 @@ class CallRecord(spec.FrozenModel):
 def write_calls(export_dir: Path, calls: Iterable[CallRecord]) -> Path:
     """Replace this process's call file by a whole snapshot of ``calls``, one sorted
     line each (no calls: an empty file); the path."""
+    return write_call_lines(export_dir, map(CallRecord.line, calls))
+
+
+def call_line_parts(record: CallRecord) -> tuple[str, str]:
+    """``record``'s line (``CallRecord.line``) but for its count: the text before the count
+    and the text after it."""
+    data = record.model_dump(mode="json", exclude={"n_calls"})
+    before = semantics.sorted_key_json({k: v for k, v in data.items() if k < "n_calls"})
+    after = semantics.sorted_key_json({k: v for k, v in data.items() if k > "n_calls"})
+    return f'{before.removesuffix("}")},"n_calls":', f",{after.removeprefix('{')}"
+
+
+def write_call_lines(export_dir: Path, lines: Iterable[str]) -> Path:
+    """``write_calls`` of records given as their lines."""
     path = export_dir / f"calls.pid{os.getpid()}.{_RUN_ID}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = "".join(f"{line}\n" for line in sorted(map(CallRecord.line, calls)))
+    text = "".join(f"{line}\n" for line in sorted(lines))
     write_bytes_atomically(path, text.encode())
     return path
 
