@@ -136,7 +136,10 @@
         "sinkhorn_iters": 20,
         "norm_eps": 9.999999974752427e-07
       },
-      "weight": 0.41237113402061853
+      "weight": 0.41237113402061853,
+      "accuracy": "passed",
+      "speedup": 18.169,
+      "microseconds": 39.7
     },
     {
       "axes": {
@@ -150,7 +153,10 @@
         "sinkhorn_iters": 20,
         "norm_eps": 9.999999974752427e-07
       },
-      "weight": 0.1134020618556701
+      "weight": 0.1134020618556701,
+      "accuracy": "passed",
+      "speedup": 42.756,
+      "microseconds": 25.9
     },
     {
       "axes": {
@@ -164,7 +170,10 @@
         "sinkhorn_iters": 20,
         "norm_eps": 9.999999974752427e-07
       },
-      "weight": 0.1134020618556701
+      "weight": 0.1134020618556701,
+      "accuracy": "passed",
+      "speedup": 44.12,
+      "microseconds": 30.0
     },
     {
       "axes": {
@@ -178,7 +187,10 @@
         "sinkhorn_iters": 20,
         "norm_eps": 9.999999974752427e-07
       },
-      "weight": 0.09278350515463918
+      "weight": 0.09278350515463918,
+      "accuracy": "passed",
+      "speedup": 37.488,
+      "microseconds": 30.2
     },
     {
       "axes": {
@@ -192,7 +204,10 @@
         "sinkhorn_iters": 20,
         "norm_eps": 9.999999974752427e-07
       },
-      "weight": 0.08247422680412371
+      "weight": 0.08247422680412371,
+      "accuracy": "passed",
+      "speedup": 25.8,
+      "microseconds": 41.1
     },
     {
       "axes": {
@@ -206,7 +221,10 @@
         "sinkhorn_iters": 20,
         "norm_eps": 9.999999974752427e-07
       },
-      "weight": 0.061855670103092786
+      "weight": 0.061855670103092786,
+      "accuracy": "passed",
+      "speedup": 33.397,
+      "microseconds": 34.1
     },
     {
       "axes": {
@@ -220,7 +238,10 @@
         "sinkhorn_iters": 20,
         "norm_eps": 9.999999974752427e-07
       },
-      "weight": 0.061855670103092786
+      "weight": 0.061855670103092786,
+      "accuracy": "passed",
+      "speedup": 24.608,
+      "microseconds": 34.1
     },
     {
       "axes": {
@@ -234,7 +255,10 @@
         "sinkhorn_iters": 20,
         "norm_eps": 9.999999974752427e-07
       },
-      "weight": 0.061855670103092786
+      "weight": 0.061855670103092786,
+      "accuracy": "passed",
+      "speedup": 34.161,
+      "microseconds": 33.6
     }
   ],
   "layout_variants": {
