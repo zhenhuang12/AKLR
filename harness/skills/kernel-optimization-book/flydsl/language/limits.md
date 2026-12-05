@@ -122,7 +122,8 @@ line records a GPU run; statements whose evidence ends with a check were measure
   `SmemAllocator` has, S17): 196608 B printed one `local memory … exceeds limit (163840)` line, exited 0 and cached
   the code object *(field, E10)*. Every launch of it only printed `hipModuleLaunchKernel(…) failed with
   hipErrorIllegalState`, wrote nothing, and the next torch launch raised `AcceleratorError`, far from the cause
-  *(field, E25)*. Check `.group_segment_fixed_size` ≤ 163840.
+  *(field, E25)*. Check `.group_segment_fixed_size` ≤ 163840. On 0.4–0.5 `flydsl.runtime.device.check_smem_capacity(
+  bytes, get_rocm_arch())` raises on the host, but against 65536 B when the arch falls back to its default (S37).
 - **Arch-dispatched helpers read the host, not `ARCH`.** `fx.rocdl.s_waitcnt`, `fx.rocdl.WMMA` and the
   buffer-descriptor flags call `get_rocm_arch()` (`FLYDSL_GPU_ARCH`, `HSA_OVERRIDE_GFX_VERSION`,
   `rocm_agent_enumerator`, else a non-gfx950 default; S8, S13, S18). Compiling for an RDNA4 target on an MI355X gave
@@ -188,6 +189,7 @@ Recorded once, no test case; measure before acting.
 - S34 ROCm/FlyDSL@dd8373349:python/flydsl/compiler/backends/rocm.py:83 `canonicalize` in the pre-binary pipeline, right after `fly-int-swizzle-simplify`
 - S35 ROCm/FlyDSL@dd8373349:python/flydsl/expr/typing.py:2002 `Vector.load` builds `vector.LoadOp(result_type, memref, indices)` with no alignment; `Vector.store(..., alignment=None)` at :2016 passes one
 - S36 ROCm/FlyDSL@dd8373349:python/flydsl/expr/rocdl/inline_asm.py:65 `cvt_pk_bf16_f32` emits `llvm.inline_asm` with `has_side_effects=False` (:70); so does `cvt_off_f32_i4` (:44, :51)
+- S37 FlyDSL 0.5.0 (and 0.4.0), `flydsl/runtime/device.py`: `check_smem_capacity(allocated_bytes, arch)` raises `RuntimeError` above `SMEM_CAPACITY_MAP[arch]` (gfx950 163840; the fallback arch 65536) and returns when `arch` is None or unmapped; `get_rocm_arch()` returns its built-in non-gfx950 default when neither variable is set and `rocm_agent_enumerator` reports nothing; with it off `PATH`, 98304 B raised against 65536 on an MI355X (host-only probe)
 - E1 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, compile-only, final ISA and IR dumps, run again on a second GPU] f32x4 `a*b+c`: 2 `v_pk_mul_f32` + 2 `v_pk_add_f32` by default, 2 `v_pk_fma_f32` under `fx.fastmath("contract")`; `fx.exp2` on 4 lanes: 4 `v_exp_f32` + 8 `v_cndmask_b32` + 4 `v_ldexp_f32` by default, 4 `v_exp_f32` alone with `fastmath="fast"` (probe kernels, f32x4) check: checks/flydsl__language__limits__01_by_design/check_1.py
 - E2 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, compile-only, final ISA and IR dumps, run again on a second GPU] instructions in the kernel without / with `fastmath="fast"`, 4 f32 lanes, 12 for the bare load and store: `exp2` 35 / 12 (8 / 0 `v_cndmask_b32`), `sqrt` 78 / 12 (20 / 0), `rsqrt` 123 / 12 (20 / 0), `exp` 71 / 37 (8 / 8), `log2` 34 / 34, `sin` 551 / 551 (probe kernel, 4 lanes) check: checks/flydsl__language__limits__02_unclassified/check_1.py
 - E3 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, compile-only, `00_origin.mlir`, run again on a second GPU] argument type of a 100×1000 f32 tensor: raw `(?,?):(?{i64},1)`, `flyc.from_dlpack` `(100,1000):(1000,1)`, plus `mark_shape_dynamic(0, divisibility=4)` `(?{div=4},1000):(1000,1)`; a raw 100×500 view with strides (1000, 2) raised `tensor has no axis with stride == 1` (probe kernel) check: checks/flydsl__language__limits__01_by_design/check_1.py
