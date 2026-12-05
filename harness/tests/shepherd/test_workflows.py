@@ -183,7 +183,8 @@ def test_the_foreman_starts_the_workflows_it_lists_and_does_an_ordinary_task_its
 def test_the_playbooks_agent_answers_through_a_safe_output_and_its_batch_is_a_job_of_the_run():
     front, _ = source(PLAYBOOK)
     allowed = front["safe-outputs"]["create-pull-request"]["allowed-files"]
-    assert sorted(allowed) == ["aklr/plugins/aiter/provider/**", "harness/skills/kernel-optimization-book/**"]
+    assert sorted(allowed) == ["aklr/plugins/aiter/provider/**", "harness/skills/kb/**"]
+    assert all((REPOSITORY / pattern.removesuffix("/**")).is_dir() for pattern in allowed)
     # Only a dispatch starts a run, for one request, and runs for other requests do not wait for it.
     assert set(front[True]) == {"workflow_dispatch", "bots", "stale-check"}
     assert "github.run_id" in front["concurrency"]["group"] and "concurrency" not in front["engine"]

@@ -57,6 +57,14 @@ def test_every_download_of_the_bootstrap_is_retried():
     assert found >= 8
 
 
+def test_every_file_the_bootstrap_reads_from_the_clone_is_in_the_repository():
+    text = (RUNNER / "bootstrap.sh").read_text()
+    paths = re.findall(r'"\$B/aklr/([^"$]+)"', text)
+    assert "harness/scripts/forge_task" in paths and len(paths) >= 3
+    missing = [path for path in paths if not (RUNNER.parents[4] / path).exists()]
+    assert not missing
+
+
 def test_the_bootstrap_clones_the_repository_the_batch_names(tmp_path):
     text = (RUNNER / "bootstrap.sh").read_text()
     (clone,) = re.findall(r"^clone_aklr\(\) \{.*\}$", text, re.M)
