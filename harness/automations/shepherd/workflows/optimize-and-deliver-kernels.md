@@ -503,11 +503,14 @@ agent's claim, checked against the other fields):
 - `stage: validated` (export check, validate and stress passed in a clone without model access), and
   every one of its `changed_files` under the paths a pull request may change
   (`aklr/plugins/aiter/provider/**`, `harness/skills/kernel-optimization-book/**`): deliver it.
-  1. `git fetch -q https://github.com/<repository>.git <main_sha> && git checkout -q -b shepherd/<campaign id> <main_sha>`,
-     then `git fetch -q /tmp/gh-aw/agent/shepherd/<files>/<campaign id>/change.bundle HEAD && git merge -q --ff-only FETCH_HEAD`.
-     Never run anything from it.
+  1. `git fetch -q --depth 100 https://github.com/<repository>.git <main_sha> && git checkout -q -b shepherd/<campaign id> <main_sha>`,
+     then `git fetch -q /tmp/gh-aw/agent/shepherd/<files>/<campaign id>/change.bundle HEAD && git cherry-pick $(git merge-base HEAD FETCH_HEAD)..FETCH_HEAD`.
+     The bundle is based on the commit its batch ran on, which `main` may have passed: never check out or
+     fast-forward to it, a pull request from there would revert what `main` gained. Never run anything
+     from it. A cherry-pick that conflicts: `git cherry-pick --abort`, deliver nothing, and ask for the
+     target again in the next batch.
   2. Write the body as `harness/skills/open-pr/SKILL.md` says for a kernel, from `result.json`'s
-     validate output; the evidence was measured in the batch on `main_sha`: name it as the base. State
+     validate output; the evidence was measured in the batch on `git merge-base HEAD FETCH_HEAD`: name it as the base. State
      the goal and, per Point, whether it was reached. Add the lines `shepherd-campaign: <campaign id>`
      and `Refs #<issue>`.
   3. Request `create_pull_request` (draft). Title: `feat(<language>): <schema name> kernel`; when the
