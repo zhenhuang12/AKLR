@@ -88,7 +88,7 @@ python3 -m e2e_perf pipeline --help
 | --- | --- |
 | `pipeline` | 单个模型/target/框架一键 plan → sweep → report → 清理 |
 | `plan` | 选择测试组、计算 run key、跳过未变化的组，为每组写出 `plan.json`，并生成 `manifest.json` |
-| `sweep` | 在固定版本的 Docker 镜像中测量一组：用 `scripts/install_aklr.sh` 安装当前 checkout，然后依次测 AKLR off 和 on。每种模式启动服务前，等到 `amd-smi` 显示所有 GPU 的显存利用率都为 0%；超过 300 秒则中止 |
+| `sweep` | 在固定版本的 Docker 镜像中测量一组：用 `scripts/install_aklr.sh` 安装当前 checkout，把权重快照读进页缓存（32 个文件并行，并保持映射到第一种模式的服务就绪，服务不必冷读），然后依次测 AKLR off 和 on。每种模式启动服务前，等到 `amd-smi` 显示所有 GPU 的显存利用率都为 0%；超过 300 秒则中止 |
 | `report` | 配对 AKLR off/on 测点，生成总览、每个已测组的页面和 `manifest.json` |
 | `publish` | 把 `report` 生成的站点合并进 `site-data` checkout 的 `e2e/`（见 1.4 节） |
 | `rerender` | 用本 checkout 的代码，根据 `site-data` checkout 中 `e2e/` 已有的结果重新生成页面 |
@@ -200,6 +200,7 @@ workloads:
     osl: 1024
     random_range_ratio: 1.0
     num_prompts_per_conc: 10
+    min_num_prompts: 300
     warmups_per_conc: 2
     seed: 0
 models:
@@ -226,9 +227,10 @@ models:
 | `workloads[].id` | workload ID，互不相同，规则与模型 ID 相同 |
 | `workloads[].isl` / `osl` | 随机输入、输出长度（token），正整数 |
 | `workloads[].random_range_ratio` | 传给客户端的 `--random-range-ratio` |
-| `workloads[].num_prompts_per_conc` | 每点请求数 = 该值 × 并发数，正整数 |
+| `workloads[].num_prompts_per_conc` | 每点请求数 = max(该值 × 并发数, `min_num_prompts`)，正整数 |
+| `workloads[].min_num_prompts` | 每点请求数下界，正整数；避免低并发点请求太少、误差偏大 |
 | `workloads[].warmups_per_conc` | 每点预热请求数 = 该值 × 并发数 |
-| `workloads[].seed` | 客户端随机种子 |
+| `workloads[].seed` | 客户端随机种子，整数；每点实际用 `seed + 并发数`，AKLR 两个模式下相同，使请求数相同的点不会重复同一批 prompt 而命中前缀缓存 |
 | `models.<id>` | 模型标识，用于 CLI 选择、目录与结果；1–64 位小写字母、数字、`_`、`-`，首位须为字母或数字 |
 | `display_name` | 必填，报告展示名 |
 | `family` | 必填，模型系列，其 recipe 存放在 `recipes/<family>/` 下 |

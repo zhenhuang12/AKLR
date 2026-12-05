@@ -23,15 +23,20 @@ repos:
       - id: check-ast
       - id: check-case-conflict
       - id: check-added-large-files
+        # the kernel optimization book's map of measured places: one record a line, 3 MB
+        exclude: ^harness/skills/kernel-optimization-book/analysis/points\.jsonl$
       - id: check-merge-conflict
       - id: debug-statements
       - id: detect-private-key
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.15.12
     hooks:
+      # The kernel optimization book's case pages keep whole kernels as they were measured.
       - id: ruff-check
         args: ["--fix"]
+        exclude: &book_case_kernels ^harness/skills/kernel-optimization-book/cases/sources/
       - id: ruff-format
+        exclude: *book_case_kernels
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: v0.10.0.1
     hooks:
@@ -46,6 +51,23 @@ repos:
         additional_dependencies: [pyyaml==6.0.3, jsonschema==4.25.1]
         files: ^benchmarks/perf/agentx/(recipes/|agentx\.yaml$)
         pass_filenames: false
+      # Checks the whole book, not only the changed pages: an edit can break another page's link or section number.
+      - id: kernel-optimization-book
+        name: lint the kernel optimization book
+        entry: env PYTHONPATH=harness/skills/kernel-optimization-book/maintenance python -m book_lint --errors-only
+        language: python
+        additional_dependencies: [pyyaml==6.0.3]
+        files: ^harness/skills/kernel-optimization-book/
+        pass_filenames: false
+        always_run: true  # a commit that only deletes pages passes no file to the hook
+      - id: kernel-optimization-book-indexes
+        name: check the generated indexes and sources of the kernel optimization book
+        entry: env PYTHONPATH=harness/skills/kernel-optimization-book/maintenance python -m book_index --check
+        language: python
+        additional_dependencies: [pyyaml==6.0.3]
+        files: ^harness/skills/kernel-optimization-book/
+        pass_filenames: false
+        always_run: true
       - id: validation-no-comments
         name: no comments or docstrings in aklr/core/validation and the tests scope lint
         entry: python3 scripts/lint/check_no_comments.py

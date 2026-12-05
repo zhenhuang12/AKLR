@@ -89,7 +89,7 @@ python3 -m e2e_perf pipeline --help
 | --- | --- |
 | `pipeline` | Run one model/target/framework through plan → sweep → report → cleanup |
 | `plan` | Select groups, compute run keys, skip unchanged ones, and write a `plan.json` per group plus `manifest.json` |
-| `sweep` | Measure one group in its pinned Docker image: install the current checkout with `scripts/install_aklr.sh`, then AKLR off and on. Before each mode's server starts, it waits until `amd-smi` reads 0% VRAM use on every GPU; after 300 seconds it aborts |
+| `sweep` | Measure one group in its pinned Docker image: install the current checkout with `scripts/install_aklr.sh`, read the weight snapshot into the page cache (32 files at a time, kept mapped until the first mode's server is ready, so that it does not load them cold), then AKLR off and on. Before each mode's server starts, it waits until `amd-smi` reads 0% VRAM use on every GPU; after 300 seconds it aborts |
 | `report` | Pair AKLR off/on points and render the index, one page per measured group, and `manifest.json` |
 | `publish` | Merge a `report` site into `e2e/` of a `site-data` checkout (section 1.4) |
 | `rerender` | Re-render the pages in `e2e/` of a `site-data` checkout from the results it holds, with this checkout's code |
@@ -201,6 +201,7 @@ workloads:
     osl: 1024
     random_range_ratio: 1.0
     num_prompts_per_conc: 10
+    min_num_prompts: 300
     warmups_per_conc: 2
     seed: 0
 models:
@@ -227,9 +228,10 @@ models:
 | `workloads[].id` | Workload ID, distinct, with the same rules as model IDs |
 | `workloads[].isl` / `osl` | Random input and output lengths in tokens; positive integers |
 | `workloads[].random_range_ratio` | Passed to the client's `--random-range-ratio` |
-| `workloads[].num_prompts_per_conc` | Prompts per point = this × concurrency; a positive integer |
+| `workloads[].num_prompts_per_conc` | Prompts per point = max(this × concurrency, `min_num_prompts`); a positive integer |
+| `workloads[].min_num_prompts` | Floor on prompts per point, a positive integer, so low-concurrency points are not too noisy |
 | `workloads[].warmups_per_conc` | Warm-up requests per point = this × concurrency |
-| `workloads[].seed` | Client random seed |
+| `workloads[].seed` | Client random seed, an int; each point sends `seed + concurrency`, the same in both AKLR modes, so points with the same prompt count do not repeat prompts a prefix cache would serve |
 | `models.<id>` | Model identity for CLI selection, directories and results; 1–64 lowercase letters, digits, `_` or `-`, starting with a letter or digit |
 | `display_name` | Required name shown in reports |
 | `family` | Required model series; its recipes live in `recipes/<family>/` |
