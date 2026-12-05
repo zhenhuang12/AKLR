@@ -193,7 +193,10 @@
           [0, 0, 216]
         ]
       },
-      "weight": 0.2635688200478529
+      "weight": 0.2635688200478529,
+      "accuracy": "passed",
+      "speedup": 1.143,
+      "microseconds": 1760.0
     },
     {
       "axes": {
@@ -209,7 +212,10 @@
           [0, 0, 72]
         ]
       },
-      "weight": 0.03558385953550291
+      "weight": 0.03558385953550291,
+      "accuracy": "passed",
+      "speedup": 1.19,
+      "microseconds": 1800.0
     },
     {
       "axes": {
@@ -225,7 +231,10 @@
           [0, 0, 72]
         ]
       },
-      "weight": 0.7008473204166442
+      "weight": 0.7008473204166442,
+      "accuracy": "passed",
+      "speedup": 1.173,
+      "microseconds": 1830.0
     }
   ],
   "layout_variants": {
