@@ -27,6 +27,7 @@ sources:
   - cases/bf16_large_m_whole_k_tiles.md
   - cases/bf16_n3648_k7168_tile_classes.md
   - cases/bf16_n6144_k16384_counter_fold.md
+  - cases/bf16_narrow_n_k7168_m_bands.md
   - cases/bf16_ring_refill_barrier.md
   - cases/bf16_small_m_column_strip.md
   - cases/biased_topk_eager_host_time.md

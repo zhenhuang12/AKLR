@@ -64,6 +64,8 @@ the N 384 m 512–4096, N 1024 m 256–1024 and N 1280 texts are read from their
   part of it not resident a poll spins on (wait-free forms: `../gemm/wait_free_fold.md` § How to write it). The
   raised flag is one NaN bit pattern, the same every call, in a `torch.empty` workspace the folder clears ("Flags
   read before this call writes them", same section there).
+- **`kernel_3.py` with BM < BN tiles (32×64, 64×128) at two stages returns wrong rows, and no assert fires**: the waves'
+  fold tiles run past `a_lds`, which the backend places after the larger `b_lds` (`../flydsl/gemm.md` § correctness §5). Keep BM ≥ BN.
 - **`kernel_3.py` and `kernel_4.py` fold on tagged words in a `torch.empty` workspace**: right while no leftover
   word equals this launch's tag, (dispatch id · H1 + queue address · H2) cut to 59 bits in `kernel_3.py`, dispatch
   id + queue address · H cut to 56 in `kernel_4.py` (`../gemm/wait_free_fold.md` § Cost and risk).
