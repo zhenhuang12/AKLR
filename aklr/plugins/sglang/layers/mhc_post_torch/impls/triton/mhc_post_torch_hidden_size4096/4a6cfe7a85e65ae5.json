@@ -1,0 +1,133 @@
+{
+  "schema_version": 5,
+  "name": "mhc_post_torch_hidden_size4096",
+  "contract_id": "mhc_post_torch@1.0",
+  "description": "sglang's mHC post in torch (_mhc_post_torch, the path of a HIP arch without aiter's mHC such as gfx942): out[t, j] = post_mix[t, j] * x[t] + sum_i comb_mix[t, i, j] * residual[t, i], four new streams from four old ones and the layer output. The incumbent broadcasts a float32 [tokens, 4, 4, hidden] product (aten::mul) and sums it (aten::sum), then adds (aten::add) and rounds (aten::copy_), twice a layer.",
+  "op_type": "mhc_post_torch",
+  "axes": {
+    "n_tokens": {
+      "type": "var",
+      "description": "Tokens of a step."
+    },
+    "hidden_size": {
+      "type": "const",
+      "value": 4096,
+      "description": "Hidden size of one stream."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "x": {
+      "shape": [
+        "n_tokens",
+        "hidden_size"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "The layer's output."
+    },
+    "residual": {
+      "shape": [
+        "n_tokens",
+        4,
+        "hidden_size"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Four residual streams."
+    },
+    "post_mix": {
+      "shape": [
+        "n_tokens",
+        4,
+        1
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": "-3.32",
+        "log2_hi": "-0.15"
+      },
+      "description": "Weight of x in each new stream."
+    },
+    "comb_mix": {
+      "shape": [
+        "n_tokens",
+        4,
+        4
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -4,
+        "log2_hi": 0
+      },
+      "description": "Weight of old stream i in new stream j, at [i, j]."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "n_tokens",
+        4,
+        "hidden_size"
+      ],
+      "dtype": "bfloat16",
+      "description": "The new streams."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_tokens": 6192
+      },
+      "weight": 0.28696459557368564
+    },
+    {
+      "axes": {
+        "n_tokens": 8079
+      },
+      "weight": 0.049316569758592346
+    },
+    {
+      "axes": {
+        "n_tokens": 8192
+      },
+      "weight": 0.663718834667722
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bounded"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "requires": {
+      "triton": ">=3.8.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"mhc_post_torch: out[t, j, h] = post_mix[t, j] * x[t, h] + sum_i comb_mix[t, i, j] * residual[t, i, h] in float32,\nrounded once to bfloat16. One program per token row: cache-bypassing loads, the 4 + 16 mixes read as scalars before\nany store, and write-through stores, so each element is read and written once.\"\"\"\n\nimport torch\nimport triton\nimport triton.language as tl\n\n\n@triton.jit\ndef _rne_bf16(v):\n    # Round-to-nearest-even float32 -> bfloat16 on the bit pattern (finite and infinite values exact).\n    u = v.to(tl.uint32, bitcast=True)\n    u = u + ((u >> 16) & 1) + 0x7FFF\n    return (u >> 16).to(tl.uint16).to(tl.bfloat16, bitcast=True)\n\n\n@triton.jit\ndef _mhc_post(x, res, post, comb, out, H: tl.constexpr, BH: tl.constexpr):\n    t = tl.program_id(0).to(tl.int64)\n    offs = tl.program_id(1) * BH + tl.arange(0, BH)\n    rb = res + t * 4 * H + offs\n    xv = tl.load(x + t * H + offs, cache_modifier=\".cg\").to(tl.float32)\n    r0 = tl.load(rb, cache_modifier=\".cg\").to(tl.float32)\n    r1 = tl.load(rb + H, cache_modifier=\".cg\").to(tl.float32)\n    r2 = tl.load(rb + 2 * H, cache_modifier=\".cg\").to(tl.float32)\n    r3 = tl.load(rb + 3 * H, cache_modifier=\".cg\").to(tl.float32)\n    pb = post + t * 4\n    cb = comb + t * 16\n    p0 = tl.load(pb + 0)\n    p1 = tl.load(pb + 1)\n    p2 = tl.load(pb + 2)\n    p3 = tl.load(pb + 3)\n    c00 = tl.load(cb + 0)\n    c01 = tl.load(cb + 1)\n    c02 = tl.load(cb + 2)\n    c03 = tl.load(cb + 3)\n    c10 = tl.load(cb + 4)\n    c11 = tl.load(cb + 5)\n    c12 = tl.load(cb + 6)\n    c13 = tl.load(cb + 7)\n    c20 = tl.load(cb + 8)\n    c21 = tl.load(cb + 9)\n    c22 = tl.load(cb + 10)\n    c23 = tl.load(cb + 11)\n    c30 = tl.load(cb + 12)\n    c31 = tl.load(cb + 13)\n    c32 = tl.load(cb + 14)\n    c33 = tl.load(cb + 15)\n    ob = out + t * 4 * H + offs\n    o0 = p0 * xv + c00 * r0 + c10 * r1 + c20 * r2 + c30 * r3\n    o1 = p1 * xv + c01 * r0 + c11 * r1 + c21 * r2 + c31 * r3\n    o2 = p2 * xv + c02 * r0 + c12 * r1 + c22 * r2 + c32 * r3\n    o3 = p3 * xv + c03 * r0 + c13 * r1 + c23 * r2 + c33 * r3\n    tl.store(ob, _rne_bf16(o0), cache_modifier=\".wt\")\n    tl.store(ob + H, _rne_bf16(o1), cache_modifier=\".wt\")\n    tl.store(ob + 2 * H, _rne_bf16(o2), cache_modifier=\".wt\")\n    tl.store(ob + 3 * H, _rne_bf16(o3), cache_modifier=\".wt\")\n\n\n_BH = 4096\n\n\ndef run(*, x, residual, post_mix, comb_mix, out):\n    n_tokens, hidden = x.shape\n    if n_tokens == 0:\n        return\n    assert hidden % _BH == 0\n    assert out.dtype == torch.bfloat16\n    _mhc_post[(n_tokens, hidden // _BH)](x, residual, post_mix, comb_mix, out, hidden, _BH, num_warps=8)\n"
+      }
+    ]
+  }
+}

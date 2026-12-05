@@ -298,6 +298,36 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={},
         layout_variant_name="row_major",
     ),
+    # sglang's mHC pre in torch at a prefill's tokens, shrunk to 512 hidden (4096 on GLM-5.3-Flash)
+    PointSpec(
+        contract_id="mhc_pre_torch_prefill@1.0",
+        axes={"n_tokens": 300, "hidden_size": 512},
+        dtypes={
+            "residual": "bfloat16",
+            "proj_weight": "float32",
+            "mix_scale": "float32",
+            "mix_bias": "float32",
+            "post_mix": "float32",
+            "comb_mix": "float32",
+            "layer_input": "bfloat16",
+        },
+        attrs={},
+        layout_variant_name="row_major",
+    ),
+    # sglang's mHC post in torch shrunk: 512 hidden (4096 on GLM-5.3-Flash)
+    PointSpec(
+        contract_id="mhc_post_torch@1.0",
+        axes={"n_tokens": 4, "hidden_size": 512},
+        dtypes={
+            "x": "bfloat16",
+            "residual": "bfloat16",
+            "post_mix": "float32",
+            "comb_mix": "float32",
+            "out": "bfloat16",
+        },
+        attrs={},
+        layout_variant_name="row_major",
+    ),
     # the DSA indexer's top-k over a short pool: two sequences, rows above and below topk
     PointSpec(
         contract_id="dsa_topk_transform@1.0",
@@ -1063,6 +1093,49 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         dtypes={"attn_output": "bfloat16", "w_vc": "bfloat16", "output": "bfloat16"},
         attrs={},
         layout_variant_name="row_major",
+    ),
+    # sglang's block-scaled fp8 linear on gfx942, with a partial tail block of n
+    PointSpec(
+        contract_id="gemm_a8w8_blockscale_fnuz@1.0",
+        axes={"m": 4, "n": 144, "k": 256},
+        dtypes={
+            "a": "float8_e4m3fnuz",
+            "b": "float8_e4m3fnuz",
+            "a_scale": "float32",
+            "b_scale": "float32",
+            "out": "bfloat16",
+        },
+        attrs={},
+        layout_variant_name="row_major",
+    ),
+    # GLM-5.3-Flash FP8's routed experts under expert parallelism, shrunk: 4 of 16 experts here, with and
+    # without its SiLU clamp
+    *(
+        PointSpec(
+            contract_id="fused_moe_fp8_blockscale_fnuz@1.0",
+            axes={
+                "n_tokens": 4,
+                "model_dim": 256,
+                "n_experts": 4,
+                "topk": 2,
+                "inter_dim": 128,
+                "global_experts": 16,
+            },
+            dtypes={
+                "hidden_states": "bfloat16",
+                "w1": "float8_e4m3fnuz",
+                "w2": "float8_e4m3fnuz",
+                "topk_weights": "float32",
+                "topk_ids": "int32",
+                "w1_scale": "float32",
+                "w2_scale": "float32",
+                "expert_mask": "int32",
+                "out": "bfloat16",
+            },
+            attrs={"has_expert_mask": True, "has_swiglu_limit": clamped},
+            layout_variant_name="row_major",
+        )
+        for clamped in (False, True)
     ),
     # DeepSeek-V4's sqrtsoftplus router shrunk to aiter topk_gating's smallest expert count:
     # three routed experts and the fused shared one, then with padded rows (DP attention)

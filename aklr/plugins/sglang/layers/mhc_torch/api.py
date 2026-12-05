@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
-from aklr.core.runtime.dispatch import FallbackReason, api
-from aklr.plugins.sglang.hook import sglang_route
-from aklr.plugins.sglang.layers.mhc_torch.contract import MAX_TOKENS, MHC_PRE_TORCH
+from aklr.core.runtime.dispatch import api
+from aklr.plugins.sglang.layers.mhc_torch.contract import MHC_PRE_TORCH
 
 __all__ = ["mhc_pre_torch"]
+
+# the route of sglang's _mhc_pre_torch is in aklr.plugins.sglang.layers.mhc_pre_torch_prefill.api, which
+# hands a decode step's tokens to this op and a prefill's to mhc_pre_torch_prefill@1.0
 
 
 @api(MHC_PRE_TORCH)
@@ -24,34 +26,3 @@ def mhc_pre_torch(
     sinkhorn_iters=20,
     norm_eps=1e-6,
 ): ...
-
-
-# sglang's mHC pre where neither aiter's nor TileLang's is on: _mhc_pre_dispatch reads it from the
-# module at every call, in a decode step's graph capture as in an eager prefill
-@sglang_route("sglang.kernels.ops.layernorm.mhc._mhc_pre_torch", versions=("0.5.22", "0.5.23"))
-def _mhc_pre_torch(
-    residual,
-    fn,
-    hc_scale,
-    hc_base,
-    rms_eps,
-    hc_pre_eps,
-    hc_sinkhorn_eps,
-    hc_post_mult_value,
-    sinkhorn_repeat,
-):
-    """The mixes and the layer input as one op call, returned in sglang's order (post, comb,
-    layer_input). A prefill's tokens stay on sglang's torch."""
-    if residual.shape[0] > MAX_TOKENS:
-        return FallbackReason.OUT_OF_CONTRACT
-    return mhc_pre_torch(
-        residual,
-        fn,
-        hc_scale,
-        hc_base,
-        rms_eps=rms_eps,
-        pre_eps=hc_pre_eps,
-        sinkhorn_eps=hc_sinkhorn_eps,
-        post_multiplier=hc_post_mult_value,
-        sinkhorn_iters=sinkhorn_repeat,
-    )

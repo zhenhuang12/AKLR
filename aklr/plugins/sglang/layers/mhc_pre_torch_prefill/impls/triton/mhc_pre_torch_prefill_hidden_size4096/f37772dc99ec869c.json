@@ -1,0 +1,200 @@
+{
+  "schema_version": 5,
+  "name": "mhc_pre_torch_prefill_hidden_size4096",
+  "contract_id": "mhc_pre_torch_prefill@1.0",
+  "description": "sglang's mHC pre in torch (_mhc_pre_torch, the path of a HIP arch without aiter's mHC such as gfx942) on a prefill's tokens: mix four residual streams into a layer input and derive the post mixes. The incumbent copies the bfloat16 streams to float32, squares and projects them (aten::mm), then mixes them under the pre weights, twice a layer of every prefill chunk.",
+  "op_type": "mhc_pre_torch_prefill",
+  "axes": {
+    "n_tokens": {
+      "type": "var",
+      "description": "Tokens of a prefill chunk."
+    },
+    "hidden_size": {
+      "type": "const",
+      "value": 4096,
+      "description": "Hidden size of one stream."
+    },
+    "projection_size": {
+      "type": "const",
+      "value": 16384,
+      "description": "Projection input: four streams."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "residual": {
+      "shape": [
+        "n_tokens",
+        4,
+        "hidden_size"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Four residual streams."
+    },
+    "proj_weight": {
+      "shape": [
+        24,
+        "projection_size"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "lecun_normal",
+        "fan_in": 16384
+      },
+      "description": "Projects the flattened streams to 24 mix logits."
+    },
+    "mix_scale": {
+      "shape": [3],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": 0,
+        "log2_hi": 0
+      },
+      "description": "Scale of the pre, post and combination logits."
+    },
+    "mix_bias": {
+      "shape": [24],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Bias of the 24 mix logits."
+    },
+    "rms_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Added to the mean square of the streams."
+    },
+    "pre_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Added to each pre mix after its sigmoid."
+    },
+    "sinkhorn_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Added in each Sinkhorn normalization."
+    },
+    "post_multiplier": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Multiplies each post mix after its sigmoid."
+    },
+    "sinkhorn_iters": {
+      "shape": null,
+      "dtype": "int32",
+      "description": "Sinkhorn normalizations of the combination mix."
+    },
+    "norm_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Added to the mean square of layer_input."
+    }
+  },
+  "outputs": {
+    "post_mix": {
+      "shape": [
+        "n_tokens",
+        4,
+        1
+      ],
+      "dtype": "float32",
+      "description": "Post mix of the next mHC post."
+    },
+    "comb_mix": {
+      "shape": [
+        "n_tokens",
+        4,
+        4
+      ],
+      "dtype": "float32",
+      "description": "Combination mix of the next mHC post."
+    },
+    "layer_input": {
+      "shape": [
+        "n_tokens",
+        "hidden_size"
+      ],
+      "dtype": "bfloat16",
+      "description": "The streams summed under the pre mix."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_tokens": 6226
+      },
+      "scalars": {
+        "rms_eps": 9.999999747378752e-06,
+        "pre_eps": 9.999999974752427e-07,
+        "sinkhorn_eps": 9.999999974752427e-07,
+        "post_multiplier": 2.0,
+        "sinkhorn_iters": 20,
+        "norm_eps": 9.999999974752427e-07
+      },
+      "weight": 0.2597689150395027
+    },
+    {
+      "axes": {
+        "n_tokens": 8079
+      },
+      "scalars": {
+        "rms_eps": 9.999999747378752e-06,
+        "pre_eps": 9.999999974752427e-07,
+        "sinkhorn_eps": 9.999999974752427e-07,
+        "post_multiplier": 2.0,
+        "sinkhorn_iters": 20,
+        "norm_eps": 9.999999974752427e-07
+      },
+      "weight": 0.05053500676172626
+    },
+    {
+      "axes": {
+        "n_tokens": 8192
+      },
+      "scalars": {
+        "rms_eps": 9.999999747378752e-06,
+        "pre_eps": 9.999999974752427e-07,
+        "sinkhorn_eps": 9.999999974752427e-07,
+        "post_multiplier": 2.0,
+        "sinkhorn_iters": 20,
+        "norm_eps": 9.999999974752427e-07
+      },
+      "weight": 0.689696078198771
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bounded"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "requires": {
+      "triton": ">=3.8.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"mHC pre (sglang's _mhc_pre_torch) for a prefill: a bf16 copy of the projection weight (its rounding stays well\ninside the contract's tolerance), a split-K projection with the sum of squares, then a fixed-order reduction of the\npartials with the mixes and layer_input. No atomics; every scratch buffer is written whole before it is read.\n\"\"\"\n\nimport torch\nimport triton\nimport triton.language as tl\n\n_H = 4096\n_K = 4 * _H\n_CAST_BLK = 4096\n# _proj: K slices, token block, K step, warps, stages; _finish: token block, hidden block, warps\n_S, _BT_A, _BK, _WARPS_A, _STAGES_A = 32, 128, 64, 4, 2\n_BT_B, _BH, _WARPS_B = 16, 128, 4\n\n\n@triton.jit\ndef _rcp(x):\n    # v_rcp_f32 (1 ulp): the precise fp32 divide expands to a div_scale/div_fmas chain that serializes on VCC\n    return tl.inline_asm_elementwise(\"v_rcp_f32 $0, $1\", \"=v,v\", [x], dtype=tl.float32, is_pure=True, pack=1)\n\n\n@triton.jit\ndef _cast_w(w, wb, N: tl.constexpr, BLK: tl.constexpr):\n    offs = tl.program_id(0) * BLK + tl.arange(0, BLK)\n    m = offs < N\n    tl.store(wb + offs, tl.load(w + offs, mask=m).to(tl.bfloat16), mask=m)\n\n\n@triton.jit\ndef _proj(\n    res,\n    wb,\n    plog,\n    pss,\n    T,\n    NW: tl.constexpr,\n    K: tl.constexpr,\n    BT: tl.constexpr,\n    BK: tl.constexpr,\n    KS: tl.constexpr,\n):\n    sid = tl.program_id(0)\n    pid_t = tl.program_id(1)\n    nn = tl.arange(0, 32)\n    kk = tl.arange(0, BK)\n    offs_t = pid_t * BT + tl.arange(0, BT)\n    tmask = offs_t < T\n    kb = sid * KS\n    xp = res + offs_t.to(tl.int64)[:, None] * K + kb + kk[None, :]\n    wp = wb + nn[None, :] * K + kb + kk[:, None]\n    wmask = (nn < NW)[None, :]\n    acc = tl.zeros((BT, 32), dtype=tl.float32)\n    ss = tl.zeros((BT, BK), dtype=tl.float32)\n    for k0 in range(0, KS, BK):\n        x = tl.load(xp + k0, mask=tmask[:, None], other=0.0)\n        wt = tl.load(wp + k0, mask=wmask, other=0.0)\n        acc = tl.dot(x, wt, acc)\n        xf = x.to(tl.float32)\n        ss += xf * xf\n    tl.store(plog + (sid * T + offs_t)[:, None] * 32 + nn[None, :], acc, mask=tmask[:, None])\n    tl.store(pss + sid * T + offs_t, tl.sum(ss, axis=1), mask=tmask)\n\n\n@triton.jit\ndef _finish(\n    res,\n    plog,\n    pss,\n    scale,\n    bias,\n    post_mix,\n    comb_mix,\n    layer_input,\n    T,\n    rms_eps,\n    pre_eps,\n    sk_eps,\n    post_mult,\n    H: tl.constexpr,\n    S: tl.constexpr,\n    BT: tl.constexpr,\n    BH: tl.constexpr,\n    ITERS: tl.constexpr,\n):\n    K: tl.constexpr = 4 * H\n    pid = tl.program_id(0)\n    nn = tl.arange(0, 32)\n    i4 = tl.arange(0, 4)\n    jb = tl.arange(0, BH)\n    offs_t = pid * BT + tl.arange(0, BT)\n    tmask = offs_t < T\n    logits = tl.zeros((BT, 32), dtype=tl.float32)\n    ss = tl.zeros((BT,), dtype=tl.float32)\n    for s in tl.static_range(S):\n        logits += tl.load(plog + (s * T + offs_t)[:, None] * 32 + nn[None, :], mask=tmask[:, None], other=0.0)\n        ss += tl.load(pss + s * T + offs_t, mask=tmask, other=0.0)\n\n    r = 1.0 / tl.sqrt(ss / K + rms_eps)\n    s0 = tl.load(scale)\n    s1 = tl.load(scale + 1)\n    s2 = tl.load(scale + 2)\n    l3 = logits[:, None, :]\n    mpre = tl.sum(tl.where(nn[None, None, :] == i4[None, :, None], l3, 0.0), axis=2)\n    mpost = tl.sum(tl.where(nn[None, None, :] == 4 + i4[None, :, None], l3, 0.0), axis=2)\n    pre = tl.sigmoid(mpre * (r * s0)[:, None] + tl.load(bias + i4)[None, :]) + pre_eps\n    post = post_mult * tl.sigmoid(mpost * (r * s1)[:, None] + tl.load(bias + 4 + i4)[None, :])\n    tl.store(post_mix + offs_t[:, None] * 4 + i4[None, :], post, mask=tmask[:, None])\n\n    cidx = 8 + i4[:, None] * 4 + i4[None, :]\n    l4 = logits[:, None, None, :]\n    mcomb = tl.sum(tl.where(nn[None, None, None, :] == cidx[None, :, :, None], l4, 0.0), axis=3)\n    c = mcomb * (r * s2)[:, None, None] + tl.load(bias + cidx)[None, :, :]\n    c = tl.exp(c - tl.max(c, axis=2)[:, :, None])\n    c = c * _rcp(tl.sum(c, axis=2))[:, :, None] + sk_eps\n    c = c * _rcp(tl.sum(c, axis=1) + sk_eps)[:, None, :]\n    for _ in tl.static_range(ITERS - 1):\n        c = c * _rcp(tl.sum(c, axis=2) + sk_eps)[:, :, None]\n        c = c * _rcp(tl.sum(c, axis=1) + sk_eps)[:, None, :]\n    tl.store(comb_mix + offs_t[:, None, None] * 16 + cidx[None, :, :] - 8, c, mask=tmask[:, None, None])\n\n    p3 = pre[:, :, None]\n    xrow = res + offs_t.to(tl.int64) * K\n    for hb in range(0, H, BH):\n        xs = tl.load(\n            xrow[:, None, None] + i4[None, :, None] * H + hb + jb[None, None, :],\n            mask=tmask[:, None, None],\n            other=0.0,\n        ).to(tl.float32)\n        li = tl.sum(p3 * xs, axis=1)\n        tl.store(\n            layer_input + offs_t.to(tl.int64)[:, None] * H + hb + jb[None, :],\n            li.to(tl.bfloat16),\n            mask=tmask[:, None],\n            cache_modifier=\".cs\",\n        )\n\n\ndef run(\n    *,\n    residual,\n    proj_weight,\n    mix_scale,\n    mix_bias,\n    rms_eps,\n    pre_eps,\n    sinkhorn_eps,\n    post_multiplier,\n    sinkhorn_iters,\n    norm_eps,\n    post_mix,\n    comb_mix,\n    layer_input,\n):\n    T = residual.shape[0]\n    dev = residual.device\n    wb = torch.empty(proj_weight.shape, dtype=torch.bfloat16, device=dev)\n    plog = torch.empty((_S, T, 32), dtype=torch.float32, device=dev)\n    pss = torch.empty((_S, T), dtype=torch.float32, device=dev)\n    n_w = proj_weight.numel()\n    _cast_w[(triton.cdiv(n_w, _CAST_BLK),)](proj_weight, wb, n_w, _CAST_BLK, num_warps=4)\n    _proj[(_S, triton.cdiv(T, _BT_A))](\n        residual,\n        wb,\n        plog,\n        pss,\n        T,\n        proj_weight.shape[0],\n        _K,\n        _BT_A,\n        _BK,\n        _K // _S,\n        num_warps=_WARPS_A,\n        num_stages=_STAGES_A,\n    )\n    _finish[(triton.cdiv(T, _BT_B),)](\n        residual,\n        plog,\n        pss,\n        mix_scale,\n        mix_bias,\n        post_mix,\n        comb_mix,\n        layer_input,\n        T,\n        rms_eps,\n        pre_eps,\n        sinkhorn_eps,\n        post_multiplier,\n        _H,\n        _S,\n        _BT_B,\n        _BH,\n        int(sinkhorn_iters),\n        num_warps=_WARPS_B,\n    )\n"
+      }
+    ]
+  }
+}

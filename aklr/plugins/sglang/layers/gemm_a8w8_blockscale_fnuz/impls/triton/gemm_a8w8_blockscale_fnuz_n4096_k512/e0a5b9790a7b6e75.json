@@ -1,0 +1,276 @@
+{
+  "schema_version": 5,
+  "name": "gemm_a8w8_blockscale_fnuz_n4096_k512",
+  "contract_id": "gemm_a8w8_blockscale_fnuz@1.0",
+  "description": "fp8 gemm dequantized per block on float8_e4m3fnuz operands: out = (a * a_scale) @ (b * b_scale)^T, a fp32 scale per 1 x 128 of a (K-major, (m, ceil(k / 128))) and per 128 x 128 of b, b as (n, k), tail blocks partial, no bias; sglang's block-scaled fp8 linear on gfx942",
+  "op_type": "gemm_a8w8_blockscale_fnuz",
+  "axes": {
+    "m": {
+      "type": "var",
+      "description": "Tokens."
+    },
+    "n": {
+      "type": "const",
+      "value": 4096,
+      "description": "Output columns."
+    },
+    "k": {
+      "type": "const",
+      "value": 512,
+      "description": "Reduction length."
+    },
+    "scale_rows": {
+      "type": "const",
+      "value": 32,
+      "description": "Weight-scale rows."
+    },
+    "scale_columns": {
+      "type": "const",
+      "value": 4,
+      "description": "Scale columns."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "a": {
+      "shape": [
+        "m",
+        "k"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Activations, quantized per 1 x 128."
+    },
+    "b": {
+      "shape": [
+        "n",
+        "k"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Weights, (n, k)."
+    },
+    "a_scale": {
+      "shape": [
+        "m",
+        "scale_columns"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "Per 1 x 128 block of a."
+    },
+    "b_scale": {
+      "shape": [
+        "scale_rows",
+        "scale_columns"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "Per 128 x 128 block of b."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "m",
+        "n"
+      ],
+      "dtype": "bfloat16",
+      "description": "a @ b^T, scaled."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "m": 4
+      }
+    },
+    {
+      "axes": {
+        "m": 6
+      }
+    },
+    {
+      "axes": {
+        "m": 7
+      }
+    },
+    {
+      "axes": {
+        "m": 10
+      }
+    },
+    {
+      "axes": {
+        "m": 12
+      }
+    },
+    {
+      "axes": {
+        "m": 14
+      }
+    },
+    {
+      "axes": {
+        "m": 16
+      }
+    },
+    {
+      "axes": {
+        "m": 18
+      }
+    },
+    {
+      "axes": {
+        "m": 20
+      }
+    },
+    {
+      "axes": {
+        "m": 22
+      }
+    },
+    {
+      "axes": {
+        "m": 24
+      }
+    },
+    {
+      "axes": {
+        "m": 26
+      }
+    },
+    {
+      "axes": {
+        "m": 28
+      }
+    },
+    {
+      "axes": {
+        "m": 30
+      }
+    },
+    {
+      "axes": {
+        "m": 32
+      }
+    },
+    {
+      "axes": {
+        "m": 36
+      }
+    },
+    {
+      "axes": {
+        "m": 42
+      }
+    },
+    {
+      "axes": {
+        "m": 48
+      }
+    },
+    {
+      "axes": {
+        "m": 60
+      }
+    },
+    {
+      "axes": {
+        "m": 72
+      }
+    },
+    {
+      "axes": {
+        "m": 84
+      }
+    },
+    {
+      "axes": {
+        "m": 96
+      }
+    },
+    {
+      "axes": {
+        "m": 108
+      }
+    },
+    {
+      "axes": {
+        "m": 120
+      }
+    },
+    {
+      "axes": {
+        "m": 132
+      }
+    },
+    {
+      "axes": {
+        "m": 144
+      }
+    },
+    {
+      "axes": {
+        "m": 156
+      }
+    },
+    {
+      "axes": {
+        "m": 168
+      }
+    },
+    {
+      "axes": {
+        "m": 180
+      }
+    },
+    {
+      "axes": {
+        "m": 192
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "requires": {
+      "triton": ">=3.8.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"Block-scaled fp8 GEMM for this op's fixed N and K: out = (a * a_scale) @ (b * b_scale)^T on gfx942.\nEach program owns a small output tile over all of K, loading every K block and scale before the first dot,\nthen folding the fp32 partials in a fixed order; rows past m are clamped for loads and masked on the store.\"\"\"\n\nimport torch\nimport triton\nimport triton.language as tl\n\nGROUP_K = tl.constexpr(128)\nGROUP_N = tl.constexpr(128)\n\n\n@triton.jit\ndef _gemm_small_tile(\n    a_ptr,\n    b_ptr,\n    c_ptr,\n    a_scale_ptr,\n    b_scale_ptr,\n    M,\n    stride_am,\n    stride_bn,\n    stride_cm,\n    stride_as,\n    stride_bs,\n    N: tl.constexpr,\n    BLOCK_M: tl.constexpr,\n    BLOCK_N: tl.constexpr,\n):\n    NUM_N: tl.constexpr = N // BLOCK_N\n    pid = tl.program_id(0)\n    pid_n = pid % NUM_N\n    pid_m = pid // NUM_N\n\n    rm = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)\n    ra = tl.minimum(rm, M - 1)\n    rn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)\n    rk = tl.arange(0, GROUP_K)\n\n    a_ptrs = a_ptr + ra[:, None] * stride_am + rk[None, :]\n    b_ptrs = b_ptr + rn[None, :] * stride_bn + rk[:, None]\n    as_ptrs = a_scale_ptr + ra * stride_as\n    bs_ptr = b_scale_ptr + ((pid_n * BLOCK_N) // GROUP_N) * stride_bs\n\n    a0 = tl.load(a_ptrs)\n    b0 = tl.load(b_ptrs)\n    a1 = tl.load(a_ptrs + 1 * GROUP_K)\n    b1 = tl.load(b_ptrs + 1 * GROUP_K)\n    a2 = tl.load(a_ptrs + 2 * GROUP_K)\n    b2 = tl.load(b_ptrs + 2 * GROUP_K)\n    a3 = tl.load(a_ptrs + 3 * GROUP_K)\n    b3 = tl.load(b_ptrs + 3 * GROUP_K)\n    as0 = tl.load(as_ptrs)\n    as1 = tl.load(as_ptrs + 1)\n    as2 = tl.load(as_ptrs + 2)\n    as3 = tl.load(as_ptrs + 3)\n    bs0 = tl.load(bs_ptr)\n    bs1 = tl.load(bs_ptr + 1)\n    bs2 = tl.load(bs_ptr + 2)\n    bs3 = tl.load(bs_ptr + 3)\n\n    acc = tl.dot(a0, b0) * (as0 * bs0)[:, None]\n    acc += tl.dot(a1, b1) * (as1 * bs1)[:, None]\n    acc += tl.dot(a2, b2) * (as2 * bs2)[:, None]\n    acc += tl.dot(a3, b3) * (as3 * bs3)[:, None]\n\n    c = acc.to(c_ptr.type.element_ty)\n    c_ptrs = c_ptr + rm[:, None] * stride_cm + rn[None, :]\n    tl.store(c_ptrs, c, mask=rm[:, None] < M)\n\n\ndef _config(m):\n    \"\"\"(BLOCK_M, BLOCK_N, num_warps) for m rows.\"\"\"\n    if m <= 16:\n        return 16, 16, 1\n    if m <= 32:\n        return 16, 32, 2\n    if m <= 64:\n        return 16, 64, 4\n    if m <= 128:\n        return 32, 64, 4\n    return 64, 64, 4\n\n\ndef run(*, a, b, a_scale, b_scale, out_dtype=None, out=None):\n    m = a.shape[0]\n    n = b.shape[0]\n    if out is None:\n        out = torch.empty((m, n), dtype=out_dtype or torch.bfloat16, device=a.device)\n    block_m, block_n, num_warps = _config(m)\n    grid = (triton.cdiv(m, block_m) * (n // block_n),)\n    _gemm_small_tile[grid](\n        a,\n        b,\n        out,\n        a_scale,\n        b_scale,\n        m,\n        a.stride(0),\n        b.stride(0),\n        out.stride(0),\n        a_scale.stride(0),\n        b_scale.stride(0),\n        N=n,\n        BLOCK_M=block_m,\n        BLOCK_N=block_n,\n        num_warps=num_warps,\n        num_stages=1,\n        matrix_instr_nonkdim=16,\n    )\n"
+      }
+    ]
+  }
+}

@@ -1,0 +1,291 @@
+{
+  "schema_version": 5,
+  "name": "gemm_a8w8_blockscale_fnuz_n4096_k4096",
+  "contract_id": "gemm_a8w8_blockscale_fnuz@1.0",
+  "description": "fp8 gemm dequantized per block on float8_e4m3fnuz operands: out = (a * a_scale) @ (b * b_scale)^T, a fp32 scale per 1 x 128 of a (K-major, (m, ceil(k / 128))) and per 128 x 128 of b, b as (n, k), tail blocks partial, no bias; sglang's block-scaled fp8 linear on gfx942",
+  "op_type": "gemm_a8w8_blockscale_fnuz",
+  "axes": {
+    "m": {
+      "type": "var",
+      "description": "Tokens."
+    },
+    "n": {
+      "type": "const",
+      "value": 4096,
+      "description": "Output columns."
+    },
+    "k": {
+      "type": "const",
+      "value": 4096,
+      "description": "Reduction length."
+    },
+    "scale_rows": {
+      "type": "const",
+      "value": 32,
+      "description": "Weight-scale rows."
+    },
+    "scale_columns": {
+      "type": "const",
+      "value": 32,
+      "description": "Scale columns."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "a": {
+      "shape": [
+        "m",
+        "k"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Activations, quantized per 1 x 128."
+    },
+    "b": {
+      "shape": [
+        "n",
+        "k"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Weights, (n, k)."
+    },
+    "a_scale": {
+      "shape": [
+        "m",
+        "scale_columns"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "Per 1 x 128 block of a."
+    },
+    "b_scale": {
+      "shape": [
+        "scale_rows",
+        "scale_columns"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "Per 128 x 128 block of b."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "m",
+        "n"
+      ],
+      "dtype": "bfloat16",
+      "description": "a @ b^T, scaled."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "m": 2
+      }
+    },
+    {
+      "axes": {
+        "m": 4
+      }
+    },
+    {
+      "axes": {
+        "m": 5
+      }
+    },
+    {
+      "axes": {
+        "m": 6
+      }
+    },
+    {
+      "axes": {
+        "m": 7
+      }
+    },
+    {
+      "axes": {
+        "m": 8
+      }
+    },
+    {
+      "axes": {
+        "m": 10
+      }
+    },
+    {
+      "axes": {
+        "m": 12
+      }
+    },
+    {
+      "axes": {
+        "m": 14
+      }
+    },
+    {
+      "axes": {
+        "m": 16
+      }
+    },
+    {
+      "axes": {
+        "m": 18
+      }
+    },
+    {
+      "axes": {
+        "m": 20
+      }
+    },
+    {
+      "axes": {
+        "m": 22
+      }
+    },
+    {
+      "axes": {
+        "m": 24
+      }
+    },
+    {
+      "axes": {
+        "m": 26
+      }
+    },
+    {
+      "axes": {
+        "m": 28
+      }
+    },
+    {
+      "axes": {
+        "m": 30
+      }
+    },
+    {
+      "axes": {
+        "m": 32
+      }
+    },
+    {
+      "axes": {
+        "m": 36
+      }
+    },
+    {
+      "axes": {
+        "m": 42
+      }
+    },
+    {
+      "axes": {
+        "m": 48
+      }
+    },
+    {
+      "axes": {
+        "m": 60
+      }
+    },
+    {
+      "axes": {
+        "m": 72
+      }
+    },
+    {
+      "axes": {
+        "m": 84
+      }
+    },
+    {
+      "axes": {
+        "m": 96
+      }
+    },
+    {
+      "axes": {
+        "m": 108
+      }
+    },
+    {
+      "axes": {
+        "m": 120
+      }
+    },
+    {
+      "axes": {
+        "m": 132
+      }
+    },
+    {
+      "axes": {
+        "m": 144
+      }
+    },
+    {
+      "axes": {
+        "m": 156
+      }
+    },
+    {
+      "axes": {
+        "m": 168
+      }
+    },
+    {
+      "axes": {
+        "m": 180
+      }
+    },
+    {
+      "axes": {
+        "m": 192
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "requires": {
+      "triton": ">=3.8.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"Block-scaled fp8 GEMM on e4m3fnuz operands for gfx942, out = (a * a_scale) @ (b * b_scale)^T, derived from\naiter's Triton block-scaled GEMM (MIT). Each program computes one BLOCK_M x BLOCK_N tile over one K range: per\n128-wide K block an fp8 dot of a's rows with b's rows, times a's 1 x 128 row scales and one scalar b scale (a\nBLOCK_N <= 128 tile lies inside one 128 x 128 scale block). The configuration (tile, warps, pipeline depth, K\nsplit) is chosen per m from a table raced offline. With a K split each split writes its own fp32 plane of a\nworkspace allocated in the call, and a second kernel sums the planes in a fixed order, so runs give the same\nbytes.\"\"\"\n\nimport functools\n\nimport torch\nimport triton\nimport triton.language as tl\n\nGROUP_K = 128\nGROUP_N = 128\n\n\n@triton.jit\ndef _gemm_kernel(\n    a_ptr,\n    b_ptr,\n    c_ptr,\n    ws_ptr,\n    a_scale_ptr,\n    b_scale_ptr,\n    M,\n    N,\n    stride_am,\n    stride_ak,\n    stride_bn,\n    stride_bk,\n    stride_cm,\n    stride_cn,\n    stride_ascale_m,\n    stride_ascale_k,\n    stride_bscale_n,\n    stride_bscale_k,\n    K_BLOCKS: tl.constexpr,\n    BLOCK_M: tl.constexpr,\n    BLOCK_N: tl.constexpr,\n    BLOCK_K: tl.constexpr,\n    KSPLIT: tl.constexpr,\n    NUM_STAGES: tl.constexpr,\n    CACHE_B: tl.constexpr,\n    SCALE_GROUP_N: tl.constexpr,\n    KU: tl.constexpr,\n    KROT: tl.constexpr,\n):\n    pid = tl.program_id(0)\n    num_pid_n = N // BLOCK_N\n    num_pid_m = tl.cdiv(M, BLOCK_M)\n    tiles = num_pid_m * num_pid_n\n    split = pid // tiles\n    t = pid % tiles\n    pid_n = t % num_pid_n\n    pid_m = t // num_pid_n\n\n    KB_PER: tl.constexpr = K_BLOCKS // KSPLIT\n    kb0 = split * KB_PER\n\n    offs_k = tl.arange(0, BLOCK_K)\n    offs_am = (pid_m * BLOCK_M + tl.arange(0, BLOCK_M)) % M\n    offs_bn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)\n    a_ptrs = a_ptr + offs_am[:, None] * stride_am + (kb0 * BLOCK_K + offs_k[None, :]) * stride_ak\n    b_ptrs = b_ptr + (kb0 * BLOCK_K + offs_k[:, None]) * stride_bk + offs_bn[None, :] * stride_bn\n    a_scale_ptrs = a_scale_ptr + offs_am * stride_ascale_m + kb0 * stride_ascale_k\n    b_scale_p = b_scale_ptr + ((pid_n * BLOCK_N) // SCALE_GROUP_N) * stride_bscale_n + kb0 * stride_bscale_k\n\n    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\n    NIT: tl.constexpr = KB_PER // KU\n    if KROT == 0:\n        for _ in tl.range(0, NIT, num_stages=NUM_STAGES):\n            for u in tl.static_range(KU):\n                a = tl.load(a_ptrs + u * BLOCK_K * stride_ak)\n                b = tl.load(b_ptrs + u * BLOCK_K * stride_bk, cache_modifier=CACHE_B)\n                a_s = tl.load(a_scale_ptrs + u * stride_ascale_k)\n                b_s = tl.load(b_scale_p + u * stride_bscale_k)\n                acc += tl.dot(a, b) * a_s[:, None] * b_s\n            a_ptrs += KU * BLOCK_K * stride_ak\n            b_ptrs += KU * BLOCK_K * stride_bk\n            a_scale_ptrs += KU * stride_ascale_k\n            b_scale_p += KU * stride_bscale_k\n    else:\n        phase = ((pid // 8) * KROT) % NIT\n        for i in tl.range(0, NIT, num_stages=NUM_STAGES):\n            it = (i + phase) % NIT\n            for u in tl.static_range(KU):\n                kb = it * KU + u\n                a = tl.load(a_ptrs + kb * BLOCK_K * stride_ak)\n                b = tl.load(b_ptrs + kb * BLOCK_K * stride_bk, cache_modifier=CACHE_B)\n                a_s = tl.load(a_scale_ptrs + kb * stride_ascale_k)\n                b_s = tl.load(b_scale_p + kb * stride_bscale_k)\n                acc += tl.dot(a, b) * a_s[:, None] * b_s\n\n    offs_cm = pid_m * BLOCK_M + tl.arange(0, BLOCK_M).to(tl.int64)\n    offs_cn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N).to(tl.int64)\n    mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)\n    if KSPLIT == 1:\n        c_ptrs = c_ptr + offs_cm[:, None] * stride_cm + offs_cn[None, :] * stride_cn\n        tl.store(c_ptrs, acc.to(c_ptr.type.element_ty), mask=mask)\n    else:\n        w_ptrs = ws_ptr + split.to(tl.int64) * M * N + offs_cm[:, None] * N + offs_cn[None, :]\n        tl.store(w_ptrs, acc, mask=mask)\n\n\n@triton.jit\ndef _reduce_kernel(\n    ws_ptr,\n    c_ptr,\n    M,\n    N,\n    stride_cm,\n    stride_cn,\n    KSPLIT: tl.constexpr,\n    BLOCK_M: tl.constexpr,\n    BLOCK_N: tl.constexpr,\n):\n    pid = tl.program_id(0)\n    num_pid_n = N // BLOCK_N\n    pid_m = pid // num_pid_n\n    pid_n = pid % num_pid_n\n    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M).to(tl.int64)\n    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N).to(tl.int64)\n    mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)\n    p = ws_ptr + offs_m[:, None] * N + offs_n[None, :]\n    acc = tl.load(p, mask=mask, other=0.0)\n    for s in tl.static_range(1, KSPLIT):\n        acc += tl.load(p + s * M * N, mask=mask, other=0.0)\n    c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :] * stride_cn\n    tl.store(c_ptrs, acc.to(c_ptr.type.element_ty), mask=mask)\n\n\n# (BLOCK_M, BLOCK_N, num_warps, num_stages, KSPLIT, cache_modifier, waves_per_eu, KU[, KROT])\n\n\n@functools.cache\ndef _config(m):\n    if m <= 32:\n        return (16, 16, 1, 2, 1, \".cg\", 0, 8)\n    if m <= 60:\n        return (32, 16, 2, 2, 1, \".cg\", 0, 4)\n    if m <= 120:\n        return (32, 32, 4, 2, 1, \".cg\", 0, 4)\n    return (64, 64, 4, 2, 1, \".cg\", 0, 4)\n\n\ndef _launch(cfg, a, b, a_scale, b_scale, out):\n    bm, bn, warps, stages, ksplit, cache_b, wpe, ku = cfg[:8]\n    krot = cfg[8] if len(cfg) > 8 else 0\n    m, k = a.shape\n    n = b.shape[0]\n    k_blocks = k // GROUP_K\n    tiles = triton.cdiv(m, bm) * (n // bn)\n    if ksplit > 1:\n        ws = torch.empty((ksplit, m, n), dtype=torch.float32, device=a.device)\n    else:\n        ws = out\n    _gemm_kernel[(tiles * ksplit,)](\n        a, b, out, ws, a_scale, b_scale, m, n,\n        a.stride(0), a.stride(1), b.stride(0), b.stride(1), out.stride(0), out.stride(1),\n        a_scale.stride(0), a_scale.stride(1), b_scale.stride(0), b_scale.stride(1),\n        K_BLOCKS=k_blocks, BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=GROUP_K, KSPLIT=ksplit,\n        NUM_STAGES=stages, CACHE_B=cache_b, SCALE_GROUP_N=GROUP_N, KU=ku, KROT=krot,\n        num_warps=warps, num_stages=stages, waves_per_eu=wpe, matrix_instr_nonkdim=16,\n    )\n    if ksplit > 1:\n        rbm, rbn = 16, 256\n        _reduce_kernel[(triton.cdiv(m, rbm) * (n // rbn),)](\n            ws, out, m, n, out.stride(0), out.stride(1),\n            KSPLIT=ksplit, BLOCK_M=rbm, BLOCK_N=rbn, num_warps=4,\n        )\n\n\ndef run(*, a, b, a_scale, b_scale, out_dtype=None, out=None):\n    m = a.shape[0]\n    if out is None:\n        out = torch.empty((m, b.shape[0]), dtype=out_dtype or torch.bfloat16, device=a.device)\n    _launch(_config(m), a, b, a_scale, b_scale, out)\n"
+      }
+    ]
+  }
+}
