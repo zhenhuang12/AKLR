@@ -1,0 +1,2302 @@
+{
+  "schema_version": 5,
+  "name": "mhc_post_torch_hidden_size4096",
+  "contract_id": "mhc_post_torch@1.0",
+  "description": "sglang's mHC post in torch (_mhc_post_torch, the path of a HIP arch without aiter's mHC such as gfx942): out[t, j] = post_mix[t, j] * x[t] + sum_i comb_mix[t, i, j] * residual[t, i], four new streams from four old ones and the layer output. The incumbent broadcasts a float32 [tokens, 4, 4, hidden] product (aten::mul) and sums it (aten::sum), then adds (aten::add) and rounds (aten::copy_), twice a layer.",
+  "op_type": "mhc_post_torch",
+  "axes": {
+    "n_tokens": {
+      "type": "var",
+      "description": "Tokens of a step."
+    },
+    "hidden_size": {
+      "type": "const",
+      "value": 4096,
+      "description": "Hidden size of one stream."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "x": {
+      "shape": [
+        "n_tokens",
+        "hidden_size"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "The layer's output."
+    },
+    "residual": {
+      "shape": [
+        "n_tokens",
+        4,
+        "hidden_size"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Four residual streams."
+    },
+    "post_mix": {
+      "shape": [
+        "n_tokens",
+        4,
+        1
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": "-3.32",
+        "log2_hi": "-0.15"
+      },
+      "description": "Weight of x in each new stream."
+    },
+    "comb_mix": {
+      "shape": [
+        "n_tokens",
+        4,
+        4
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -4,
+        "log2_hi": 0
+      },
+      "description": "Weight of old stream i in new stream j, at [i, j]."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "n_tokens",
+        4,
+        "hidden_size"
+      ],
+      "dtype": "bfloat16",
+      "description": "The new streams."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_tokens": 1
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 11
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 12
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 18
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 24
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 30
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 31
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 33
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 34
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 36
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 42
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 48
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 60
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 72
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 76
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 84
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 96
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 108
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 115
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 120
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 132
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 144
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 151
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 156
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 168
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 180
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 187
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 192
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 203
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 210
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 211
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 246
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 263
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 267
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 275
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 279
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 303
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 306
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 310
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 329
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 334
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 335
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 356
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 359
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 364
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 370
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 374
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 379
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 382
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 390
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 398
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 400
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 406
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 408
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 411
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 420
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 424
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 431
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 447
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 450
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 453
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 460
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 466
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 472
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 479
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 484
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 495
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 504
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 509
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 510
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 513
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 538
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 565
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 571
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 579
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 592
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 599
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 616
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 623
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 627
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 633
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 637
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 647
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 648
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 652
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 659
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 664
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 698
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 702
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 708
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 711
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 725
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 740
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 745
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 747
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 759
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 762
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 765
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 773
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 811
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 833
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 847
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 848
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 853
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 855
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 861
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 875
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 897
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 904
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 906
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 908
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 914
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 925
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 957
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 962
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 975
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 985
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1013
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1044
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1045
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1055
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1069
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1079
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1082
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1085
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1088
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1091
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1096
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1104
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1109
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1119
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1121
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1130
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1168
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1174
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1182
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1184
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1192
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1215
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1263
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1286
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1298
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1310
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1322
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1362
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1376
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1378
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1397
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1416
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1420
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1441
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1475
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1481
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1531
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1535
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1554
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1563
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1579
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1585
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1603
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1616
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1674
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1685
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1690
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1708
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1733
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1740
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1742
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1753
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1813
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1867
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1874
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1881
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1883
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1980
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1986
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 1992
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2005
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2011
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2058
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2066
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2073
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2079
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2091
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2102
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2129
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2170
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2188
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2203
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2204
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2243
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2258
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2273
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2276
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2284
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2308
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2322
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2332
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2341
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2439
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2441
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2452
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2457
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2493
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2504
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2565
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2568
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2602
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2624
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2632
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2638
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2657
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2670
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2686
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2750
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2846
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2870
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2878
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2885
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2929
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2943
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2952
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2965
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2982
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 2994
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3066
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3081
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3172
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3178
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3229
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3262
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3336
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3341
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3346
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3413
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3609
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3620
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3635
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3647
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3687
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3706
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3719
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3724
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3762
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3777
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3795
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3806
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3831
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3871
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3894
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3907
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3920
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3932
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3936
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3976
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3986
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 3997
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4050
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4073
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4093
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4105
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4107
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4112
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4115
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4221
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4240
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4275
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4294
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4341
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4361
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4391
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4420
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4423
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4426
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4505
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4561
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4662
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4683
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4770
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4782
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4845
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4982
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4984
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5142
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5193
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5207
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5212
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5245
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5256
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5356
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5453
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5495
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5657
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5779
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5874
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5904
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5965
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5985
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6017
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6138
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6192
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6226
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6276
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6404
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6454
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6481
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6502
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6715
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6741
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6818
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6864
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6881
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6986
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7028
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7107
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7180
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7275
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7368
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7417
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7445
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7456
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7462
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7497
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7525
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7527
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7534
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7557
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7567
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7605
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7607
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7624
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7654
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7678
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7714
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7725
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7736
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7746
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7747
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7767
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7769
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7799
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7808
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7813
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7816
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7819
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7830
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7834
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7835
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7837
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7842
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7851
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7859
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7862
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7874
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7876
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7897
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7898
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7899
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7904
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7907
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7910
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7914
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7925
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7935
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7937
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7940
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7944
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7946
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7950
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7951
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7953
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7955
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7956
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7958
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7959
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7967
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7968
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7979
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7980
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7981
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7984
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7986
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7987
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7989
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7996
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7997
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7999
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8002
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8003
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8004
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8008
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8009
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8010
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8014
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8015
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8016
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8018
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8020
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8021
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8023
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8027
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8034
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8045
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8053
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8056
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8063
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8069
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8077
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8079
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8080
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8083
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8084
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8085
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8088
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8096
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8097
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8099
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8102
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8103
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8108
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8110
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8113
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8124
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8129
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8130
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8132
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8135
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8140
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8144
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8145
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8147
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8150
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8173
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8175
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8178
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8190
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8192
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bounded"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "entry_point": "kernel.py::run",
+    "sources": []
+  }
+}

@@ -1,0 +1,144 @@
+{
+  "schema_version": 5,
+  "name": "gemm_a8w8_blockscale_fnuz_n1024_k4096",
+  "contract_id": "gemm_a8w8_blockscale_fnuz@1.0",
+  "description": "fp8 gemm dequantized per block on float8_e4m3fnuz operands: out = (a * a_scale) @ (b * b_scale)^T, a fp32 scale per 1 x 128 of a (K-major, (m, ceil(k / 128))) and per 128 x 128 of b, b as (n, k), tail blocks partial, no bias; sglang's block-scaled fp8 linear on gfx942",
+  "op_type": "gemm_a8w8_blockscale_fnuz",
+  "axes": {
+    "m": {
+      "type": "var",
+      "description": "Tokens."
+    },
+    "n": {
+      "type": "const",
+      "value": 1024,
+      "description": "Output columns."
+    },
+    "k": {
+      "type": "const",
+      "value": 4096,
+      "description": "Reduction length."
+    },
+    "scale_rows": {
+      "type": "const",
+      "value": 8,
+      "description": "Weight-scale rows."
+    },
+    "scale_columns": {
+      "type": "const",
+      "value": 32,
+      "description": "Scale columns."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "a": {
+      "shape": [
+        "m",
+        "k"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Activations, quantized per 1 x 128."
+    },
+    "b": {
+      "shape": [
+        "n",
+        "k"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Weights, (n, k)."
+    },
+    "a_scale": {
+      "shape": [
+        "m",
+        "scale_columns"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "Per 1 x 128 block of a."
+    },
+    "b_scale": {
+      "shape": [
+        "scale_rows",
+        "scale_columns"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "Per 128 x 128 block of b."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "m",
+        "n"
+      ],
+      "dtype": "bfloat16",
+      "description": "a @ b^T, scaled."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "m": 7475
+      },
+      "weight": 0.2635688200478529
+    },
+    {
+      "axes": {
+        "m": 8106
+      },
+      "weight": 0.03558385953550291
+    },
+    {
+      "axes": {
+        "m": 8192
+      },
+      "weight": 0.7008473204166442
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "requires": {
+      "triton": ">=3.8.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"Block-scaled fp8 GEMM on e4m3fnuz operands, after aiter's Triton gemm_a8w8_blockscale (MIT). The scales fold\ninto an accumulator rescaled per K block by the previous over the current scale product, lifted to SMIN so the\nhardware reciprocal stays finite; a chunk's scales load ahead of its pipelined loop, and one multiply ends the tile.\"\"\"\n\nimport torch\nimport triton\nimport triton.language as tl\n\nGROUP_K = 128\nGROUP_N = 128\n\n\n@triton.jit\ndef _scale(a_s_ptrs, b_s_ptr, kb, stride_ascale_k, stride_bscale_k, SMIN: tl.constexpr):\n    s = tl.load(a_s_ptrs + kb * stride_ascale_k) * tl.load(b_s_ptr + kb * stride_bscale_k)\n    return tl.where(tl.abs(s) < SMIN, SMIN, s)\n\n\n@triton.jit\ndef _rcp(x):\n    return tl.inline_asm_elementwise(\"v_rcp_f32 $0, $1\", \"=v,v\", [x], dtype=tl.float32, is_pure=True, pack=1)\n\n\n@triton.jit\ndef _gemm_a8w8_blockscale_kernel(\n    a_ptr,\n    b_ptr,\n    c_ptr,\n    a_scale_ptr,\n    b_scale_ptr,\n    M,\n    N,\n    stride_am,\n    stride_ak,\n    stride_bn,\n    stride_bk,\n    stride_cm,\n    stride_cn,\n    stride_ascale_m,\n    stride_ascale_k,\n    stride_bscale_n,\n    stride_bscale_k,\n    BLOCK_M: tl.constexpr,\n    BLOCK_N: tl.constexpr,\n    BLOCK_K: tl.constexpr,\n    GROUP_SIZE_M: tl.constexpr,\n    SCALE_GROUP_N: tl.constexpr,\n    SMIN: tl.constexpr,\n    CHUNK: tl.constexpr,\n    NUM_KB: tl.constexpr,\n):\n    # grouped ordering of the tiles, for L2 reuse of b\n    pid = tl.program_id(0)\n    num_pid_m = tl.cdiv(M, BLOCK_M)\n    num_pid_n = tl.cdiv(N, BLOCK_N)\n    num_pid_in_group = GROUP_SIZE_M * num_pid_n\n    group_id = pid // num_pid_in_group\n    first_pid_m = group_id * GROUP_SIZE_M\n    group_size_m = min(num_pid_m - first_pid_m, GROUP_SIZE_M)\n    pid_m = first_pid_m + ((pid % num_pid_in_group) % group_size_m)\n    pid_n = (pid % num_pid_in_group) // group_size_m\n\n    offs_k = tl.arange(0, BLOCK_K)\n    offs_am = (pid_m * BLOCK_M + tl.arange(0, BLOCK_M)) % M\n    offs_bn = (pid_n * BLOCK_N + tl.arange(0, BLOCK_N)) % N\n    a_ptrs = a_ptr + offs_am[:, None] * stride_am + offs_k[None, :] * stride_ak\n    b_ptrs = b_ptr + offs_k[:, None] * stride_bk + offs_bn[None, :] * stride_bn\n    a_s_ptrs = a_scale_ptr + offs_am * stride_ascale_m\n    b_s_ptr = b_scale_ptr + pid_n * stride_bscale_n\n\n    tl.static_assert(CHUNK == 8)\n    tl.static_assert(BLOCK_N == SCALE_GROUP_N)\n    s_prev = _scale(a_s_ptrs, b_s_ptr, 0, stride_ascale_k, stride_bscale_k, SMIN)\n    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\n    for kb0 in range(0, NUM_KB, CHUNK):\n        offs_c = tl.arange(0, CHUNK)\n        sa = tl.load(a_s_ptrs[:, None] + (kb0 + offs_c)[None, :] * stride_ascale_k)\n        sb = tl.load(b_s_ptr + (kb0 + offs_c) * stride_bscale_k)\n        sv = sa * sb[None, :]\n        sv = tl.where(tl.abs(sv) < SMIN, SMIN, sv)\n        e0, e1 = tl.split(tl.reshape(sv, (BLOCK_M, 4, 2)))\n        e00, e01 = tl.split(tl.reshape(e0, (BLOCK_M, 2, 2)))\n        e10, e11 = tl.split(tl.reshape(e1, (BLOCK_M, 2, 2)))\n        s0, s4 = tl.split(e00)\n        s2, s6 = tl.split(e01)\n        s1, s5 = tl.split(e10)\n        s3, s7 = tl.split(e11)\n        r0 = s_prev * _rcp(s0)\n        r1 = s0 * _rcp(s1)\n        r2 = s1 * _rcp(s2)\n        r3 = s2 * _rcp(s3)\n        r4 = s3 * _rcp(s4)\n        r5 = s4 * _rcp(s5)\n        r6 = s5 * _rcp(s6)\n        r7 = s6 * _rcp(s7)\n        a_cur = a_ptrs + kb0 * BLOCK_K * stride_ak\n        b_cur = b_ptrs + kb0 * BLOCK_K * stride_bk\n        for j in tl.range(0, CHUNK, num_stages=2):\n            a = tl.load(a_cur)\n            b = tl.load(b_cur)\n            r = r7\n            r = tl.where(j == 6, r6, r)\n            r = tl.where(j == 5, r5, r)\n            r = tl.where(j == 4, r4, r)\n            r = tl.where(j == 3, r3, r)\n            r = tl.where(j == 2, r2, r)\n            r = tl.where(j == 1, r1, r)\n            r = tl.where(j == 0, r0, r)\n            acc = tl.dot(a, b, acc * r[:, None])\n            a_cur += BLOCK_K * stride_ak\n            b_cur += BLOCK_K * stride_bk\n        s_prev = s7\n\n    # the last scale product reloaded rather than carried, so s_prev lives in one layout only\n    s_last = _scale(a_s_ptrs, b_s_ptr, NUM_KB - 1, stride_ascale_k, stride_bscale_k, SMIN)\n    acc = acc * s_last[:, None]\n    c = acc.to(c_ptr.type.element_ty)\n    offs_cm = pid_m * BLOCK_M + tl.arange(0, BLOCK_M).to(tl.int64)\n    offs_cn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N).to(tl.int64)\n    c_ptrs = c_ptr + offs_cm[:, None] * stride_cm + offs_cn[None, :] * stride_cn\n    tl.store(c_ptrs, c, mask=(offs_cm[:, None] < M) & (offs_cn[None, :] < N))\n\n\ndef run(*, a, b, a_scale, b_scale, out_dtype=None, out=None):\n    m, k = a.shape\n    n = b.shape[0]\n    if out is None:\n        out = torch.empty((m, n), dtype=out_dtype or torch.bfloat16, device=a.device)\n    block_m, block_n, block_k, chunk = 128, GROUP_N, GROUP_K, 8\n    assert k % (block_k * chunk) == 0, f\"k must be a multiple of {block_k * chunk}\"\n    grid = (triton.cdiv(m, block_m) * triton.cdiv(n, block_n),)\n    _gemm_a8w8_blockscale_kernel[grid](\n        a,\n        b,\n        out,\n        a_scale,\n        b_scale,\n        m,\n        n,\n        a.stride(0),\n        a.stride(1),\n        b.stride(0),\n        b.stride(1),\n        out.stride(0),\n        out.stride(1),\n        a_scale.stride(0),\n        a_scale.stride(1),\n        b_scale.stride(0),\n        b_scale.stride(1),\n        BLOCK_M=block_m,\n        BLOCK_N=block_n,\n        BLOCK_K=block_k,\n        GROUP_SIZE_M=8,\n        SCALE_GROUP_N=GROUP_N,\n        SMIN=2.0**-60,\n        CHUNK=chunk,\n        NUM_KB=k // block_k,\n        num_warps=4,\n        num_stages=2,\n        waves_per_eu=2,\n        matrix_instr_nonkdim=16,\n    )\n"
+      }
+    ]
+  }
+}

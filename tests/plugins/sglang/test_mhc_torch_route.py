@@ -9,7 +9,7 @@ import torch
 
 from aklr.core.runtime.dispatch import FallbackReason
 from aklr.plugins.sglang import hook
-from aklr.plugins.sglang.layers.mhc_torch import api
+from aklr.plugins.sglang.layers.mhc_pre_torch_prefill import api
 
 TARGET = "sglang.kernels.ops.layernorm.mhc._mhc_pre_torch"
 ROUTE = {declared.target: declared.route for declared in hook.routes()}[TARGET]
@@ -56,8 +56,19 @@ def test_a_call_no_kernel_serves_stays_on_sglangs_torch(monkeypatch):
 
 
 @pytest.mark.parametrize("n_tokens", [257, 8192])
-def test_a_prefills_tokens_stay_on_sglangs_torch_and_ask_nothing(monkeypatch, n_tokens):
-    op = Op(None)
-    monkeypatch.setattr(api, "mhc_pre_torch", op)
-    assert ROUTE(*inputs(n_tokens), *SCALARS) is FallbackReason.OUT_OF_CONTRACT
-    assert not op.calls
+def test_a_prefills_tokens_go_to_the_prefill_op_not_the_decode_op(monkeypatch, n_tokens):
+    served = object()
+    decode, prefill = Op(None), Op(served)
+    monkeypatch.setattr(api, "mhc_pre_torch", decode)
+    monkeypatch.setattr(api, "mhc_pre_torch_prefill", prefill)
+    tensors = inputs(n_tokens)
+    assert ROUTE(*tensors, *SCALARS) is served
+    assert not decode.calls
+    ((args, kwargs),) = prefill.calls
+    assert all(given is tensor for given, tensor in zip(args, tensors, strict=True))
+    assert kwargs["sinkhorn_iters"] == 20 and kwargs["post_multiplier"] == 2.0
+
+
+def test_a_prefill_no_kernel_serves_stays_on_sglangs_torch(monkeypatch):
+    monkeypatch.setattr(api, "mhc_pre_torch_prefill", Op(FallbackReason.NO_SCHEMA))
+    assert ROUTE(*inputs(257), *SCALARS) is FallbackReason.NO_SCHEMA

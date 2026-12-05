@@ -298,6 +298,36 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={},
         layout_variant_name="row_major",
     ),
+    # sglang's mHC pre in torch at a prefill's tokens, shrunk to 512 hidden (4096 on GLM-5.3-Flash)
+    PointSpec(
+        contract_id="mhc_pre_torch_prefill@1.0",
+        axes={"n_tokens": 300, "hidden_size": 512},
+        dtypes={
+            "residual": "bfloat16",
+            "proj_weight": "float32",
+            "mix_scale": "float32",
+            "mix_bias": "float32",
+            "post_mix": "float32",
+            "comb_mix": "float32",
+            "layer_input": "bfloat16",
+        },
+        attrs={},
+        layout_variant_name="row_major",
+    ),
+    # sglang's mHC post in torch shrunk: 512 hidden (4096 on GLM-5.3-Flash)
+    PointSpec(
+        contract_id="mhc_post_torch@1.0",
+        axes={"n_tokens": 4, "hidden_size": 512},
+        dtypes={
+            "x": "bfloat16",
+            "residual": "bfloat16",
+            "post_mix": "float32",
+            "comb_mix": "float32",
+            "out": "bfloat16",
+        },
+        attrs={},
+        layout_variant_name="row_major",
+    ),
     # the DSA indexer's top-k over a short pool: two sequences, rows above and below topk
     PointSpec(
         contract_id="dsa_topk_transform@1.0",
