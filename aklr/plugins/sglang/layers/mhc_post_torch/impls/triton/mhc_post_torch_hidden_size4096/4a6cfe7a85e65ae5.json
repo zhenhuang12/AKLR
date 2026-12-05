@@ -85,19 +85,28 @@
       "axes": {
         "n_tokens": 6192
       },
-      "weight": 0.28696459557368564
+      "weight": 0.28696459557368564,
+      "accuracy": "passed",
+      "speedup": 21.936,
+      "microseconds": 92.4
     },
     {
       "axes": {
         "n_tokens": 8079
       },
-      "weight": 0.049316569758592346
+      "weight": 0.049316569758592346,
+      "accuracy": "passed",
+      "speedup": 21.958,
+      "microseconds": 122.0
     },
     {
       "axes": {
         "n_tokens": 8192
       },
-      "weight": 0.663718834667722
+      "weight": 0.663718834667722,
+      "accuracy": "passed",
+      "speedup": 21.952,
+      "microseconds": 124.0
     }
   ],
   "layout_variants": {
