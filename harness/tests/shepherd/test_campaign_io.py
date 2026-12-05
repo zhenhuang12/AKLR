@@ -291,3 +291,15 @@ def test_the_pods_git_reads_a_folder_an_earlier_container_gave_to_the_clusters_u
     # a repository that is another user's unless told, in every HOME a campaign is given.
     log = pod_log(tmp_path, "HOME=$(mktemp -d) git config --get-all safe.directory")
     assert "step | *" in log.splitlines()
+
+
+def test_the_pods_clone_of_a_local_repository_reads_it_whoever_owns_it(tmp_path):
+    # A campaign clones the request's repository from its path: git runs the side that reads it with the
+    # environment's config dropped (GIT_CONFIG_COUNT), and refused the repository the last container gave away.
+    log = pod_log(
+        tmp_path,
+        'git init -q src && git -C src commit -q --allow-empty -m x && HOME=$(mktemp -d)'
+        " git clone -q --upload-pack='echo \"reader: $(git config --get-all safe.directory)\" >&2; git-upload-pack'"
+        " src dst",
+    )
+    assert "step | reader: *" in log.splitlines()
