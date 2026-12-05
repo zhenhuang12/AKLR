@@ -136,7 +136,10 @@
         "sinkhorn_iters": 20,
         "norm_eps": 9.999999974752427e-07
       },
-      "weight": 0.2597689150395027
+      "weight": 0.2597689150395027,
+      "accuracy": "passed",
+      "speedup": 10.118,
+      "microseconds": 146.0
     },
     {
       "axes": {
@@ -150,7 +153,10 @@
         "sinkhorn_iters": 20,
         "norm_eps": 9.999999974752427e-07
       },
-      "weight": 0.05053500676172626
+      "weight": 0.05053500676172626,
+      "accuracy": "passed",
+      "speedup": 10.402,
+      "microseconds": 183.0
     },
     {
       "axes": {
@@ -164,7 +170,10 @@
         "sinkhorn_iters": 20,
         "norm_eps": 9.999999974752427e-07
       },
-      "weight": 0.689696078198771
+      "weight": 0.689696078198771,
+      "accuracy": "passed",
+      "speedup": 9.851,
+      "microseconds": 185.0
     }
   ],
   "layout_variants": {
