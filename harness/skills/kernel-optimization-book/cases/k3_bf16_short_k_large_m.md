@@ -55,6 +55,8 @@ m 256–4096: [bf16_large_m_whole_k_tiles.md](bf16_large_m_whole_k_tiles.md).
 - **N 7168 × K 512 at m 1 (1.022) and 128 (0.978), N 3584 × K 512 at m 1–16 (1.020–1.036)** are left out of the
   kernels' sizes *(field, E12, E13)*. No K split at K 512: splitting K = 512 to fill the grid cost 15–18% on
   another kernel (`../gemm/small_m.md` §4), so at m ≤ 16 N 7168 runs 112 workgroups, under half a round.
+- **Against aiter 0.1.30 the N 7168 kernel loses at m 2–8**, where that aiter's table runs its own FlyDSL whole-K
+  16×32 tile on 224 workgroups; m 1 and 128 win there (§ Unverified records).
 - **Near 4.2–4.4 µs the profiled per-kernel timer stops moving with m:** N 7168 read 4.22–4.30 µs at m 2–64
   against aiter's 4.64–5.77; N 3584 4.16–4.32 against 4.32–4.46 at m 1–16 *(field, E14, E15)*; spin kernels of
   1.8–4.4 µs read 4.52–4.57. Back to back with B cold N 7168 goes from 3.63 µs at m 2 to 4.34 at m 64, aiter 0.81–0.89
@@ -233,6 +235,13 @@ both highest at m 64 *(field, E12, E13)*; all at or above 1.03 in a separate run
 | 18–32; 34–48; 51–64; 67–96 | two waves, 241 workgroups × 13 tiles | 1.603–1.7; 2.007–2.197; 1.283–1.363; 1.62–1.727 | 19.9–27.2 |
 | 102–128 | two waves, 447 workgroups × 7 tiles | 1.439–1.509 | 28.3–30.8 |
 
+## Unverified records
+
+Measured on one GPU, no test case; time the baseline at your shape before acting.
+
+- **N 7168 × K 512 against aiter 0.1.30** *(field, E22)*: m 2, 4, 8 0.958, 0.930, 0.944; m 1 1.100 on the m ≤ 16
+  row; m 128 1.127 on a 64×64, 2 × 2-wave row through a 5-slot LDS ring (80 KiB), which `kernel_4.py` lacks.
+
 ## Evidence
 
 "One-run ratio bound" is a lower bound of the CUDA-graph time ratio aiter / kernel per size, from one run on
@@ -260,3 +269,4 @@ MI355X.
 - E19 [2026-11, gfx950 (MI355X), torch 2.11.0+rocm10.0.0, FlyDSL 0.3.2, aiter dbd8bf5, N=8 rounds, medians; the profiled per-kernel timer of CUDA-graph replays (L2 flushed per call) and back-to-back calls in one CUDA graph rotating 96 operand copies (704 MB of B)] N 7168 × K 512 back to back 3.625 µs at m 2 to 4.341 at m 64, 4.330–4.398 under the profiled timer; same-grid spin kernels of 1.82–4.40 µs back to back read 4.52–4.57 µs under the profiled timer; aiter `gemm_a16w16` 0.81–0.89 µs slower than the kernel back to back at m 2–16; every output within tolerance
 - E20 [2026-11, gfx950, FlyDSL 0.3.2, N=?, a separate run; ruler not stated in the record] N 7168 × K 512: 1.082, 1.089, 1.101, 1.120, 1.223, 1.349 at m 2, 4, 8, 16, 32, 64, all 6 sizes at or above 1.03; N 3584 × K 512: 1.139, 1.263, 1.237 at m 32, 64, 128, all 3 at or above 1.03; accuracy passed at each
 - E21 [2026-12, gfx950 (MI355X), FlyDSL 0.3.2 or later as the kernel requires (the version of the run is not recorded), N=1, the speedup over aiter's tuned bf16 GEMM and the kernel time stored with the kernel as of this month, one run; the ruler's settings are not stored with the values] N 200064 × K 256, 67 stored sizes at m 1–128: 1.001–2.197; below 1.05 only at m 14, 15, 16 (1.001, 1.004, 1.002), which run `torch.matmul`; per row of the kernel's table as in § N 200064 × K 256; the accuracy check stored with every size reads passed
+- E22 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, aiter 0.1.30.dev236, torch 2.11.0+rocm10.0.0, N=3, per size the median kernel time of CUDA-graph replays, the kernel in 3 runs, the baseline (aiter's tuned bf16 GEMM) in one separate run on the same timer; ratio baseline / kernel] `kernel_4.py`'s builder and rows (m 1 on the m ≤ 16 row), m 128 on a 64×64, 2 × 2-wave, 5-slot-ring row with `amdgpu-kernarg-preload-count` 16: 1.100, 0.958, 0.930, 0.944, 1.276, 1.370, 1.373, 1.127 at m 1, 2, 4, 8, 16, 32, 64, 128 (kernel 3.47, 3.55, 3.63, 3.68, 3.80, 3.92, 4.26, 4.57 µs; baseline 3.82, 3.40, 3.37, 3.47, 4.84, 5.36, 5.84, 5.15 µs); that aiter's tuned rows: Triton at m 1 and 128, FlyDSL hgemm 16×32 tile, K tile 64 × 9 stages, 1 × 2 waves at m 2, 4, 8, none at m 16–64; outputs passed a bitwise determinism check

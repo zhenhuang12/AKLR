@@ -1,0 +1,139 @@
+{
+  "schema_version": 5,
+  "name": "gemm_n7168_k512",
+  "contract_id": "gemm@1.0",
+  "description": "16-bit gemm: out = a @ b.T + bias (b is (k, n) unless trans_b).",
+  "op_type": "gemm",
+  "axes": {
+    "m": {
+      "type": "var",
+      "description": "Tokens."
+    },
+    "n": {
+      "type": "const",
+      "value": 7168,
+      "description": "Output columns."
+    },
+    "k": {
+      "type": "const",
+      "value": 512,
+      "description": "Reduction length."
+    }
+  },
+  "attrs": {
+    "trans_b": true,
+    "has_bias": false
+  },
+  "inputs": {
+    "a": {
+      "shape": [
+        "m",
+        "k"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Activations."
+    },
+    "b": {
+      "shape": [
+        "n",
+        "k"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Weights; (n, k) when trans_b."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "m",
+        "n"
+      ],
+      "dtype": "bfloat16",
+      "description": "a @ b.T + bias."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "m": 1
+      }
+    },
+    {
+      "axes": {
+        "m": 2
+      }
+    },
+    {
+      "axes": {
+        "m": 4
+      }
+    },
+    {
+      "axes": {
+        "m": 8
+      }
+    },
+    {
+      "axes": {
+        "m": 16
+      }
+    },
+    {
+      "axes": {
+        "m": 32
+      }
+    },
+    {
+      "axes": {
+        "m": 64
+      }
+    },
+    {
+      "axes": {
+        "m": 128
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": [
+          {
+            "location": "tensor_attr",
+            "name": "b.is_shuffled",
+            "expected_value": false
+          }
+        ]
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "flydsl",
+    "targets": [
+      {
+        "arch": "gfx950",
+        "hardware": "MI355X"
+      }
+    ],
+    "requires": {
+      "flydsl": ">=0.5.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"bf16 GEMM out = a @ b^T in FlyDSL. Each workgroup DMAs the whole K of its rows of A and B into XOR-swizzled LDS\nchunks (or streams them through a ring of slots), and its waves split the tile over M and N; every output element\nis one MFMA chain in K order, so the result is deterministic. One launch per call.\"\"\"\n\nimport functools\n\nimport flydsl.compiler as flyc\nimport flydsl.expr as fx\nimport torch\nfrom flydsl._mlir import ir\nfrom flydsl._mlir.dialects import llvm\nfrom flydsl._mlir.dialects import rocdl as rocdl_d\nfrom flydsl.expr import const_expr, range_constexpr, rocdl\nfrom flydsl.expr.typing import T, Vector\nfrom flydsl.runtime.device import check_smem_capacity, get_rocm_arch\n\n_ELEM_BYTES = 2  # bf16\n_GEP_DYNAMIC_INDEX = -(2**31)  # GEPOp's marker for an index taken from the operands\n_whole_TILE_K = 64  # K per LDS chunk: one async DMA group and one wait each\n_whole_C_AUX = 16  # sc1 on the C stores\n_VMCNT_MAX = 63\n\n\ndef _bstore(data, rsrc, elem_off):\n    off = fx.arith.unwrap(elem_off * _ELEM_BYTES)\n    aux = ir.IntegerAttr.get(T.i32, _whole_C_AUX)\n    rocdl_d.RawPtrBufferStoreOp(fx.arith.unwrap(data), rsrc, off, fx.arith.constant(0), aux=aux)\n\n\ndef _ptr_rsrc_t(tensor, num_records_bytes):\n    buf = rocdl.make_buffer_tensor(tensor, max_size=False, num_records_bytes=num_records_bytes)\n    return fx.arith.unwrap(rocdl.get_buffer_rsrc(fx.get_iter(buf)))\n\n\ndef _whole_swz(row):\n    \"\"\"XOR key of a tile row's 16 B slots: row pairs share a key, so one ds_read_b128 pass spans all banks.\"\"\"\n    return (row // 2) % 8\n\n\ndef _whole_gep(base_ptr, byte_offset):\n    if isinstance(byte_offset, int):\n        return llvm.GEPOp(base_ptr.type, base_ptr, [], [byte_offset], T.i8, None).result\n    return llvm.GEPOp(\n        base_ptr.type, base_ptr, [fx.arith.unwrap(byte_offset)], [_GEP_DYNAMIC_INDEX], T.i8, None\n    ).result\n\n\ndef _build_whole(m, n, k, TILE_M, TILE_N, WAVES_M, WAVES_N, PAIR, RING):\n    \"\"\"Waves split the tile M x N with no K split and run each LDS chunk's MFMAs as it lands. RING 0 puts all chunks\n    in LDS up front; RING > 0 streams them through RING slots, which lets two or three workgroups share a CU.\"\"\"\n    BK = _whole_TILE_K\n    CHUNKS = k // BK\n    THREADS = WAVES_M * WAVES_N * 64\n    WARP_M = TILE_M // WAVES_M\n    WARP_N = TILE_N // WAVES_N\n    M_STEPS = WARP_M // 16\n    N_STEPS = WARP_N // 16\n    assert M_STEPS >= 1 and N_STEPS >= 1 and n % TILE_N == 0\n    assert not PAIR or (N_STEPS == 2 and TILE_N % 32 == 0)\n    N_BLOCKS = n // TILE_N\n    M_BLOCKS = (m + TILE_M - 1) // TILE_M\n    ROW_BYTES = BK * _ELEM_BYTES\n    A_BYTES = TILE_M * ROW_BYTES\n    B_BYTES = TILE_N * ROW_BYTES\n    CHUNK_BYTES = A_BYTES + B_BYTES\n    SLOTS = RING if RING else CHUNKS\n    assert 2 <= SLOTS <= CHUNKS\n    LDS_TOTAL = SLOTS * CHUNK_BYTES\n    check_smem_capacity(LDS_TOTAL, get_rocm_arch())\n    DMA_PER_WAVE = 64 * 16\n    DMA_PER_PASS = WAVES_M * WAVES_N * DMA_PER_WAVE\n    A_DMAS = A_BYTES // DMA_PER_PASS\n    B_DMAS = B_BYTES // DMA_PER_PASS\n    assert A_DMAS * DMA_PER_PASS == A_BYTES and B_DMAS * DMA_PER_PASS == B_BYTES\n    PER_CHUNK = A_DMAS + B_DMAS\n    Lds = fx.Array[fx.Float32, LDS_TOTAL // 4, 16]\n    ROWS_PER_PASS = THREADS // 8\n\n    @flyc.kernel(known_block_size=[THREADS, 1, 1])\n    def gemm_whole_k(A: fx.Tensor, B: fx.Tensor, C: fx.Tensor):\n        tid = fx.thread_idx.x\n        lane = tid % 64\n        wid = tid // 64\n        pid = fx.block_idx.x\n        if const_expr(M_BLOCKS == 1):\n            bm = 0\n            bn = pid\n        else:\n            bm = pid // N_BLOCKS\n            bn = pid % N_BLOCKS\n        a_rsrc = _ptr_rsrc_t(A, m * k * _ELEM_BYTES)\n        b_rsrc = _ptr_rsrc_t(B, n * k * _ELEM_BYTES)\n        c_rsrc = _ptr_rsrc_t(C, m * n * _ELEM_BYTES)\n\n        lds = fx.SharedAllocator().allocate(Lds).peek().ptr\n        lds_base = fx.to_llvm_ptr(lds)\n        wave_base = _whole_gep(lds_base, rocdl.readfirstlane(T.i64, fx.Int64(wid * DMA_PER_WAVE)))\n        asm = \"s_mov_b32 m0, $0\\n\\tbuffer_load_dwordx4 $1, $2, 0 offen sc0 lds\"\n\n        # DMA pass p: thread t fills row p*ROWS_PER_PASS + t//8, physical slot t%8 = logical ^ _whole_swz(row).\n        drow = tid // 8\n        dslot = tid % 8\n        a_goff = []\n        for p in range_constexpr(A_DMAS):\n            lrow = p * ROWS_PER_PASS + drow\n            row = bm * TILE_M + lrow\n            if const_expr(M_BLOCKS * TILE_M > m):\n                row = (row < fx.Int32(m)).select(row, fx.Int32(0))\n            a_goff.append((row * k + (dslot ^ _whole_swz(lrow)) * 8) * _ELEM_BYTES)\n        b_goff = []\n        for p in range_constexpr(B_DMAS):\n            lrow = p * ROWS_PER_PASS + drow\n            if const_expr(PAIR):\n                # Within each 32-row block, LDS row 16j+4q+v holds column 8q+4j+v, so a lane's two\n                # N fragments hold 8 adjacent C columns.\n                x = lrow % 32\n                tcol = (lrow - x) + ((x // 4) % 4) * 8 + (x // 16) * 4 + x % 4\n            else:\n                tcol = lrow\n            b_goff.append(((bn * TILE_N + tcol) * k + (dslot ^ _whole_swz(lrow)) * 8) * _ELEM_BYTES)\n\n        def issue(rsrc, sb, goff):\n            args = [_whole_gep(wave_base, sb), fx.arith.unwrap(goff), rsrc]\n            llvm.InlineAsmOp(None, args, asm, \"s,v,s\", has_side_effects=True)\n\n        def issue_chunk(c):\n            base = (c % SLOTS) * CHUNK_BYTES\n            for p in range_constexpr(A_DMAS):\n                issue(a_rsrc, base + p * DMA_PER_PASS, a_goff[p] + c * ROW_BYTES)\n            for p in range_constexpr(B_DMAS):\n                issue(b_rsrc, base + A_BYTES + p * DMA_PER_PASS, b_goff[p] + c * ROW_BYTES)\n\n        for c in range_constexpr(CHUNKS if not RING else RING - 1):\n            issue_chunk(c)\n\n        r = lane % 16\n        kq = lane // 16\n        wm = wid // WAVES_N * WARP_M\n        wn = wid % WAVES_N * WARP_N\n\n        def frag_off(base, row, h):\n            return fx.Int64(base + row * ROW_BYTES + ((h * 4 + kq) ^ _whole_swz(row)) * 16)\n\n        a_fo = [[frag_off(0, wm + i * 16 + r, h) for i in range(M_STEPS)] for h in range(2)]\n        b_fo = [[frag_off(A_BYTES, wn + j * 16 + r, h) for j in range(N_STEPS)] for h in range(2)]\n\n        def frag(off, c):\n            p = _whole_gep(lds_base, off + (c % SLOTS) * CHUNK_BYTES)\n            return llvm.LoadOp(T.bf16x8, p, alignment=16).result\n\n        def wait_barrier(cnt):\n            llvm.InlineAsmOp(\n                None, [], f\"s_waitcnt vmcnt({cnt})\\n\\ts_barrier\", \"~{memory}\", has_side_effects=True\n            )\n\n        acc = [fx.arith.unwrap(fx.constant_vector(0.0, T.f32x4)) for _ in range(M_STEPS * N_STEPS)]\n        for c in range_constexpr(CHUNKS):\n            rocdl.sched_barrier(0)\n            # vmcnt saturates at _VMCNT_MAX and issue stalls there, so a capped count only waits longer.\n            issued = CHUNKS if not RING else min(CHUNKS, c + RING - 1)\n            wait_barrier(min(_VMCNT_MAX, (issued - 1 - c) * PER_CHUNK))\n            # Past the barrier every wave has read chunk c - 1, whose slot the next chunk of the ring reuses.\n            if const_expr(RING and c + RING - 1 < CHUNKS):\n                issue_chunk(c + RING - 1)\n            rocdl.sched_barrier(0)\n            fr = [\n                ([frag(b_fo[h][j], c) for j in range(N_STEPS)], [frag(a_fo[h][i], c) for i in range(M_STEPS)])\n                for h in range(2)\n            ]\n            for h in range_constexpr(2):\n                bf, af = fr[h]\n                for i in range_constexpr(M_STEPS):\n                    for j in range_constexpr(N_STEPS):\n                        acc[i * N_STEPS + j] = rocdl.mfma_f32_16x16x32_bf16(\n                            T.f32x4, [bf[j], af[i], acc[i * N_STEPS + j]]\n                        )\n\n        # Rows >= m fall past the C descriptor's num_records, so the store drops them.\n        if const_expr(PAIR):\n            for i in range_constexpr(M_STEPS):\n                lo = Vector(acc[i * 2 + 0]).to(fx.BFloat16)\n                v8 = lo.shuffle(Vector(acc[i * 2 + 1]).to(fx.BFloat16), list(range(8)))\n                row = bm * TILE_M + wm + i * 16 + r\n                col = bn * TILE_N + wn + kq * 8\n                _bstore(v8, c_rsrc, row * n + col)\n        else:\n            for i in range_constexpr(M_STEPS):\n                for j in range_constexpr(N_STEPS):\n                    cast = Vector(acc[i * N_STEPS + j]).to(fx.BFloat16)\n                    row = bm * TILE_M + wm + i * 16 + r\n                    col = bn * TILE_N + wn + j * 16 + kq * 4\n                    _bstore(cast, c_rsrc, row * n + col)\n\n    @flyc.jit\n    def launch(A: fx.Tensor, B: fx.Tensor, C: fx.Tensor, stream: fx.Stream):\n        gemm_whole_k(A, B, C).launch(\n            grid=(M_BLOCKS * N_BLOCKS, 1, 1),\n            block=(THREADS, 1, 1),\n            stream=stream,\n            value_attrs={\"rocdl.flat_work_group_size\": f\"{THREADS},{THREADS}\"},\n        )\n\n    return launch\n\n\n# m upper bound -> (TILE_M, TILE_N, waves along M, waves along N, paired 16 B C stores, ring slots), mode.\n_TABLE = (\n    (16, (16, 64, 1, 2, True, 0), \"jit\"),\n    (32, (32, 32, 2, 2, False, 0), \"jit\"),\n    (64, (32, 64, 1, 2, True, 0), \"jit\"),\n    (None, (64, 64, 2, 2, True, 5), \"static\"),\n)\n\n# Preload the kernel arguments into user SGPRs (static-layout tensors lower to plain pointers).\n_COMPILE_HINTS = {\"llvm_options\": {\"amdgpu-kernarg-preload-count\": 16}}\n\n\n@functools.cache\ndef _launcher(m, n, k):\n    for bound, cfg, mode in _TABLE:\n        if bound is None or m <= bound:\n            break\n    launch = _build_whole(m, n, k, *cfg)\n    if mode == \"static\":\n        launch = flyc.compile[_COMPILE_HINTS](launch)\n    return launch, mode\n\n\ndef run(*, a, b, trans_b, bias, out_dtype, out):\n    launch, mode = _launcher(a.shape[0], *b.shape)\n    stream = fx.Stream(torch.cuda.current_stream(a.device))\n    if mode == \"jit\":\n        launch(a, b, out, stream=stream)\n    else:\n        launch(\n            flyc.from_torch_tensor(a, assumed_align=16),\n            flyc.from_torch_tensor(b, assumed_align=16),\n            flyc.from_torch_tensor(out, assumed_align=16),\n            stream=stream,\n        )\n"
+      }
+    ]
+  }
+}
