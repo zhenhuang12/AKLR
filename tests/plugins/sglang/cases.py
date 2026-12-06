@@ -178,6 +178,45 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={"native": "triton"},
         layout_variant_name="row_major",
     ),
+    # GLM-5.3-Flash's sparse MLA on MI300X (TP4: 8 heads here, short top-k), the pool in float8_e4m3fnuz,
+    # a row the 512-value latent alone (no RoPE part)
+    PointSpec(
+        contract_id="sparse_mla_verify_fnuz@1.0",
+        axes={
+            "n_tokens": 4,
+            "n_heads": 8,
+            "kv_dim": 512,
+            "topk": 128,
+            "n_slots": 512,
+        },
+        dtypes={
+            "q": "float8_e4m3fnuz",
+            "kv_cache": "float8_e4m3fnuz",
+            "topk_indices": "int32",
+            "output": "bfloat16",
+        },
+        attrs={"native": "tilelang", "rope_dim": 0},
+        layout_variant_name="row_major",
+    ),
+    # a DSA model's row on the fnuz pool: the latent, then 64 RoPE values
+    PointSpec(
+        contract_id="sparse_mla_verify_fnuz@1.0",
+        axes={
+            "n_tokens": 4,
+            "n_heads": 8,
+            "kv_dim": 576,
+            "topk": 128,
+            "n_slots": 512,
+        },
+        dtypes={
+            "q": "float8_e4m3fnuz",
+            "kv_cache": "float8_e4m3fnuz",
+            "topk_indices": "int32",
+            "output": "bfloat16",
+        },
+        attrs={"native": "tilelang", "rope_dim": 64},
+        layout_variant_name="row_major",
+    ),
     # GLM-5.2's DSA indexer shrunk: 16 heads (32 on GLM-5.2) and narrow projections, its
     # 128-value heads and keys, 64-value RoPE part and one index-K page as sglang holds them on
     # aiter
