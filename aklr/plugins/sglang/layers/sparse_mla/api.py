@@ -10,6 +10,7 @@ from aklr.plugins.sglang.hook import sglang_route, sglang_version
 from aklr.plugins.sglang.layers.dsa_backend.api import dcp_size, dsa_sparse_mla_decode, dsa_sparse_mla_prefill
 from aklr.plugins.sglang.layers.sparse_mla import dsv4_decode_route  # noqa: F401
 from aklr.plugins.sglang.layers.sparse_mla.contract import ROPE_DIM, SPARSE_MLA_VERIFY
+from aklr.plugins.sglang.layers.sparse_mla_fnuz.api import sparse_mla_verify_fnuz
 
 __all__ = ["sparse_mla_verify", "triton_sparse_mla_verify"]
 
@@ -39,29 +40,45 @@ def _forward_tilelang(self, q_all, kv_cache, v_head_dim, page_table_1, sm_scale)
     import torch
 
     width = kv_cache.shape[-1]
+    # gfx942's pool is float8_e4m3fnuz: only sparse_mla_verify_fnuz states it, for speculative steps, and
+    # a row with no RoPE part (GLM-5.3-Flash: v_head_dim is the row's width)
+    fnuz = kv_cache.dtype == torch.float8_e4m3fnuz
+    rope_dim = width - v_head_dim
     # a decode context parallel rank holds every dcp_size-th slot under global indices
     if (
         dcp_size(self) > 1
-        or kv_cache.dtype != torch.float8_e4m3fn
+        or (kv_cache.dtype != torch.float8_e4m3fn and not fnuz)
         or q_all.dim() != 3
         or q_all.shape[-1] != width
-        or v_head_dim != width - ROPE_DIM
-        or not q_all.is_contiguous()
+        or rope_dim not in ((ROPE_DIM, 0) if fnuz else (ROPE_DIM,))
+        or not (fnuz or q_all.is_contiguous())
     ):
         return FallbackReason.OUT_OF_CONTRACT
     tokens = q_all.shape[0]
     phase = _tilelang_phase(tokens)
+    if fnuz and phase is not None:
+        return FallbackReason.OUT_OF_CONTRACT
     q, table = q_all.to(kv_cache.dtype), page_table_1
     if phase == "prefill" and tokens % _PREFILL_POINT_STEP:
         q, table = _padded_to_a_point(q, table)
-    op = {"decode": dsa_sparse_mla_decode, "prefill": dsa_sparse_mla_prefill}.get(phase, sparse_mla_verify)
-    output = op(
-        q=q,
-        kv_cache=kv_cache.view(-1, width),
-        topk_indices=table,
-        sm_scale=sm_scale,
-        native="tilelang",
-    )
+    if fnuz:
+        output = sparse_mla_verify_fnuz(
+            q=q.contiguous(),
+            kv_cache=kv_cache.view(-1, width),
+            topk_indices=table,
+            sm_scale=sm_scale,
+            native="tilelang",
+            rope_dim=rope_dim,
+        )
+    else:
+        op = {"decode": dsa_sparse_mla_decode, "prefill": dsa_sparse_mla_prefill}.get(phase, sparse_mla_verify)
+        output = op(
+            q=q,
+            kv_cache=kv_cache.view(-1, width),
+            topk_indices=table,
+            sm_scale=sm_scale,
+            native="tilelang",
+        )
     if isinstance(output, FallbackReason):
         return output
     output = output[:tokens]
