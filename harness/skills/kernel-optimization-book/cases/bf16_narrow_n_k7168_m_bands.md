@@ -73,6 +73,8 @@ the N 384 m 512–4096, N 1024 m 256–1024 and N 1280 texts are read from their
 - **`kernel_1.py` at an m off its table** (§ Code 1): m ≤ 112 runs one tile of ⌈m / 16⌉ · 16 rows, K split 28
   ways (252 workgroups); above 112 (but 893, 2732, 9397, 16384) unsplit 64-row tiles, ⌈m / 64⌉ workgroups (2 at
   m 128, 64 at m 4096). No stored size runs either.
+- **`kernel_1.py`'s runtime K loop** (UNROLL under K / (4 · SK · 32); no row of its table runs it) does not compile
+  on FlyDSL 0.5.0 with one accumulator a wave (MW 1 on 16-column strips): `../flydsl/language/compile_errors.md`.
 - **Not covered**: an m off the tables at N 64, 384, 1024 (sent to `torch.matmul`) and N 512 (raises), so N 64
   and N 512 below m 256; a bias; an fp32 `out`. A definition of each of N 64, 384, 512 and 1024 lists m 7–2048 (to
   16384 at N 384) with no source and no stored value.
