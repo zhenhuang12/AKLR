@@ -13,6 +13,7 @@ sources:
   - ROCm/FlyDSL@dd8373349:python/flydsl/expr/typing.py
   - ROCm/FlyDSL@dd8373349:python/flydsl/expr/gpu.py
   - ROCm/FlyDSL@dd8373349:python/flydsl/expr/rocdl/__init__.py
+  - cases/bf16_narrow_n_k7168_m_bands.md
   - cases/fused_moe_shuffled_16x16_few_tokens.md
 ---
 
@@ -32,6 +33,7 @@ such as `vector_add_kernel_0` come from the probe. Loop and branch rules: `../de
 | `ValueError: Operand 0 of operation "rocdl.exp2" must be a Value (is not a Value)` | a FlyDSL numeric passed to an unwrapped `rocdl.*` builder (S21); only some (MFMAs, `readfirstlane`, `ballot`, `readlane`, `rcp`) convert operands (S22) *(field, E24)* | pass `x.ir_value()` and rewrap the result: `fx.Float32(rocdl.exp2(T.f32, x.ir_value()))` |
 | `TypeError: list indices must be integers or slices, not ArithValue` | a Python list indexed by a runtime `range()` induction variable (S7) *(field, E7)* | `range_constexpr(n)` for loops that index Python containers |
 | `TypeError: 'ArithValue' object is not subscriptable` | `results[0]` after `results = yield [x]` with one carried value, which comes back bare (S8) *(field, E8)* | use `results` itself when one value is carried |
+| `ValueError: Cannot cast type to VectorType (from Type(f32))` at `fx.Vector(accs[0])` after the loop | `accs = list(results)` with one carried `fx.Vector`: it comes back bare (S8) and `list()` splits it into its f32 elements (FlyDSL 0.5.0) *(field, E25)* | `accs = [results]` when one value is carried |
 | `IndexError: Cannot insert operation at the end of a block that already has a terminator. Did you mean to use 'InsertionPoint.at_block_terminator(block)' …` | a generator defined inside the kernel body: every `yield`, nested `def`s included, becomes `scf.yield` (S20) *(field, E23)* | define the generator at module level, outside the decorated function |
 | `ZeroDivisionError: integer modulo by zero` | `if const_expr(S and K % S == 0)` with `S == 0`: `and` / `or` short-circuit only on a Python `bool` left side (S9) *(field, E9)* | make the guard a `bool` (`S > 0 and …`) or nest two `if`s |
 | `AssertionError: unexpected ast node <ast.ClassDef object at 0x…>` | the source file changed on disk before the decorator ran (factory-built kernels after an edit; S10, S11) *(field, E10)* | restart the process; keep sources frozen while a process builds kernels |
@@ -95,3 +97,4 @@ such as `vector_add_kernel_0` come from the probe. Loop and branch rules: `../de
 - E22 [2026-10, gfx950, FlyDSL 0.3.2, N=1, compile-only] reproduced; call hoisted before the loop compiles
 - E23 [2026-10, gfx950, FlyDSL 0.3.2, N=1, compile-only] reproduced; module-level generator compiles
 - E24 [2026-10, gfx950, FlyDSL 0.3.2, N=1, compile-only] reproduced; `.ir_value()` compiles
+- E25 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1, compiled and launched] reproduced with one and not with two carried f32x4 MFMA accumulators; `[results]` compiles and matches `a @ b.T`

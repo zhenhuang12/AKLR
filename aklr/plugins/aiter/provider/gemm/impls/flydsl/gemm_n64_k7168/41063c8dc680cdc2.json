@@ -1,0 +1,199 @@
+{
+  "schema_version": 5,
+  "name": "gemm_n64_k7168",
+  "contract_id": "gemm@1.0",
+  "description": "16-bit gemm: out = a @ b.T + bias (b is (k, n) unless trans_b).",
+  "op_type": "gemm",
+  "axes": {
+    "m": {
+      "type": "var",
+      "description": "Tokens."
+    },
+    "n": {
+      "type": "const",
+      "value": 64,
+      "description": "Output columns."
+    },
+    "k": {
+      "type": "const",
+      "value": 7168,
+      "description": "Reduction length."
+    }
+  },
+  "attrs": {
+    "trans_b": true,
+    "has_bias": false
+  },
+  "inputs": {
+    "a": {
+      "shape": [
+        "m",
+        "k"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Activations."
+    },
+    "b": {
+      "shape": [
+        "n",
+        "k"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Weights; (n, k) when trans_b."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "m",
+        "n"
+      ],
+      "dtype": "bfloat16",
+      "description": "a @ b.T + bias."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "m": 7
+      }
+    },
+    {
+      "axes": {
+        "m": 14
+      }
+    },
+    {
+      "axes": {
+        "m": 21
+      }
+    },
+    {
+      "axes": {
+        "m": 28
+      }
+    },
+    {
+      "axes": {
+        "m": 35
+      }
+    },
+    {
+      "axes": {
+        "m": 42
+      }
+    },
+    {
+      "axes": {
+        "m": 49
+      }
+    },
+    {
+      "axes": {
+        "m": 56
+      }
+    },
+    {
+      "axes": {
+        "m": 70
+      }
+    },
+    {
+      "axes": {
+        "m": 84
+      }
+    },
+    {
+      "axes": {
+        "m": 98
+      }
+    },
+    {
+      "axes": {
+        "m": 112
+      }
+    },
+    {
+      "axes": {
+        "m": 126
+      }
+    },
+    {
+      "axes": {
+        "m": 140
+      }
+    },
+    {
+      "axes": {
+        "m": 154
+      }
+    },
+    {
+      "axes": {
+        "m": 168
+      }
+    },
+    {
+      "axes": {
+        "m": 182
+      }
+    },
+    {
+      "axes": {
+        "m": 196
+      }
+    },
+    {
+      "axes": {
+        "m": 210
+      }
+    },
+    {
+      "axes": {
+        "m": 224
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": [
+          {
+            "location": "tensor_attr",
+            "name": "b.is_shuffled",
+            "expected_value": false
+          }
+        ]
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "flydsl",
+    "targets": [
+      {
+        "arch": "gfx950",
+        "hardware": "MI355X"
+      }
+    ],
+    "requires": {
+      "flydsl": ">=0.5.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"BF16 GEMM out = a @ b.T in one FlyDSL dispatch, split over K across waves (summed in LDS) and workgroups.\nEach workgroup publishes its fp32 partial and counts in on its tile's launch-tagged counter; the last adds\nevery partial in split order, so the result is bitwise reproducible and no workgroup waits for another.\"\"\"\n\nimport functools\n\nimport flydsl.compiler as flyc\nimport flydsl.expr as fx\nimport torch\nfrom flydsl._mlir import ir\nfrom flydsl._mlir.dialects import arith as _std_arith\nfrom flydsl._mlir.dialects import llvm\nfrom flydsl._mlir.dialects import rocdl as rocdl_d\nfrom flydsl.expr import const_expr, gpu, range_constexpr, rocdl\nfrom flydsl.expr.typing import T\n\nMFMA_M = 16\nMFMA_N = 16\nMFMA_K = 32\nWAVE = 64\nN_COLS = 64\nK_DIM = 7168\nKW = 4  # waves per workgroup\nSK = 14  # K splits across workgroups\n_PLANE_AUX = 17  # sc0|sc1: partials go through to the device-coherent level\n_XCDS = 8\n_LDS_BYTES = 160 * 1024\n_CTR_STRIDE = 256\n_TAG_MUL = 0x9E3779B97F4A7C15\n_COUNT_BITS = 8\n_TAG_MASK = (1 << (64 - _COUNT_BITS)) - 1\n\n\ndef _aux(v):\n    return ir.IntegerAttr.get(T.i32, v)\n\n\ndef _i32(v):\n    return fx.Int32(v).ir_value()\n\n\ndef _i64c(v):\n    i64 = ir.IntegerType.get_signless(64)\n    if v >= (1 << 63):\n        v -= 1 << 64\n    return _std_arith.ConstantOp(i64, ir.IntegerAttr.get(i64, v)).result\n\n\ndef _ws_rsrc(W, num_bytes):\n    buf = fx.rocdl.make_buffer_tensor(W, max_size=False, num_records_bytes=num_bytes)\n    return rocdl.get_buffer_rsrc(fx.get_iter(buf))\n\n\ndef _load_partial(rsrc, eoff):\n    f32x4_ty = ir.VectorType.get([4], ir.F32Type.get())\n    return fx.Vector(\n        rocdl_d.RawPtrBufferLoadOp(\n            f32x4_ty, rsrc, _i32(eoff * fx.Int32(4)), _i32(0), aux=_aux(_PLANE_AUX)\n        ).result\n    )\n\n\ndef _store_partial(data, rsrc, eoff):\n    rocdl_d.RawPtrBufferStoreOp(\n        data.ir_value(), rsrc, _i32(eoff * fx.Int32(4)), _i32(0), aux=_aux(_PLANE_AUX)\n    )\n\n\ndef _gptr(wbase, off_bytes):\n    addr = llvm.AddOp(wbase, fx.Int64(off_bytes).ir_value(), llvm.IntegerOverflowFlags(0)).result\n    p = llvm.IntToPtrOp(ir.Type.parse(\"!llvm.ptr<1>\"), addr).result\n    return p._value if hasattr(p, \"_value\") else p\n\n\ndef _ceil_div(a, b):\n    return -(-a // b)\n\n\ndef _xcd_remap(bx, bk, grid, sk):\n    \"\"\"Logical (tile, split) of the workgroup at hardware (bx, bk): consecutive logical ids on one XCD.\"\"\"\n    t = grid * sk\n    lin = bx + bk * fx.Int32(grid)\n    x = lin % fx.Int32(_XCDS)\n    j = lin // fx.Int32(_XCDS)\n    if t % _XCDS == 0:\n        v = x * fx.Int32(t // _XCDS) + j\n    else:\n        v = x * fx.Int32(t // _XCDS) + (x < fx.Int32(t % _XCDS)).select(x, fx.Int32(t % _XCDS)) + j\n    return v % fx.Int32(grid), v // fx.Int32(grid)\n\n\ndef _pick(m):\n    \"\"\"(MW, NS): MFMA row tiles per wave, column strips.\"\"\"\n    gm = _ceil_div(m, MFMA_M)\n    if gm <= 4:\n        return (1, 4)\n    if gm <= 9:\n        return (1, 2)\n    return (2, 2)\n\n\ndef _build(M, MW, NS):\n    N = N_COLS\n    K = K_DIM\n    BLOCK_M = MFMA_M * MW\n    NL = N // NS\n    NSTEP = NL // MFMA_N\n    THREADS = WAVE * KW\n    KS = K // (KW * SK)\n    assert KS * KW * SK == K and KS % MFMA_K == 0\n    ITERS = KS // MFMA_K\n    GRID_M = _ceil_div(M, BLOCK_M)\n    GRID_T = GRID_M * NS\n    TILE_ELEMS = BLOCK_M * NL\n    VEC = 4\n    NUM_VECS = TILE_ELEMS // VEC\n    NCH = _ceil_div(NUM_VECS, THREADS)\n    GUARD = NCH * THREADS != NUM_VECS\n    FLAG_ELEM = KW * TILE_ELEMS\n    LDS_ELEMS = FLAG_ELEM + VEC\n    PLANE = GRID_T * TILE_ELEMS\n    PLANES_BYTES = SK * PLANE * 4\n    CTR_BASE = _ceil_div(PLANES_BYTES, _CTR_STRIDE) * _CTR_STRIDE\n    WS_ELEMS = (CTR_BASE + GRID_T * _CTR_STRIDE) // 4\n    assert LDS_ELEMS * 4 <= _LDS_BYTES\n    assert SK < (1 << _COUNT_BITS)\n\n    @fx.struct\n    class SharedStorage:\n        buf: fx.Array[fx.Float32, LDS_ELEMS, 16]\n\n    @flyc.kernel\n    def gemm_n64_kernel(A: fx.Tensor, B: fx.Tensor, C: fx.Tensor, W: fx.Tensor):\n        f32x4 = fx.Vector.make_type(4, fx.Float32)\n        bf16x8 = fx.Vector.make_type(8, fx.BFloat16)\n        bf16x4 = fx.Vector.make_type(4, fx.BFloat16)\n        i64 = ir.IntegerType.get_signless(64)\n\n        tid = fx.Int32(fx.thread_idx.x)\n        lane = tid % WAVE\n        wid = tid // WAVE\n        bx = fx.Int32(fx.block_idx.x)\n        bk = fx.Int32(fx.block_idx.y)\n        bx, bk = _xcd_remap(bx, bk, GRID_T, SK)\n        bm = bx // fx.Int32(NS)\n        n0 = (bx % fx.Int32(NS)) * fx.Int32(NL)\n\n        aptr = fx.get_iter(fx.rocdl.make_buffer_tensor(A))\n        bptr = fx.get_iter(fx.rocdl.make_buffer_tensor(B))\n        cptr = fx.get_iter(fx.rocdl.make_buffer_tensor(C))\n        wbase = fx.ptrtoint(fx.get_iter(W)).ir_value()\n\n        lds = fx.SharedAllocator().allocate(SharedStorage).peek()\n        sptr = lds.buf.ptr\n\n        # The launch tag and the tile counter's old word are read before any operand load.\n        ctr_off = fx.Int32(CTR_BASE) + bx * fx.Int32(_CTR_STRIDE)\n        gp = _gptr(wbase, ctr_off)\n        w0 = llvm.LoadOp(\n            i64,\n            gp,\n            alignment=8,\n            volatile_=True,\n            ordering=llvm.AtomicOrdering.monotonic,\n            syncscope=\"agent\",\n        ).result\n        did = llvm.call_intrinsic(i64, \"llvm.amdgcn.dispatch.id\", [], [], [])\n        qp = llvm.call_intrinsic(ir.Type.parse(\"!llvm.ptr<4>\"), \"llvm.amdgcn.queue.ptr\", [], [], [])\n        qpi = llvm.PtrToIntOp(i64, qp).result\n        tag = _std_arith.AndIOp(\n            _std_arith.AddIOp(did, _std_arith.MulIOp(qpi, _i64c(_TAG_MUL)).result).result,\n            _i64c(_TAG_MASK),\n        ).result\n        tag_word = _std_arith.ShLIOp(tag, _i64c(_COUNT_BITS)).result\n\n        frag_row = lane % MFMA_M\n        frag_k = (lane // MFMA_M) * 8\n        m0 = bm * fx.Int32(BLOCK_M)\n        last = m0 + fx.Int32(BLOCK_M - 1)\n        last = (last < fx.Int32(M - 1)).select(last, fx.Int32(M - 1))\n        k0 = (bk * fx.Int32(KW) + wid) * fx.Int32(KS) + frag_k\n\n        a_rows = []\n        for i in range_constexpr(MW):\n            r = m0 + fx.Int32(i * MFMA_M) + frag_row\n            r = (r < last).select(r, last)\n            a_rows.append(r * fx.Int32(K) + k0)\n        b_rows = [(n0 + fx.Int32(j * MFMA_N) + frag_row) * fx.Int32(K) + k0 for j in range_constexpr(NSTEP)]\n\n        def load_step(koff):\n            avals = [\n                fx.ptr_load(aptr + fx.Int64(a_rows[i] + koff), result_type=bf16x8)\n                for i in range_constexpr(MW)\n            ]\n            bvals = [\n                fx.ptr_load(bptr + fx.Int64(b_rows[j] + koff), result_type=bf16x8)\n                for j in range_constexpr(NSTEP)\n            ]\n            return avals, bvals\n\n        def step(accs, vals):\n            avals, bvals = vals\n            out = list(accs)\n            for i in range_constexpr(MW):\n                for j in range_constexpr(NSTEP):\n                    idx = i * NSTEP + j\n                    out[idx] = rocdl.mfma_f32_16x16x32_bf16(f32x4, [avals[i], bvals[j], out[idx], 0, 0, 0])\n            return out\n\n        accs = [fx.Vector.filled(4, 0.0, fx.Float32)] * (MW * NSTEP)\n        vals = [load_step(fx.Int32(u * MFMA_K)) for u in range_constexpr(ITERS)]\n        for u in range_constexpr(ITERS):\n            accs = step(accs, vals[u])\n\n        c_row = (lane // MFMA_N) * 4\n        c_col = lane % MFMA_N\n        wofs = wid * fx.Int32(TILE_ELEMS)\n        for i in range_constexpr(MW):\n            for j in range_constexpr(NSTEP):\n                v = fx.Vector(accs[i * NSTEP + j])\n                for e in range_constexpr(4):\n                    off = (\n                        wofs\n                        + (fx.Int32(i * MFMA_M + e) + c_row) * fx.Int32(NL)\n                        + c_col\n                        + fx.Int32(j * MFMA_N)\n                    )\n                    fx.ptr_store(v[e], sptr + fx.Int64(off))\n        gpu.barrier()\n\n        def lds_reduce(vidx):\n            eoff = vidx * fx.Int32(VEC)\n            acc = fx.Vector(fx.ptr_load(sptr + fx.Int64(eoff), result_type=f32x4))\n            for w in range_constexpr(1, KW):\n                acc = acc + fx.Vector(\n                    fx.ptr_load(\n                        sptr + fx.Int64(eoff + fx.Int32(w * TILE_ELEMS)),\n                        result_type=f32x4,\n                    )\n                )\n            return acc\n\n        def store_out(vidx, acc):\n            le = vidx * fx.Int32(VEC)\n            row = le // fx.Int32(NL)\n            col = le % fx.Int32(NL)\n            grow = m0 + row\n            if grow < fx.Int32(M):\n                fx.ptr_store(\n                    acc.truncf(bf16x4),\n                    cptr + fx.Int64(grow * fx.Int32(N) + n0 + col),\n                )\n\n        def vidx_of(c):\n            v = fx.Int32(c * THREADS) + tid\n            if const_expr(GUARD):\n                v = (v < fx.Int32(NUM_VECS)).select(v, fx.Int32(NUM_VECS - 1))\n            return v\n\n        def live(c):\n            return fx.Int32(c * THREADS) + tid < fx.Int32(NUM_VECS)\n\n        own = [lds_reduce(vidx_of(c)) for c in range_constexpr(NCH)]\n\n        tile_plane = bx * fx.Int32(TILE_ELEMS)\n        ws_rsrc = _ws_rsrc(W, PLANES_BYTES)\n        for c in range_constexpr(NCH):\n            eoff = bk * fx.Int32(PLANE) + tile_plane + vidx_of(c) * fx.Int32(VEC)\n            if const_expr(GUARD and (c + 1) * THREADS > NUM_VECS):\n                if live(c):\n                    _store_partial(own[c], ws_rsrc, eoff)\n            else:\n                _store_partial(own[c], ws_rsrc, eoff)\n        stale = _std_arith.CmpIOp(\n            _std_arith.CmpIPredicate.ne,\n            _std_arith.ShRUIOp(w0, _i64c(_COUNT_BITS)).result,\n            tag,\n        ).result\n        if tid == fx.Int32(0):\n            if fx.Boolean(stale):\n                llvm.AtomicCmpXchgOp(\n                    gp,\n                    w0,\n                    tag_word,\n                    llvm.AtomicOrdering.monotonic,\n                    llvm.AtomicOrdering.monotonic,\n                    syncscope=\"agent\",\n                )\n        # Every partial store of this workgroup is acknowledged before it counts in.\n        rocdl.s_waitcnt(vmcnt=0, lgkmcnt=0, expcnt=0)\n        gpu.barrier()\n        if tid == fx.Int32(0):\n            old = llvm.atomicrmw(\n                llvm.AtomicBinOp.add,\n                gp,\n                _i64c(1),\n                llvm.AtomicOrdering.monotonic,\n                syncscope=\"agent\",\n            )\n            is_last = fx.Int64(old) == fx.Int64(_std_arith.OrIOp(tag_word, _i64c(SK - 1)).result)\n            flag = is_last.select(fx.Float32(1.0), fx.Float32(0.0))\n            fx.ptr_store(flag, sptr + fx.Int64(FLAG_ELEM))\n        gpu.barrier()\n        fl = fx.Float32(fx.ptr_load(sptr + fx.Int64(FLAG_ELEM), result_type=fx.Float32))\n        if fl > fx.Float32(0.5):\n\n            def reduce_chunk(c):\n                eo = tile_plane + vidx_of(c) * fx.Int32(VEC)\n                parts = [_load_partial(ws_rsrc, eo + fx.Int32(s * PLANE)) for s in range_constexpr(SK)]\n                tot = parts[0]\n                for s in range_constexpr(1, SK):\n                    tot = tot + parts[s]\n                store_out(vidx_of(c), tot)\n\n            for c in range_constexpr(NCH):\n                if const_expr(GUARD and (c + 1) * THREADS > NUM_VECS):\n                    if live(c):\n                        reduce_chunk(c)\n                else:\n                    reduce_chunk(c)\n\n    @flyc.jit\n    def launch(\n        A: fx.Tensor,\n        B: fx.Tensor,\n        C: fx.Tensor,\n        W: fx.Tensor,\n        stream: fx.Stream,\n    ):\n        gemm_n64_kernel(A, B, C, W).launch(grid=(GRID_T, SK, 1), block=(THREADS, 1, 1), stream=stream)\n\n    return launch, WS_ELEMS\n\n\n@functools.cache\ndef _launch_for(m, device):\n    return _build(m, *_pick(m))\n\n\ndef run(*, a, b, trans_b, bias, out_dtype, out):\n    launch, ws_elems = _launch_for(a.shape[0], a.device)\n    stream = fx.Stream(torch.cuda.current_stream(a.device).cuda_stream)\n    ws = torch.empty(ws_elems, dtype=torch.float32, device=a.device)\n    launch(a, b, out, ws, stream)\n"
+      }
+    ]
+  }
+}
