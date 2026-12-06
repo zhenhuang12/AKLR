@@ -141,6 +141,13 @@ def _mqa_record(n_q: int, n_k: int, n_calls: int = 1) -> export.CallRecord:
     )
 
 
+@pytest.mark.parametrize("n_calls", [1, 12345])
+def test_a_call_line_is_its_parts_around_its_count(n_calls: int) -> None:
+    record = _mqa_record(8, 16, n_calls)
+    before, after = export.call_line_parts(record)
+    assert f"{before}{n_calls}{after}" == record.line()
+
+
 def _values_lines(record: export.CallRecord, ends: list[list[int]] | None, captured: bool = False) -> str:
     """The values lines of ``record``'s calls: every row's window from key 0 to ``ends`` (runs)."""
     axes = {a: record.point.axes[a] for a in ("n_q", "n_k", "n_cols")}

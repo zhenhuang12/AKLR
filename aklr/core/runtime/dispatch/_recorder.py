@@ -12,7 +12,14 @@ from typing import TYPE_CHECKING, NamedTuple
 from pydantic import ValidationError
 
 from aklr.core.contract import semantics
-from aklr.core.contract.export import CallRecord, append_values, values_line, values_line_head, write_calls
+from aklr.core.contract.export import (
+    CallRecord,
+    append_values,
+    call_line_parts,
+    values_line,
+    values_line_head,
+    write_call_lines,
+)
 from aklr.core.contract.fastkey import CallArgs, FastKey, FastKeyCodec
 from aklr.core.contract.op import OpContract
 from aklr.core.contract.spec import ContractId, PointSpec, ScalarSpec, TensorSpec
@@ -71,6 +78,7 @@ class CallRecorder:
         "_has_unsaved_key",
         "_has_warned_save_failure",
         "_has_warned_values_failure",
+        "_line_parts",
         "_saved_at",
         "_value_heads",
         "_value_lines",
@@ -88,6 +96,9 @@ class CallRecorder:
     _has_unsaved_key: bool  # a record key counted since the last save began
     _has_warned_save_failure: bool
     _has_warned_values_failure: bool
+    # a record key's line around its count: a save writes every key, and forming a record
+    # costs tens of microseconds, which thousands of keys turn into a stall of the caller
+    _line_parts: dict[_RecordKey, tuple[str, str]]
     _saved_at: float  # time.monotonic() when the last save began
     # a record key's values lines but for their values; None: the key has no complete record
     _value_heads: dict[_RecordKey, str | None]
@@ -114,6 +125,7 @@ class CallRecorder:
             self._codecs = previous_recorder._codecs
             self.target = previous_recorder.target if target is None else target
         self._has_warned_save_failure = False
+        self._line_parts = {}
         # -inf: the first new key saves at once
         self._has_unsaved_key, self._saved_at = False, float("-inf")
         self._warned_scalar_contract_ids = set()
@@ -225,21 +237,18 @@ class CallRecorder:
         """Rewrite this process's call file from the counted calls; an ``OSError`` propagates."""
         # before the snapshot: a key counted meanwhile stays unsaved
         self._has_unsaved_key, self._saved_at = False, time.monotonic()
-        write_calls(
-            self.export_dir,
-            [
-                record_key.to_call_record(
-                    (
-                        None
-                        if record_key.fast_key is None
-                        else self._codecs[record_key.contract_id].to_point(record_key.fast_key)
-                    ),
-                    self.target,
-                    n_calls,
+        lines = []
+        for record_key, n_calls in list(self.calls.items()):
+            if (parts := self._line_parts.get(record_key)) is None:
+                point = (
+                    None
+                    if record_key.fast_key is None
+                    else self._codecs[record_key.contract_id].to_point(record_key.fast_key)
                 )
-                for record_key, n_calls in list(self.calls.items())
-            ],
-        )
+                parts = call_line_parts(record_key.to_call_record(point, self.target, n_calls))
+                self._line_parts[record_key] = parts
+            lines.append(f"{parts[0]}{n_calls}{parts[1]}")
+        write_call_lines(self.export_dir, lines)
 
     def save_or_warn(self) -> None:
         """``save``, but an ``OSError`` is only warned about, once; the buffered values lines

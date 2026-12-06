@@ -11,7 +11,7 @@ import torch
 
 import aklr.plugins.aiter.provider.gemm
 from aklr.core.contract import semantics
-from aklr.core.contract.export import read_calls, read_values
+from aklr.core.contract.export import CallRecord, read_calls, read_values
 from aklr.core.contract.fastkey import FastKeyCodec
 from aklr.core.contract.op import OpContract
 from aklr.core.contract.registry import ContractRegistry
@@ -361,6 +361,29 @@ class TestKernelDispatcher:
             1,
         )
         assert {r.target for r in records.values()} == {recorder.target}
+
+    def test_a_save_forms_a_counted_record_once(
+        self, builder_registry: BuilderRegistry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        case = OpCase.of("gemm@1.0")
+        dispatcher = self._dispatcher(builder_registry, (case.schema(GEMM_KERNEL_SOURCE),))
+        recorder = CallRecorder(tmp_path, DeviceTarget.from_names(**KERNEL_TARGET))
+        dispatcher.set_table(dispatcher.table, recorder)
+        formed = []
+        dump = CallRecord.model_dump
+        monkeypatch.setattr(
+            CallRecord, "model_dump", lambda record, **kwargs: formed.append(record) or dump(record, **kwargs)
+        )
+        served = case.call(case.inputs())
+        for _ in range(3):
+            dispatcher.dispatch(served)
+            recorder.save()
+        assert len(formed) == 1
+        monkeypatch.undo()
+        (path,) = tmp_path.glob("calls.pid*.jsonl")
+        (record,) = read_calls(tmp_path)
+        assert record.n_calls == 3
+        assert path.read_text() == f"{record.line()}\n"
 
 
 class TestValueRecording:
