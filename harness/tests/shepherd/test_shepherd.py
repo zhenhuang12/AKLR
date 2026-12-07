@@ -443,6 +443,7 @@ def test_a_spec_may_end_its_loop_after_a_number_of_rounds_and_says_nothing_of_it
         ({"backend": "cuda"}, "backend"),
         ({"mode": "anything"}, "mode"),
         ({"goal": {"kind": "speedup"}}, "value"),
+        ({"goal": {"kind": "roofline", "value": 0.8}}, "kind"),
     ],
 )
 def test_specs_outside_the_limits_are_refused_and_no_batch_is_created(shepherd, spec, why):

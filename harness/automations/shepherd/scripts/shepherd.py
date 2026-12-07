@@ -37,7 +37,7 @@ RAN = ("loop", "finalize", "validated")
 COUNTED = ("delivered", "delivered-below-goal", "no-gain", "rejected")
 DELIVERED = ("delivered", "delivered-below-goal")
 SPEC_FIELDS = {"target", "mode", "backend", "loop_hours", "max_rounds", "model", "goal", "brief"}
-GOALS = {"entry_bar": False, "speedup": True, "roofline": True}
+GOALS = ("entry_bar", "speedup")
 UNANSWERED = 3
 PASS = timedelta(minutes=120)
 DONE, ERROR = re.compile(r"SHEPHERD_DONE (\d+) (\d+) ([0-9a-f]{64})"), re.compile(r"SHEPHERD_ERROR (.*)")

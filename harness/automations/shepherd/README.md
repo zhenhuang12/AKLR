@@ -7,11 +7,11 @@ reviews and merges them. It runs on [GitHub Agentic Workflows](https://github.gi
 
 ## Ask for something
 
-Write the request in your own words ("make Kimi-K3's GEMMs 20% faster", "bring `bmm_n128_k512` to its
-roofline", "write kernels for the GEMM schemas that have none, and keep going") and label the issue `shepherd`.
+Write the request in your own words ("make Kimi-K3's GEMMs 20% faster", "bring `bmm_n128_k512` as close to its
+roofline as it gets", "write kernels for the GEMM schemas that have none, and keep going") and label the issue `shepherd`.
 A member must have written the issue and a member must label it; members are the logins in the repository
 variable `SHEPHERD_ALLOWED_USERS`. A request can name what to optimize (schemas, a model, an op), how far (a
-speedup, "to roofline"; the default is AKLR's entry bar) and limits (loop hours, number of batches, a deadline),
+speedup; the default is AKLR's entry bar) and limits (loop hours, number of batches, a deadline),
 which the ranges in [`RESOURCES.md`](RESOURCES.md) clip. A request that is not kernel optimization (a question, a
 review, a change to code or documents) is an ordinary task, which the foreman (below) does itself.
 
@@ -78,8 +78,7 @@ fails or says nothing leaves the request to its owner, and so does a request alr
 | [`workflows/`](workflows) | The foreman, the playbook and the doctor, compiled to `.github/workflows/`; `shared/shepherd.md` is the engine, tools and App all three import. |
 | [`shepherd-spur.yml`](../../../.github/workflows/shepherd-spur.yml) | The node's workflow: holds a request's node, runs its batches. |
 | [`RESOURCES.md`](RESOURCES.md) | Every limit, what a batch's job is made of and what it returns; the scripts read its front matter. |
-| [`scripts/`](scripts) | `shepherd.py` does everything deterministic; `spur.py` and `spur_gate.py` reach spur; `targets.py`, `roofline.py`, `model_calls.py` list targets; `campaign-runner/` is what a batch runs. |
-| [`models/`](models) | Which schemas each model's serving calls, and how often. |
+| [`scripts/`](scripts) | `shepherd.py` does everything deterministic; `spur.py` and `spur_gate.py` reach spur; `targets.py` lists targets; `campaign-runner/` is what a batch runs. |
 
 ## Enable it
 
@@ -179,24 +178,3 @@ A new kind of work is a new playbook: a workflow under `workflows/` that a dispa
 and its prompt's table, give it a gate that runs `shepherd.py observe --issue`, and a step that runs
 `shepherd.py handover --playbook <its name>`. Its `run-name` ends with ` #<issue>`: that is how the foreman's
 last step sees that a run was started for a request, and gives the request another pass when none was.
-
-## Model call tables
-
-`models/<model>.json` says which Points (a schema's workloads) a model's serving calls and how often per forward
-pass. `targets.py --model` keeps only the schemas a model calls and weighs its `gap` order by these calls. A `1`
-is a seed, not a measurement. A pull request that adds a schema or a Point adds it to the table of each model
-whose serving calls it. The tables are behind `main`: the test that every schema is in some table
-(`harness/tests/shepherd/test_model_calls.py`) is marked as an expected failure until they catch up. To measure
-a table, serve the model with AKLR on and `AKLR_EXPORT=1` under the load to weigh by, then at the repository
-root:
-
-```bash
-python -m aklr export --from <calls dir> --to <scratch dir> --language flydsl |
-  python harness/automations/shepherd/scripts/model_calls.py \
-    record --model <model> --source "<engine, layout, load, hardware, date>" \
-    --per "forward pass" --units <forward passes the run made>
-```
-
-`record` divides each count by `--units`, so record a run whose forward passes all reach the same Points (one
-batch size, a fixed number of steps, warmup kept out). A Point the run did not reach keeps its value, and a run
-counted per another unit than the table's `per` is refused.

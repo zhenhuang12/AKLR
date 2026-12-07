@@ -385,14 +385,14 @@ Read the text for four things and write them into `plan`, in your own fields (`s
 `goal`, `notes`), with `plan.items` for the targets you can already name.
 
 - **Targets.** `python3 -I $S/targets.py list --commit <main_sha> ...` lists what the text can mean
-  (`-h` has the filters and what `gap_us` is).
+  (`-h` has the filters).
 
   | The text | Do |
   |---|---|
   | names schema paths or names | `--schema <path or name>...`. One that matches nothing is not guessed: ask. A schema with a kernel is `mode: reoptimize`, without is `new`. |
-  | names a model | `--model <model>`; kernel-less first, then `--order gap`. A model with no table in `harness/automations/shepherd/models/` is not guessed: ask. |
+  | names a model, or anything else no filter lists | the schemas the text or the repository lets you name with a reason you can state; none: ask. Nothing is guessed. |
   | names an op, a backend, a regime, "the kernel-less ones" | `--op`, `--backend`, `--kind`; a regime becomes `target.points` (the Points' axes) |
-  | "keep optimizing", an ordering | record the scope and the order (`path`, `gap`, `calls`, or the text's own list), not a list: Launch lists again each time |
+  | "keep optimizing", an ordering | record the scope and the order (path order, or the text's own), not a list: Launch lists again each time |
   | nothing you can resolve | `status: needs-owner`, ask once, name what you could not resolve |
 
   A kernel-less target's `served` lists the Points a sibling schema's kernel already serves. A `new` campaign
@@ -401,14 +401,8 @@ Read the text for four things and write them into `plan`, in your own fields (`s
 
 - **Goal**, per target. None stated: `{"kind": "entry_bar"}`, AKLR's own bar. "N% faster", "N×":
   `{"kind": "speedup", "value": N}` against the baseline (`new`) or the kernel it replaces
-  (`reoptimize`). "To roofline": `{"kind": "roofline", "value": <fraction>}`; no fraction given means
-  best effort (omit `value`) and the report states each Point's gap. Only GEMM-like contracts and
-  `fused_moe` have a roofline (`targets.py` gives those a `gap_us`); others fall back to the entry bar: say so.
-- **A goal that cannot be reached.** When a target has `gaps`, the best any kernel can do on a Point is
-  its time now over the larger of its roofline time and 4.1 µs, the timer's floor. A speedup above
-  that on every Point is provably out of reach: create nothing, `status: needs-owner`, give the three
-  numbers, and ask for a reachable number or "best effort". Otherwise run it: the campaign reports how
-  far it got.
+  (`reoptimize`). A goal in any other words ("to roofline", "as fast as it gets") is the entry bar with
+  the requester's words in the spec's `brief`: the campaign reads them, and its report says how far it got.
 - **What the requester limits or allows.** "At most N batches", "N hours each", a deadline, a spend:
   write `limits` (`max_batches`, `loop_hours`); the script clips them to the manual's ranges and you say
   what was clipped. A spend in money becomes hours: a campaign's loop costs roughly 10 USD/hour for GEMM

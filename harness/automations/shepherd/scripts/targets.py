@@ -3,11 +3,7 @@ import hashlib
 import json
 import subprocess
 import sys
-from pathlib import Path, PurePosixPath
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from model_calls import ModelCalls  # noqa: E402
-from roofline import Roofline  # noqa: E402
+from pathlib import PurePosixPath
 
 OPS = PurePosixPath("aklr/plugins/aiter/provider")
 
@@ -40,7 +36,7 @@ def blobs_at(commit, paths):
     return blobs
 
 
-def listed(commit, named=(), kind="any", ops=(), models=(), backends=(), order="path", min_gap_us=0.0):
+def listed(commit, named=(), kind="any", ops=(), backends=()):
     tree = [
         path
         for path in git("ls-tree", "-r", "--name-only", commit, "--", str(OPS)).decode().splitlines()
@@ -67,7 +63,7 @@ def listed(commit, named=(), kind="any", ops=(), models=(), backends=(), order="
                 )
         except (ValueError, TypeError, KeyError, AttributeError):
             continue
-    calls, roofline, targets = ModelCalls.load("HEAD"), Roofline(), []
+    targets = []
 
     def skip(path, reason):
         if named:
@@ -112,37 +108,8 @@ def listed(commit, named=(), kind="any", ops=(), models=(), backends=(), order="
         if backends and backend not in backends:
             skip(path, "language not asked for")
             continue
-        callers = calls.callers(entry["name"])
-        if models:
-            callers = [model for model in callers if model in models]
-            if not callers:
-                skip(path, "no model asked for calls it")
-                continue
-        entry["models"] = callers
-        entry["calls"] = sum(calls.calls(callers, entry["name"], w["axes"]) for w in workloads if "axes" in w)
-        if entry["has_kernel"]:
-            try:
-                gaps = [
-                    {
-                        "axes": axes,
-                        "gap_us": round(gap, 2),
-                        "calls": calls.calls(callers, entry["name"], axes),
-                    }
-                    for axes, gap in roofline.gaps_us(schema)
-                ]
-                entry["gaps"] = gaps
-                entry["gap_us"] = round(
-                    sum(g["gap_us"] * g["calls"] for g in gaps if g["gap_us"] >= min_gap_us), 1
-                )
-            except (ValueError, KeyError, TypeError) as exc:
-                entry["no_roofline"] = str(exc)
         targets.append(entry)
-    if order == "gap":
-        targets.sort(key=lambda t: (t["has_kernel"], -t.get("gap_us", 0.0), t["path"]))
-    elif order == "calls":
-        targets.sort(key=lambda t: (-t["calls"], t["path"]))
-    else:
-        targets.sort(key=lambda t: t["path"])
+    targets.sort(key=lambda t: t["path"])
     return {"commit": commit, "targets": targets, "skipped": skipped}
 
 
@@ -154,22 +121,10 @@ def main():
     listing.add_argument("--schema", nargs="+", default=[])
     listing.add_argument("--kind", choices=("kernel-less", "with-kernel", "any"), default="any")
     listing.add_argument("--op", nargs="+", default=[])
-    listing.add_argument("--model", nargs="+", default=[])
     listing.add_argument("--backend", nargs="+", default=[])
-    listing.add_argument("--order", choices=("path", "gap", "calls"), default="path")
-    listing.add_argument("--min-gap-us", type=float, default=0.0)
     args = parser.parse_args()
     try:
-        result = listed(
-            args.commit,
-            args.schema,
-            args.kind,
-            args.op,
-            args.model,
-            args.backend,
-            args.order,
-            args.min_gap_us,
-        )
+        result = listed(args.commit, args.schema, args.kind, args.op, args.backend)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}), file=sys.stderr)
         return 2

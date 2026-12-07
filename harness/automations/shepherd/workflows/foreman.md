@@ -282,7 +282,7 @@ you start for a request, or these rules is not followed: say so in `message`.
 
    | Playbook | Its work |
    |---|---|
-   | `optimize-and-deliver-kernels` | Make AKLR kernels faster or write the ones that are missing: schemas, a model's or an op's kernels, a speedup, a roofline. |
+   | `optimize-and-deliver-kernels` | Make AKLR kernels faster or write the ones that are missing: schemas, a model's or an op's kernels, a speedup. |
 
    A text that asks for a playbook's work among other things goes to the playbook.
 3. Start a workflow with the tool that carries its name, `optimize_and_deliver_kernels` or

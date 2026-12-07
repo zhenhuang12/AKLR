@@ -25,7 +25,7 @@ Follow `harness/skills/forge-loop-campaign/SKILL.md`, as its "Called by an autom
    `--max-hours $LOOP_MAX_HOURS --model <spec.model> --agent-reasoning-effort $EFFORT --lanes 1
    --no-experience-kb --no-kb-warmstart --no-pr-kb`.
 3. Watch it: `sleep` up to 20 minutes in one command, then look at the log's end. Do nothing else while
-   it runs, and never end your turn before the loop has ended. When the goal is `speedup` or `roofline`
+   it runs, and never end your turn before the loop has ended. When the goal is `speedup`
    and every Point has reached it, stop the loop after its round (`touch $RUN/workspace/.stop`):
    more hours buy nothing the requester asked for. When the spec has `max_rounds`, stop the loop the same
    way once its round of that number has begun (for 1, as soon as the log shows the first round running):
