@@ -50,7 +50,8 @@ LOOKING = timedelta(minutes=5)
 OVERTIME = timedelta(minutes=30)
 DOCTOR = timedelta(hours=1)
 STARTS = 3
-STARTED = re.compile(r".* #([0-9]+)")
+STARTED = re.compile(r"(.+) #([0-9]+)")
+WAITS = "the request waits for a node"
 WORKFLOWS = {"node": "shepherd-spur.yml", "doctor": "diagnose-stops.lock.yml", "foreman": "foreman.lock.yml"}
 ENTRY = (
     'd=$(mktemp -d) && git -C "$d" init -q && git -C "$d" fetch -q --depth 1 '
@@ -65,6 +66,10 @@ def now():
 
 def stamp(time=None):
     return (time or now()).isoformat(timespec="seconds")
+
+
+def instant(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
 def pause(seconds):
@@ -275,9 +280,19 @@ class Shepherd:
         return len(self.live(record)) + len((record.get("asked") or {}).get("batches") or [])
 
     def holds(self, record):
-        node = record.get("node")
-        return bool(self.queued(record)) and not (
-            record["status"] in STOPPED and (not node or node.get("lost"))
+        node = record.get("node") or {}
+        if node.get("retry") or node.get("waits"):
+            return False
+        life = timedelta(minutes=int(self.job["node_minutes"]) + self.queue_minutes + 15)
+        gone = not node or node.get("lost") or (node.get("at") and now() - instant(node["at"]) > life)
+        return bool(self.queued(record)) and not (record["status"] in STOPPED and gone)
+
+    def waits(self, record):
+        return bool(
+            (record.get("node") or {}).get("waits")
+            and self.queued(record)
+            and record["status"] not in STOPPED
+            and not record.get("stopped_at")
         )
 
     def running(self, but=None):
@@ -465,7 +480,9 @@ class Shepherd:
         if record.get("stopped_at"):
             record.pop("asked", None)
         for batch in self.live(record):
-            if batch.get("unsent"):
+            if batch.get("unsent") and record.get("stopped_at"):
+                del batch["unsent"]
+            elif batch.get("unsent"):
                 over = self.submit(record, batch, spur) or over
         while record.get("asked"):
             wanted = record["asked"]["batches"].pop(0)
@@ -571,8 +588,10 @@ class Shepherd:
                 "node", {"jobs": 0, "since": stamp(), "host": None, "lost": None, "used_minutes": 0}
             )
             again = node.pop("retry", None)
-            if again and self.running(record["issue"]) >= self.limits["max_nodes"]:
-                node["retry"] = True
+            node.pop("waits", None)
+            if (lost in EXPECTED or again) and self.running(record["issue"]) >= self.limits["max_nodes"]:
+                node.update(retry=True, waits=True)
+                over = WAITS
             elif lost in EXPECTED or again:
                 if node.get("used_minutes", 0) > self.limits["node_hours"] * 60:
                     for batch in live:
@@ -676,9 +695,10 @@ class Shepherd:
             record["doctor_at"] = stamp()
         self.save(record, bump=False)
         self.publish()
-        lost = bool((record.get("node") or {}).get("lost"))
+        held = record.get("node") or {}
+        lost = bool(held.get("lost") or held.get("waits"))
         looked = not node and self.looked(record)
-        left = not node and self.left(record)
+        left = self.left(record, since=record.get("looking_at")) if node else self.left(record)
         goes = left or (
             bool(self.queued(record)) and not (lost or failed or looked) and record["status"] not in STOPPED
         )
@@ -720,34 +740,41 @@ class Shepherd:
             raise RuntimeError(f"not started: {'; '.join(failed)}")
         return {"started": len(wanted)}
 
-    def left(self, record):
-        return bool(
-            (record.get("closed_at") or record.get("stopped_at"))
-            and (record.get("node") or self.queued(record))
-            and not self.looked(record)
-        )
+    def left(self, record, since=None):
+        ended = max(filter(None, [record.get("closed_at"), record.get("stopped_at")]), default=None)
+        if not ended or not (record.get("node") or self.queued(record)):
+            return False
+        if since:
+            return datetime.fromisoformat(ended) >= datetime.fromisoformat(since)
+        return not self.looked(record)
 
     def leftovers(self):
         nodes = []
+        free = self.limits["max_nodes"] - self.running()
         for record in self.records():
-            if self.left(record):
+            waited = self.waits(record) and not self.looked(record) and free > 0
+            if waited:
+                del record["node"]["waits"]
+                free -= 1
+            if waited or self.left(record):
                 record["looking_at"] = stamp()
                 self.save(record, bump=False)
                 nodes.append(record["issue"])
         return {"nodes": nodes, "foreman": self.unheard()}
 
     def started(self):
+        began = json.loads(gh("api", f"repos/{self.repository}/actions/runs/{self.run}"))
+        since = instant(began.get("run_started_at") or began["created_at"])
         listed = gh(
             "run", "list", "--repo", self.repository, "--event", "workflow_dispatch", "--limit", "100",
-            "--json", "displayTitle,createdAt",
+            "--json", "displayTitle,createdAt,workflowName",
         )  # fmt: skip
-        runs = {}
+        issues = set()
         for run in json.loads(listed):
             named = STARTED.fullmatch(run["displayTitle"])
-            if named:
-                at = datetime.fromisoformat(run["createdAt"].replace("Z", "+00:00"))
-                runs[int(named.group(1))] = max(at, runs.get(int(named.group(1)), at))
-        return runs
+            if named and named.group(1) == run["workflowName"] and instant(run["createdAt"]) >= since:
+                issues.add(int(named.group(2)))
+        return issues
 
     def unheard(self):
         made = self.state / "passes" / f"{self.run}.json"
@@ -755,7 +782,7 @@ class Shepherd:
             return False
         try:
             started = self.started()
-        except (subprocess.CalledProcessError, ValueError, KeyError) as error:
+        except (subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
             print(f"the started runs were not listed: {error}", file=sys.stderr)
             return False
         again = False
@@ -764,9 +791,7 @@ class Shepherd:
             held = (record or {}).get("pass") or {}
             if record is None or record.get("closed_at"):
                 continue
-            if held.get("run") != self.run or held.get("by") != "foreman" or not self.tasks(record):
-                continue
-            if issue in started and started[issue] >= datetime.fromisoformat(held["at"]):
+            if held.get("run") != self.run or not self.tasks(record) or issue in started:
                 continue
             del record["pass"]
             record["unanswered"] = record.get("unanswered", 0) + 1
@@ -931,6 +956,7 @@ class Shepherd:
                 self.queued(record)
                 and record["status"] not in STOPPED
                 and not record.get("stopped_at")
+                and not (record.get("node") or {}).get("waits")
                 and seen
                 and now() > datetime.fromisoformat(seen) + UNWATCHED
             ):

@@ -189,8 +189,7 @@ def test_the_foreman_starts_the_workflows_it_lists_and_does_an_ordinary_task_its
     assert starts(FOREMAN, ran="needs.gate.result == 'success'") == [
         "start=()",
         '[[ "$FAILED" != true ]] || start+=(--doctor-run "$GITHUB_RUN_ID")',
-        'left=$(python3 -I "$SHEPHERD" leftovers --config "$POLICY")',
-        'echo "$left"',
+        """left=$(jq -ce . "$RUNNER_TEMP/shepherd-left.json" 2> /dev/null) || left='{"nodes":[],"foreman":false}'""",
         'for issue in $(jq -r ".nodes[]" <<< "$left"); do',
         '  start+=(--node "$issue")',
         "done",
@@ -198,6 +197,10 @@ def test_the_foreman_starts_the_workflows_it_lists_and_does_an_ordinary_task_its
         START,
     ]
     assert compiled(PLAYBOOK)["run-name"] == "optimize-and-deliver-kernels #${{ inputs.issue }}"
+    ran = [step.get("run", "") for step in compiled(FOREMAN)["jobs"]["progress"]["steps"]]
+    left = next(index for index, run in enumerate(ran) if '"$SHEPHERD" leftovers' in run)
+    assert compiled(FOREMAN)["jobs"]["progress"]["steps"][left]["shell"] == "bash"
+    assert left < next(index for index, run in enumerate(ran) if '"$SHEPHERD" progress' in run)
 
 
 DOCTOR_LOCK, FOREMAN_LOCK, NODE_FILE = "diagnose-stops.lock.yml", "foreman.lock.yml", "shepherd-spur.yml"

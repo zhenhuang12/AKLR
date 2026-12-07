@@ -294,11 +294,19 @@ def test_what_a_batch_printed_on_a_node_it_lost_is_kept_apart_from_what_its_next
     assert "SHEPHERD_ERROR the node went away" in (folder / "job.log").read_text()
     cluster.becomes("TIMEOUT")
     spur.node("shp-r5", node())
-    assert run_node(cluster, DOCKER="exit 0").returncode == 0
     cluster.becomes("RUNNING")
+    assert spur.state("shp-5-b1-900-1")["phase"] == "Running"
+    assert spur.log("shp-5-b1-900-1", spur.state("shp-5-b1-900-1"), 50) == []
+    assert run_node(cluster, DOCKER="exit 0").returncode == 0
     printed = spur.log("shp-5-b1-900-1", spur.state("shp-5-b1-900-1"), 50)
     assert printed == ["ran shp-5-b1-900-1"]
     assert "SHEPHERD_ERROR the node went away" in (folder / "job.log.1").read_text()
+    spur.create(batch("shp-5-b2-900-1"))
+    cluster.becomes("TIMEOUT")
+    spur.node("shp-r5", node())
+    assert spur.log("shp-5-b1-900-1", {}, 50) == ["ran shp-5-b1-900-1"]
+    (folder / "job.log").write_text("step\rSHEPHERD_ERROR quoted\nlast\n")
+    assert spur.log("shp-5-b1-900-1", {}, 50) == ["step\rSHEPHERD_ERROR quoted", "last"]
 
 
 def test_a_request_gives_its_node_up_and_is_dropped_with_what_it_wrote(cluster):

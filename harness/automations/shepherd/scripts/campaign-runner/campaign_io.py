@@ -133,13 +133,13 @@ def result(spec, run, clone, base):
 
 
 def unpack(log, output):
-    log, output = Path(log).read_text(errors="replace"), Path(output)
+    log, output = Path(log).read_bytes().decode(errors="replace"), Path(output)
     if output.exists():
         raise ValueError(f"{output} exists")
     try:
         lines = json.loads(log)["logs"]
     except (ValueError, KeyError, TypeError):
-        lines = log.splitlines()
+        lines = log.split("\n")
     lines = [line.rstrip() for line in lines if isinstance(line, str)]
 
     def marked(pattern):

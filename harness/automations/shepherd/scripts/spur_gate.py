@@ -268,7 +268,13 @@ def submit(request, asked, excluded):
 
 def log(folder, lines):
     try:
-        with open(folder / "job.log", errors="replace") as file:
+        taken = (ROOT / "requests" / read(folder / "request") / "job.id").stat().st_mtime
+        if not (folder / "exit").exists() and (folder / "job.log").stat().st_mtime < taken:
+            return {"logs": []}
+    except OSError:
+        pass
+    try:
+        with open(folder / "job.log", errors="replace", newline="\n") as file:
             return {"logs": [line.rstrip("\n") for line in deque(file, maxlen=lines)] if lines else []}
     except OSError:
         return {"logs": []}

@@ -218,7 +218,13 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - name: Find what this pass left
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 -I "$SHEPHERD" leftovers --config "$POLICY" | tee "$RUNNER_TEMP/shepherd-left.json"
       - name: Rewrite the progress comments and status labels
+        if: always()
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: python3 -I "$SHEPHERD" progress --config "$POLICY"
@@ -237,8 +243,7 @@ jobs:
         run: |
           start=()
           [[ "$FAILED" != true ]] || start+=(--doctor-run "$GITHUB_RUN_ID")
-          left=$(python3 -I "$SHEPHERD" leftovers --config "$POLICY")
-          echo "$left"
+          left=$(jq -ce . "$RUNNER_TEMP/shepherd-left.json" 2> /dev/null) || left='{"nodes":[],"foreman":false}'
           for issue in $(jq -r ".nodes[]" <<< "$left"); do
             start+=(--node "$issue")
           done
