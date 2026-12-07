@@ -1786,9 +1786,50 @@ def test_a_node_the_doctor_lets_be_taken_again_waits_for_the_node_another_reques
     assert shepherd.record()["status"] == "running" and shepherd.run("leftovers")["nodes"] == []
     other.unlink()
     assert shepherd.run("leftovers")["nodes"] == [5] and shepherd.run("leftovers")["nodes"] == []
+    shepherd.later(seconds=30)
+    shepherd.run("observe")
+    assert shepherd.record()["status"] == "running" and not shepherd.record().get("alert")
+    shepherd.later(minutes=6)
+    assert shepherd.run("leftovers")["nodes"] == [5]
     spur.script += [lambda: setattr(spur, "node_phase", "Running"), lambda: shepherd.returns(["loop"])]
     (ended,) = shepherd.run("node", "--issue", "5")["batches"]
     assert ended["ended"] == "the worker ended" and len(spur.nodes) == 2
+    assert "waits" not in shepherd.record()["node"] and shepherd.run("leftovers")["nodes"] == []
+
+
+def test_a_request_that_lets_its_node_go_starts_the_foreman_for_the_request_that_waits_for_one(shepherd):
+    shepherd.label("optimize")
+    shepherd.asks(SCHEMA)
+    spur = shepherd.spur
+    spur.script += [lambda: setattr(spur, "node_phase", "Running")]
+    spur.script += [lambda: setattr(spur, "node_phase", "NODE_FAIL")]
+    assert shepherd.run("node", "--issue", "5")["over"] == "the node was lost"
+    assert shepherd.run("after", "--issue", "5", "--node")["foreman"] is False
+    other = another(shepherd)
+    data = json.loads(other.read_text())
+    data["node"].update(retry=True, waits=True)
+    other.write_text(json.dumps(data))
+    assert shepherd.run("after", "--issue", "5", "--node")["foreman"] is True
+    said = shepherd.run("verdict", "--issue", "5", "--verdict", "needs-owner", "--message", "the node failed")
+    assert said["foreman"] is True
+    assert shepherd.run("leftovers")["nodes"] == [6]
+    assert shepherd.run("after", "--issue", "5", "--node")["foreman"] is False
+
+
+def test_a_request_let_go_on_whose_node_still_runs_holds_it(shepherd):
+    shepherd.label("optimize")
+    shepherd.asks(SCHEMA)
+    spur = shepherd.spur
+    spur.script += [lambda: setattr(spur, "node_phase", "Running")]
+    spur.script += [lambda: setattr(spur, "node_phase", "UNKNOWN")]
+    assert shepherd.run("node", "--issue", "5")["over"] == "the node was lost"
+    spur.node_phase = "Running"
+    shepherd.run("verdict", "--issue", "5", "--verdict", "retry", "--message", "the node is there")
+    spur.script += [lambda: None, lambda: None]
+    shepherd.run("node", "--issue", "5")
+    assert "retry" not in shepherd.record()["node"] and len(spur.nodes) == 1
+    shepherd.run("observe")
+    assert shepherd.inbox()["requests_with_a_node"] == 1
 
 
 def test_two_requests_let_go_on_at_once_do_not_wait_for_each_other(shepherd):

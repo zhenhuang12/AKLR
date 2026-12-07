@@ -295,6 +295,11 @@ class Shepherd:
             and not record.get("stopped_at")
         )
 
+    def wakes(self):
+        return self.limits["max_nodes"] > self.running() and any(
+            self.waits(record) and not self.looked(record) for record in self.records()
+        )
+
     def running(self, but=None):
         return sum(self.holds(record) for record in self.records() if record["issue"] != but)
 
@@ -537,6 +542,8 @@ class Shepherd:
                 node["host"] = state["host"]
             if state and state.get("phase") == "Running":
                 up = True
+                if node:
+                    node.pop("retry", None)
                 batch.setdefault("running_since", stamp())
             else:
                 batch.pop("running_since", None)
@@ -708,7 +715,7 @@ class Shepherd:
         return {
             "node": goes,
             "doctor": doctor,
-            "foreman": bool(self.tasks(record)),
+            "foreman": bool(self.tasks(record)) or self.wakes(),
         }
 
     def start(self, nodes, doctor, doctor_run, foreman):
@@ -754,7 +761,6 @@ class Shepherd:
         for record in self.records():
             waited = self.waits(record) and not self.looked(record) and free > 0
             if waited:
-                del record["node"]["waits"]
                 free -= 1
             if waited or self.left(record):
                 record["looking_at"] = stamp()
@@ -853,7 +859,7 @@ class Shepherd:
             "verdict": verdict,
             "status": record["status"],
             "node": bool(self.queued(record)) and record["status"] not in STOPPED,
-            "foreman": bool(record["todo"]),
+            "foreman": bool(record["todo"]) or self.wakes(),
         }
 
     def collect(self, spur, name, batch, lines):

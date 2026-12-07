@@ -134,8 +134,8 @@ and one behind it, so the node does not wait for the agent that judges the first
 with. The account runs one node at a time, so `limits.max_nodes` is 1 and a second request waits
 for the first one's node. A request stopped for the doctor or its owner counts only while it holds a
 node, and no longer than spur lets a node live (`job.node_minutes` after its wait in the queue). Once let
-go on, it waits for the node another request took meanwhile: its node's job ends, and the foreman's last
-job starts it again when a node is free. When the partition has no free node spur keeps the node pending,
+go on, it waits for the node another request took meanwhile: its node's job ends, the job that lets a
+node go starts the foreman, and the foreman's last job starts the node's job again once a node is free. When the partition has no free node spur keeps the node pending,
 for `job.queue_minutes` at most. A node spur refuses stops the request for the doctor, with spur's reason.
 
 ## Image
