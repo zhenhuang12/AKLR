@@ -148,6 +148,9 @@ class ValuesRecord(spec.FrozenModel):
     values: dict[str, tuple[spec.Run, ...] | spec.ValuesFile | None]
     # made while a CUDA graph was captured: counted once, however often the graph replays
     captured: bool = False
+    # made in a step the engine serves from a graph's replay, which this run ran eagerly to
+    # record it (``replayed_step``): counted call by call, with its values
+    replayed: bool = False
     n_calls: PositiveInt
 
 
@@ -160,11 +163,15 @@ def values_line_head(record: CallRecord, axes: Mapping[str, int]) -> str:
 
 
 def values_line(
-    head: str, values: Mapping[str, Sequence[Sequence[int]] | Mapping[str, Any] | None], is_captured: bool
+    head: str,
+    values: Mapping[str, Sequence[Sequence[int]] | Mapping[str, Any] | None],
+    is_captured: bool,
+    *,
+    is_replayed: bool = False,
 ) -> str:
     """One call's values line: ``head`` (``values_line_head``) and its tensors' runs or
     ``ValuesFile`` json."""
-    captured = ',"captured":true' if is_captured else ""
+    captured = ',"captured":true' if is_captured else ',"replayed":true' if is_replayed else ""
     return f'{head},"values":{json.dumps(values, separators=(",", ":"))}{captured}}}'
 
 
@@ -375,6 +382,7 @@ class MixedSchema(NamedTuple):
     n_calls: int
     n_points: int  # distinct axes points called
     n_captured: int  # calls made inside a graph capture
+    n_replayed: int  # calls of a step the engine replays, recorded eagerly
     workloads: tuple[MixedWorkload, ...]  # in the file's order
 
     @property
@@ -395,6 +403,7 @@ class _MixRecord(NamedTuple):
     cost: int  # the product of its free var axes (``_free_axes``)
     n_calls: int
     n_captured: int
+    n_replayed: int
 
 
 class _MixPending(NamedTuple):
@@ -513,16 +522,28 @@ def mix_schemas(
     if top < 1:
         raise ValueError(f"--top {top}: at least 1")
     calls = read_calls(calls_dir)
-    # (contract_id, point, scalars, target, values, n_calls, n_captured) of the in-contract calls
-    sources: list[tuple[str, spec.PointSpec, Mapping[str, Any], DeviceTarget, Mapping[str, Any], int, int]]
+    # (contract_id, point, scalars, target, values, n_calls, n_captured, n_replayed) of the
+    # in-contract calls
+    sources: list[
+        tuple[str, spec.PointSpec, Mapping[str, Any], DeviceTarget, Mapping[str, Any], int, int, int]
+    ]
     if values := read_values(calls_dir):
         sources = [
-            (v.contract_id, v.point, v.scalars, v.target, v.values, v.n_calls, v.n_calls * v.captured)
+            (
+                v.contract_id,
+                v.point,
+                v.scalars,
+                v.target,
+                v.values,
+                v.n_calls,
+                v.n_calls * v.captured,
+                v.n_calls * v.replayed,
+            )
             for v in values
         ]
     else:
         sources = [
-            (c.contract_id, c.point, c.scalars, c.target, {}, c.n_calls, 0)
+            (c.contract_id, c.point, c.scalars, c.target, {}, c.n_calls, 0, 0)
             for c in calls
             if c.point is not None
         ]
@@ -531,7 +552,7 @@ def mix_schemas(
     n_outside_domain = 0
     errors: list[str] = []
     pending: dict[tuple[str, str], _MixPending] = {}
-    for record_contract_id, point, scalars, target, recorded, n_calls, n_captured in chosen:
+    for record_contract_id, point, scalars, target, recorded, n_calls, n_captured, n_replayed in chosen:
         try:
             contract = ContractRegistry.default().get(record_contract_id)
         except UnknownContractError:
@@ -558,9 +579,11 @@ def mix_schemas(
         )
         free = _free_axes(contract)
         cost = math.prod(v for a, v in workload["axes"].items() if a in free)
-        seen = p.records.get(key, _MixRecord(workload, cost, 0, 0))
+        seen = p.records.get(key, _MixRecord(workload, cost, 0, 0, 0))
         p.records[key] = seen._replace(
-            n_calls=seen.n_calls + n_calls, n_captured=seen.n_captured + n_captured
+            n_calls=seen.n_calls + n_calls,
+            n_captured=seen.n_captured + n_captured,
+            n_replayed=seen.n_replayed + n_replayed,
         )
         p.targets.add(target)
     files: dict[Path, bytes | Path] = {}  # a schema's bytes, or the values file to copy
@@ -610,6 +633,7 @@ def mix_schemas(
                 n_calls=n_calls,
                 n_points=len({axes_text(r.workload["axes"]) for r in p.records.values()}),
                 n_captured=n_captured,
+                n_replayed=sum(r.n_replayed for r in p.records.values()),
                 workloads=tuple(
                     MixedWorkload(dict(w.axes), w.weight, bool(w.values), *stood_for[axes_text(w.axes)])
                     for w in narrowed.workloads
@@ -656,6 +680,7 @@ def _print_mix(mix: Mix) -> None:
             "total_calls": s.n_calls,
             "distinct_points": s.n_points,
             "captured_share": s.n_captured / s.n_calls,
+            "replayed_share": s.n_replayed / s.n_calls,
             "workloads": [
                 {"axes": w.axes, "weight": w.weight, "traced": w.is_traced, "calls": w.n_calls}
                 for w in s.workloads

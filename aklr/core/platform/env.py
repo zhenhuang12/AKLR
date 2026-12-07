@@ -25,6 +25,7 @@ __all__ = [
     "ENV_SGLANG_PLUGIN",
     "ENV_SOFT_MIN_SPEEDUP",
     "ENV_TRACE",
+    "ENV_SGLANG_EAGER_DECODE",
     "ENV_VLLM_PLUGIN",
     "RuntimeEnv",
     "trace_mode",
@@ -41,6 +42,7 @@ ENV_EXPORT_VALUES = "AKLR_EXPORT_VALUES"
 ENV_EXPORT_VALUES_OF = "AKLR_EXPORT_VALUES_OF"
 ENV_EXPORT_VALUES_MAX_BYTES = "AKLR_EXPORT_VALUES_MAX_BYTES"
 ENV_MEASURED_DIR = "AKLR_MEASURED_DIR"
+ENV_SGLANG_EAGER_DECODE = "AKLR_SGLANG_EAGER_DECODE"
 ENV_SGLANG_PLUGIN = "AKLR_SGLANG_PLUGIN"
 ENV_VLLM_PLUGIN = "AKLR_VLLM_PLUGIN"
 ENV_AITER_PLUGIN = "AKLR_AITER_PLUGIN"
@@ -119,6 +121,13 @@ class RuntimeEnv:
         if plugin not in ("0", "1"):
             raise ValueError(f"{ENV_SGLANG_PLUGIN}={plugin!r}: expected '1' or '0'")
         self.is_sglang_plugin_enabled = plugin == "1"
+        # AKLR_SGLANG_EAGER_DECODE: "1" starts sglang with its decode CUDA graphs off and marks the
+        # calls of the steps it would have replayed: a recording run's, as a capture's tensors
+        # cannot be read and a replay's calls are not counted
+        eager_decode = os.environ.get(ENV_SGLANG_EAGER_DECODE) or "0"
+        if eager_decode not in ("0", "1"):
+            raise ValueError(f"{ENV_SGLANG_EAGER_DECODE}={eager_decode!r}: expected '1' or '0'")
+        self.is_sglang_eager_decode = eager_decode == "1"
         # AKLR_VLLM_PLUGIN: "1" sends the vLLM calls the plugin routes to AKLR
         plugin = os.environ.get(ENV_VLLM_PLUGIN) or "0"
         if plugin not in ("0", "1"):

@@ -148,11 +148,13 @@ def test_a_call_line_is_its_parts_around_its_count(n_calls: int) -> None:
     assert f"{before}{n_calls}{after}" == record.line()
 
 
-def _values_lines(record: export.CallRecord, ends: list[list[int]] | None, captured: bool = False) -> str:
+def _values_lines(
+    record: export.CallRecord, ends: list[list[int]] | None, captured: bool = False, replayed: bool = False
+) -> str:
     """The values lines of ``record``'s calls: every row's window from key 0 to ``ends`` (runs)."""
     axes = {a: record.point.axes[a] for a in ("n_q", "n_k", "n_cols")}
     values = {"cu_starts": [[0, 0, axes["n_q"]]] if ends else None, "cu_ends": ends}
-    line = export.values_line(export.values_line_head(record, axes), values, captured)
+    line = export.values_line(export.values_line_head(record, axes), values, captured, is_replayed=replayed)
     return f"{line}\n" * record.n_calls
 
 
@@ -220,6 +222,21 @@ class TestMix:
             (12 / 14, False),
             (2 / 14, False),
         ]
+
+    def test_a_replayed_step_recorded_eagerly_keeps_its_weights(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Calls of the step the engine replays, recorded with its graphs off, are counted call by
+        call: the mix is weighted, and says which share of it they are."""
+        directory = tmp_path / "calls"
+        directory.mkdir()
+        lines = "".join(_values_lines(r, [[1, 1, r.point.axes["n_q"]]], replayed=True) for r in self._RECORDS)
+        (directory / "values.pid1.jsonl").write_text(lines)
+        argv = ["mix", "--from", str(directory), "--to", str(tmp_path / "out"), "--language", "triton"]
+        assert export.main([*argv, "--top", "2"], export_dir=tmp_path) == 0
+        (file,) = json.loads(capsys.readouterr().out.splitlines()[-1].removeprefix("mix: "))
+        assert (file["captured_share"], file["replayed_share"]) == (0.0, 1.0)
+        assert [w["weight"] for w in file["workloads"]] == [12 / 14, 2 / 14]
 
     def test_graph_captures_leave_the_weights_out(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

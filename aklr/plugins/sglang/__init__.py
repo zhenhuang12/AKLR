@@ -51,5 +51,8 @@ def _register() -> None:
             dspark_verify_logits,
             dsv41_glue,
         )
-    if layer_routes or capture_only:
+    is_eager_decode = env.is_sglang_eager_decode and not env.is_all_disabled
+    if is_eager_decode:
+        importlib.import_module(f"{__name__}.eager_decode").start()
+    if layer_routes or capture_only or is_eager_decode:
         hook.install()

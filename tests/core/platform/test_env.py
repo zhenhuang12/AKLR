@@ -24,6 +24,7 @@ class TestRuntimeEnv:
             ("AKLR_EXPORT_VALUES_OF", "topk_indices"),
             ("AKLR_EXPORT_VALUES_MAX_BYTES", "many"),
             ("AKLR_EXPORT_VALUES_MAX_BYTES", "-1"),
+            ("AKLR_SGLANG_EAGER_DECODE", "yes"),
             ("AKLR_MIN_SPEEDUP", "abc"),
             ("AKLR_MIN_SPEEDUP", "nan"),
             ("AKLR_SOFT_MIN_SPEEDUP", "abc"),
@@ -72,3 +73,9 @@ class TestRuntimeEnv:
         assert RuntimeEnv().export_values_max_bytes == 4 * 2**30
         monkeypatch.setenv("AKLR_EXPORT_VALUES_MAX_BYTES", "1000")
         assert RuntimeEnv().export_values_max_bytes == 1000
+
+    def test_sglang_eager_decode_is_off_unless_asked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``AKLR_SGLANG_EAGER_DECODE=1`` asks the sglang plugin for a decode step without graphs."""
+        assert not RuntimeEnv().is_sglang_eager_decode
+        monkeypatch.setenv("AKLR_SGLANG_EAGER_DECODE", "1")
+        assert RuntimeEnv().is_sglang_eager_decode

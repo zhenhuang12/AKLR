@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+
+"""``AKLR_SGLANG_EAGER_DECODE=1``: sglang runs its decode step without CUDA graphs, for a run that records
+the calls.
+
+A call inside a graph's capture is recorded once, however often the graph replays, and its tensors cannot be
+read: reading synchronizes, which a capture does not allow. So the decode step of a served model has no
+recorded values and no call counts. In this mode the sglang plugin adds ``--cuda-graph-backend-decode
+disabled`` to the server's command line before sglang parses it (sglang loads its plugins first), and this
+route marks the calls of every forward sglang would have served from a decode graph, so that the records
+tell them from a prefill's. Such a run is slower than the served one and is for recording only. Imported by
+the sglang plugin in that mode only."""
+
+from __future__ import annotations
+
+import sys
+
+from aklr.core.platform.env import ENV_SGLANG_EAGER_DECODE
+from aklr.core.runtime.dispatch import replayed_step
+from aklr.plugins.sglang.hook import sglang_route, sglang_version, sglang_version_matches
+
+__all__ = ["start"]
+
+_FLAG = "--cuda-graph-backend-decode"
+# the releases whose ModelRunner._forward_raw and ForwardMode.is_cuda_graph were read
+_VERSIONS = ("0.5.22",)
+
+
+def start() -> None:
+    """Turn the decode graphs off on the command line sglang is about to parse; raises on a sglang whose
+    decode step this module does not know, which would record a decode as a prefill."""
+    installed = sglang_version()
+    if not sglang_version_matches(installed, _VERSIONS):
+        raise RuntimeError(
+            f"{ENV_SGLANG_EAGER_DECODE}=1: sglang {installed} is not one of {', '.join(_VERSIONS)}, "
+            "the releases whose decode step this mode marks"
+        )
+    kept, is_value = [], False
+    for word in sys.argv:
+        if is_value:
+            is_value = False
+        elif word == _FLAG:
+            is_value = True
+        elif not word.startswith(f"{_FLAG}="):
+            kept.append(word)
+    sys.argv[:] = [*kept, _FLAG, "disabled"]
+
+
+@sglang_route(
+    "sglang.srt.model_executor.model_runner.ModelRunner._forward_raw",
+    versions=_VERSIONS,
+    around=True,
+)
+def _forward_raw(forward_raw, self, forward_batch, *args, **kwargs):
+    """sglang's forward of one batch; one whose mode a decode graph serves (decode, target verify, idle)
+    runs inside ``replayed_step``."""
+    if not forward_batch.forward_mode.is_cuda_graph():
+        return forward_raw(self, forward_batch, *args, **kwargs)
+    with replayed_step():
+        return forward_raw(self, forward_batch, *args, **kwargs)

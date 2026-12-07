@@ -32,6 +32,7 @@ from aklr.core.runtime.dispatch import (
     DispatchTable,
     FallbackReason,
     KernelDispatcher,
+    replayed_step,
 )
 from tests.op_case import GEMM_KERNEL_SOURCE, KERNEL_TARGET, OpCase
 
@@ -434,6 +435,29 @@ class TestValueRecording:
         }
         assert (captured.n_calls, captured.captured) == (1, True)
         assert captured.values == {"cu_starts": None, "cu_ends": None}
+
+    def test_a_replayed_step_run_eagerly_is_marked_and_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Inside ``replayed_step()`` (the engine's decode step, its graphs off for the recording) a
+        call's line is marked ``replayed`` and holds its values; a capture inside it stays a capture."""
+        case = OpCase.of("fp8_mqa_logits@1.0")
+        key = FastKeyCodec.from_contract(case.contract).to_fast_key(case.point)
+        call = case.call(case.inputs())
+        recorder = CallRecorder(tmp_path, DeviceTarget.from_names(**KERNEL_TARGET), records_values=True)
+        recorder.count(case.contract, key, call, None)
+        with replayed_step():
+            recorder.count(case.contract, key, call, None)
+            with monkeypatch.context() as patch:
+                patch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+                recorder.count(case.contract, key, call, None)
+        recorder.count(case.contract, key, call, None)
+        recorder.save_or_warn()
+        marks = {
+            (r.replayed, r.captured): (r.n_calls, r.values["cu_ends"] is not None)
+            for r in read_values(tmp_path)
+        }
+        assert marks == {(False, False): (2, True), (True, False): (1, True), (False, True): (1, False)}
 
     def test_a_tensor_of_too_many_runs_is_kept_whole(self, tmp_path: Path) -> None:
         """Windows no runs hold are written to a file of their bytes, which the line names."""

@@ -6,7 +6,7 @@ from aklr.core.runtime.dispatch._dispatcher import (
     FallbackReason,
     KernelDispatcher,
 )
-from aklr.core.runtime.dispatch._recorder import CallRecorder
+from aklr.core.runtime.dispatch._recorder import CallRecorder, is_in_replayed_step, replayed_step
 from aklr.core.runtime.dispatch._registry import DispatcherRegistry, api
 from aklr.core.runtime.dispatch._sglang import (
     SGLANG_HOOKED_METHOD,
@@ -25,7 +25,9 @@ __all__ = [
     "KernelDispatcher",
     "Trace",
     "api",
+    "is_in_replayed_step",
     "register_sglang_plugin",
     "register_vllm_plugin",
+    "replayed_step",
     "trace",
 ]

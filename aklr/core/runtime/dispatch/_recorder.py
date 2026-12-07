@@ -6,7 +6,8 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -32,7 +33,7 @@ from aklr.core.platform.env import DEFAULT_EXPORT_VALUES_MAX_BYTES
 if TYPE_CHECKING:
     from aklr.core.runtime.dispatch._dispatcher import FallbackReason
 
-__all__ = ["CallRecorder"]
+__all__ = ["CallRecorder", "is_in_replayed_step", "replayed_step"]
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,6 +49,29 @@ _READ_COST_FACTOR = 100
 _NEW_KEY_READ_COST_FACTOR = 10
 # the dtypes of an index: an integer tensor of another one (uint8, bool) is data
 _INDEX_DTYPES = frozenset({"int32", "int64"})
+
+
+# whether the caller is inside ``replayed_step``; a serving engine runs its steps on one thread
+_IS_IN_REPLAYED_STEP = False
+
+
+@contextmanager
+def replayed_step() -> Iterator[None]:
+    """Around a step the engine serves from a CUDA graph's replay, run eagerly so that its
+    calls can be recorded: a graph's capture is recorded once and its tensors cannot be read,
+    so a recording run turns the graphs off and says here which calls they would have held.
+    Their values lines are marked ``replayed``."""
+    global _IS_IN_REPLAYED_STEP  # noqa: PLW0603
+    was, _IS_IN_REPLAYED_STEP = _IS_IN_REPLAYED_STEP, True
+    try:
+        yield
+    finally:
+        _IS_IN_REPLAYED_STEP = was
+
+
+def is_in_replayed_step() -> bool:
+    """Whether the caller is inside ``replayed_step``."""
+    return _IS_IN_REPLAYED_STEP
 
 
 class _ValueNames(NamedTuple):
@@ -291,7 +315,7 @@ class CallRecorder:
             self._read_at = time.monotonic()
             self._read_cost = self._read_at - now
             self._read_keys.add(record_key)
-        self._value_lines.append(values_line(head, values, is_captured))
+        self._value_lines.append(values_line(head, values, is_captured, is_replayed=_IS_IN_REPLAYED_STEP))
         if time.monotonic() - self._values_flushed_at >= 1.0:
             self.flush_values_or_warn()
 

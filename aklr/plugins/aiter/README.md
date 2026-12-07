@@ -186,6 +186,13 @@ draw makes the full range), a schema of round shapes does not stand for the real
      Never in a measured or production run.
    - A call made while a CUDA graph is captured carries `"captured": true` and `null` values: its tensors are
      not read, and it is counted once however often the graph replays.
+   - A served sglang runs its decode step from such graphs, so its decode has neither values nor call counts.
+     `AKLR_SGLANG_EAGER_DECODE=1` records it: the sglang plugin starts the server with
+     `--cuda-graph-backend-decode disabled` and marks the calls of every forward a decode graph would have
+     served (decode, target verify) with `"replayed": true`. They are counted call by call and read like any
+     other, and `export mix` reports their share as `replayed_share`. The server is slower without its graphs,
+     and a route that asks whether a graph is being captured takes its eager branch: a recording run only.
+     sglang 0.5.22; on another release the plugin does not start in this mode.
 2. `python -m aklr export mix --from DIR --to DIR --language L [--contract ID] [--top K]` writes, per schema name,
    one kernel-less file of at most K (default 8) workloads that stand for the recorded calls, read from the
    values files when there are any, else from the calls files. Equal calls (axes, scalars, values) are counted;
@@ -582,6 +589,7 @@ Read only by `RuntimeEnv()` in `aklr/core/platform/env.py`.
 | `AKLR_EXPORT_VALUES` | `1`, `0`, unset | with `AKLR_EXPORT=1`, also record each call's index tensors' values for `export mix`; copies the one-dimension ones to the CPU on every call and the others of one call a second, so for diagnostic runs only; any other value is an error |
 | `AKLR_EXPORT_VALUES_OF` | `<contract id>:<tensor input>,...` | with `AKLR_EXPORT_VALUES=1`, also record these tensors, which the recorder's rule (the integer index tensors) does not take; a name that is no row-major tensor input of its contract is an error |
 | `AKLR_EXPORT_VALUES_MAX_BYTES` | a number of bytes | the most one process writes of tensors recorded whole, default 4 GiB |
+| `AKLR_SGLANG_EAGER_DECODE` | `1`, `0`, unset | `1`: with the sglang plugin, the server starts with its decode CUDA graphs off and the calls of the steps they would have served are marked `replayed` in the values lines, so that a recording run holds the decode step's values and call counts; slower than the served engine, for recording runs only; sglang 0.5.22 |
 | `AKLR_VALUES_DIR` | a path | where a workload's values kept whole are read from (`<sha256>.bin`); unset: such a tensor is drawn from its distribution, with a warning |
 | `AKLR_EXPORT_DIR` | a path | the export directory, default `./aklr_export`; setting it alone records nothing |
 | `AKLR_MEASURED_DIR` | a path | a directory laid out like the checkout whose schemas replace the committed ones they name |
