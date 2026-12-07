@@ -1,0 +1,144 @@
+{
+  "schema_version": 5,
+  "name": "gemm_a8w8_blockscale_fnuz_n4096_k512",
+  "contract_id": "gemm_a8w8_blockscale_fnuz@1.0",
+  "description": "fp8 gemm dequantized per block on float8_e4m3fnuz operands: out = (a * a_scale) @ (b * b_scale)^T, a fp32 scale per 1 x 128 of a (K-major, (m, ceil(k / 128))) and per 128 x 128 of b, b as (n, k), tail blocks partial, no bias; sglang's block-scaled fp8 linear on gfx942",
+  "op_type": "gemm_a8w8_blockscale_fnuz",
+  "axes": {
+    "m": {
+      "type": "var",
+      "description": "Tokens."
+    },
+    "n": {
+      "type": "const",
+      "value": 4096,
+      "description": "Output columns."
+    },
+    "k": {
+      "type": "const",
+      "value": 512,
+      "description": "Reduction length."
+    },
+    "scale_rows": {
+      "type": "const",
+      "value": 32,
+      "description": "Weight-scale rows."
+    },
+    "scale_columns": {
+      "type": "const",
+      "value": 4,
+      "description": "Scale columns."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "a": {
+      "shape": [
+        "m",
+        "k"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Activations, quantized per 1 x 128."
+    },
+    "b": {
+      "shape": [
+        "n",
+        "k"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Weights, (n, k)."
+    },
+    "a_scale": {
+      "shape": [
+        "m",
+        "scale_columns"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "Per 1 x 128 block of a."
+    },
+    "b_scale": {
+      "shape": [
+        "scale_rows",
+        "scale_columns"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -3,
+        "log2_hi": 0
+      },
+      "description": "Per 128 x 128 block of b."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "m",
+        "n"
+      ],
+      "dtype": "bfloat16",
+      "description": "a @ b^T, scaled."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "m": 6187
+      },
+      "weight": 0.2915955024195844
+    },
+    {
+      "axes": {
+        "m": 8049
+      },
+      "weight": 0.04972601764873328
+    },
+    {
+      "axes": {
+        "m": 8192
+      },
+      "weight": 0.6586784799316823
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "requires": {
+      "triton": ">=3.8.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"Block-scaled fp8 GEMM for gemm_a8w8_blockscale_fnuz on gfx942: MFMA tiles pipelined over K scale blocks,\neach block's a and b scales folded into one multiply, bf16 rounded in integers and stored streaming. Big row\ntiles fill whole rounds of one workgroup per CU, small tiles cover the tail; neighbour tiles share an XCD.\"\"\"\n\nimport functools\n\nimport torch\nimport triton\nimport triton.language as tl\n\nGROUP_K = 128\nGROUP_N = 128\nNUM_XCDS = 8\nBIG_M = 128\nSMALL_M = 64\nSPLIT_WG_PER_CU = 1\n\n\n@triton.jit\ndef _tile(\n    a_ptr,\n    b_ptr,\n    c_ptr,\n    a_scale_ptr,\n    b_scale_ptr,\n    M,\n    row0,\n    pid_n,\n    stride_am,\n    stride_ak,\n    stride_bn,\n    stride_bk,\n    stride_cm,\n    stride_cn,\n    stride_ascale_m,\n    stride_ascale_k,\n    stride_bscale_n,\n    stride_bscale_k,\n    BLOCK_M: tl.constexpr,\n    BLOCK_N: tl.constexpr,\n    BLOCK_K: tl.constexpr,\n    KB: tl.constexpr,\n):\n    offs_k = tl.arange(0, BLOCK_K)\n    offs_am = tl.minimum(row0 + tl.arange(0, BLOCK_M), M - 1)\n    tl.static_assert(BLOCK_N == 128)\n    # b's rows are fed permuted so each lane's MFMA results of a row are adjacent output columns\n    ln = tl.arange(0, BLOCK_N)\n    perm = ((ln // 16) % 2) * 64 + (ln // 64) * 32 + ((ln // 4) % 4) * 8 + ((ln // 32) % 2) * 4 + ln % 4\n    offs_bn = pid_n * BLOCK_N + perm\n    a_ptrs = a_ptr + offs_am[:, None] * stride_am + offs_k[None, :] * stride_ak\n    b_ptrs = b_ptr + offs_k[:, None] * stride_bk + offs_bn[None, :] * stride_bn\n    a_scale_ptrs = a_scale_ptr + offs_am * stride_ascale_m\n    b_scale_p = b_scale_ptr + pid_n * stride_bscale_n\n\n    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\n    if KB == 4:\n        s0 = tl.load(a_scale_ptrs) * tl.load(b_scale_p)\n        s1 = tl.load(a_scale_ptrs + stride_ascale_k) * tl.load(b_scale_p + stride_bscale_k)\n        s2 = tl.load(a_scale_ptrs + 2 * stride_ascale_k) * tl.load(b_scale_p + 2 * stride_bscale_k)\n        s3 = tl.load(a_scale_ptrs + 3 * stride_ascale_k) * tl.load(b_scale_p + 3 * stride_bscale_k)\n        for k in tl.range(0, 4, num_stages=2):\n            a = tl.load(a_ptrs)\n            b = tl.load(b_ptrs)\n            s = tl.where(k == 0, s0, tl.where(k == 1, s1, tl.where(k == 2, s2, s3)))\n            acc += tl.dot(a, b) * s[:, None]\n            a_ptrs += BLOCK_K * stride_ak\n            b_ptrs += BLOCK_K * stride_bk\n    else:\n        for k in tl.range(0, KB, num_stages=2):\n            a = tl.load(a_ptrs)\n            b = tl.load(b_ptrs)\n            s = tl.load(a_scale_ptrs + k * stride_ascale_k) * tl.load(b_scale_p + k * stride_bscale_k)\n            acc += tl.dot(a, b) * s[:, None]\n            a_ptrs += BLOCK_K * stride_ak\n            b_ptrs += BLOCK_K * stride_bk\n\n    if c_ptr.type.element_ty == tl.bfloat16:\n        u = acc.to(tl.uint32, bitcast=True)\n        u = (u + 0x7FFF + ((u >> 16) & 1)) >> 16  # round to nearest even, as the conversion does\n        c = u.to(tl.uint16).to(tl.bfloat16, bitcast=True)\n    else:\n        c = acc.to(c_ptr.type.element_ty)\n    c = tl.reshape(c, (BLOCK_M, 2, 2, 2, 4, 4))\n    c = tl.permute(c, (0, 3, 1, 4, 2, 5))\n    c = tl.reshape(c, (BLOCK_M, BLOCK_N))\n    offs_cm = row0 + tl.arange(0, BLOCK_M).to(tl.int64)\n    offs_cn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N).to(tl.int64)\n    c_ptrs = c_ptr + offs_cm[:, None] * stride_cm + offs_cn[None, :] * stride_cn\n    tl.store(c_ptrs, c, mask=offs_cm[:, None] < M, cache_modifier=\".cs\")\n\n\n@triton.jit\ndef _gemm_a8w8_blockscale_kernel(\n    a_ptr,\n    b_ptr,\n    c_ptr,\n    a_scale_ptr,\n    b_scale_ptr,\n    M,\n    N,\n    stride_am,\n    stride_ak,\n    stride_bn,\n    stride_bk,\n    stride_cm,\n    stride_cn,\n    stride_ascale_m,\n    stride_ascale_k,\n    stride_bscale_n,\n    stride_bscale_k,\n    num_big_pid_m,\n    BLOCK_M: tl.constexpr,\n    SMALL_BLOCK_M: tl.constexpr,\n    BLOCK_N: tl.constexpr,\n    BLOCK_K: tl.constexpr,\n    GROUP_SIZE_M: tl.constexpr,\n    KB: tl.constexpr,\n    NUM_XCDS: tl.constexpr,\n):\n    pid = tl.program_id(0)\n    num_pid_n = N // BLOCK_N\n    num_big = num_big_pid_m * num_pid_n\n    num_small = tl.num_programs(0) - num_big\n    # programs are dispatched round-robin over the XCDs: give each XCD a contiguous run of the 128-row tiles,\n    # then a contiguous run of the 64-row tiles, so the small tiles are the last ones each XCD starts\n    xcd = pid % NUM_XCDS\n    j = pid // NUM_XCDS\n    big_per_xcd = num_big // NUM_XCDS\n    if j < big_per_xcd:\n        t = xcd * big_per_xcd + j\n        num_pid_in_group = GROUP_SIZE_M * num_pid_n\n        group_id = t // num_pid_in_group\n        first_pid_m = group_id * GROUP_SIZE_M\n        group_size_m = min(num_big_pid_m - first_pid_m, GROUP_SIZE_M)\n        pid_m = first_pid_m + ((t % num_pid_in_group) % group_size_m)\n        pid_n = (t % num_pid_in_group) // group_size_m\n        _tile(\n            a_ptr,\n            b_ptr,\n            c_ptr,\n            a_scale_ptr,\n            b_scale_ptr,\n            M,\n            pid_m * BLOCK_M,\n            pid_n,\n            stride_am,\n            stride_ak,\n            stride_bn,\n            stride_bk,\n            stride_cm,\n            stride_cn,\n            stride_ascale_m,\n            stride_ascale_k,\n            stride_bscale_n,\n            stride_bscale_k,\n            BLOCK_M,\n            BLOCK_N,\n            BLOCK_K,\n            KB,\n        )\n    else:\n        t = xcd * (num_small // NUM_XCDS) + (j - big_per_xcd)\n        pid_m = t % (num_small // num_pid_n)\n        pid_n = t // (num_small // num_pid_n)\n        _tile(\n            a_ptr,\n            b_ptr,\n            c_ptr,\n            a_scale_ptr,\n            b_scale_ptr,\n            M,\n            num_big_pid_m * BLOCK_M + pid_m * SMALL_BLOCK_M,\n            pid_n,\n            stride_am,\n            stride_ak,\n            stride_bn,\n            stride_bk,\n            stride_cm,\n            stride_cn,\n            stride_ascale_m,\n            stride_ascale_k,\n            stride_bscale_n,\n            stride_bscale_k,\n            SMALL_BLOCK_M,\n            BLOCK_N,\n            BLOCK_K,\n            KB,\n        )\n\n\n@functools.cache\ndef _plan(m, n, device_index):\n    \"\"\"Row split for a shape: (number of 128-row tiles, grid size, XCD count of the remap).\"\"\"\n    num_pid_n = n // GROUP_N\n    slots = torch.cuda.get_device_properties(device_index).multi_processor_count * SPLIT_WG_PER_CU\n    rows_big = triton.cdiv(m, BIG_M)\n    total = rows_big * num_pid_n\n    rounds = total // slots\n    if rounds < 1 or total % slots == 0:\n        return rows_big, total, NUM_XCDS if total % NUM_XCDS == 0 else 1\n    rb = min(rows_big, (rounds * slots) // num_pid_n)\n    rs = triton.cdiv(m - rb * BIG_M, SMALL_M)\n    xcds = NUM_XCDS if (rb * num_pid_n) % NUM_XCDS == 0 and (rs * num_pid_n) % NUM_XCDS == 0 else 1\n    return rb, (rb + rs) * num_pid_n, xcds\n\n\ndef run(*, a, b, a_scale, b_scale, out_dtype=None, out=None):\n    m, k = a.shape\n    n = b.shape[0]\n    if out is None:\n        out = torch.empty((m, n), dtype=out_dtype or torch.bfloat16, device=a.device)\n    assert n % GROUP_N == 0, \"the tiles of b's rows and of out's columns are whole\"\n    rb, total, xcds = _plan(\n        m, n, a.device.index if a.device.index is not None else torch.cuda.current_device()\n    )\n    _gemm_a8w8_blockscale_kernel[(total,)](\n        a,\n        b,\n        out,\n        a_scale,\n        b_scale,\n        m,\n        n,\n        a.stride(0),\n        a.stride(1),\n        b.stride(0),\n        b.stride(1),\n        out.stride(0),\n        out.stride(1),\n        a_scale.stride(0),\n        a_scale.stride(1),\n        b_scale.stride(0),\n        b_scale.stride(1),\n        rb,\n        BLOCK_M=BIG_M,\n        SMALL_BLOCK_M=SMALL_M,\n        BLOCK_N=GROUP_N,\n        BLOCK_K=GROUP_K,\n        GROUP_SIZE_M=8,\n        KB=triton.cdiv(k, GROUP_K),\n        NUM_XCDS=xcds,\n        num_warps=4,\n        num_stages=2,\n        waves_per_eu=2,\n        matrix_instr_nonkdim=16,\n        kpack=2,\n    )\n"
+      }
+    ]
+  }
+}
