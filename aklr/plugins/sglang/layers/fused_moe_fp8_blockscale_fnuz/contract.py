@@ -83,9 +83,7 @@ FUSED_MOE_FP8_BLOCKSCALE_FNUZ = OpContract(
     attrs={
         "has_expert_mask": attr("Whether expert_mask is passed.", False, True, default=False),
         # GLM-5.3-Flash clamps its SiLU at 10 (sglang hands aiter swiglu_limit=10.0)
-        "has_swiglu_limit": attr(
-            "Whether swiglu_limit is passed.", False, True, default=False, optional=True
-        ),
+        "has_swiglu_limit": attr("Whether swiglu_limit is passed.", False, True, default=False, optional=True),
     },
     constraints=(
         "has_expert_mask or topk <= n_experts",

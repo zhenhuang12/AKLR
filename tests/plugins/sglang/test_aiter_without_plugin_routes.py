@@ -181,12 +181,7 @@ def test_moe_hands_the_fnuz_op_sglangs_call(moe_op):
     ((args, kwargs),) = moe_op.calls
     assert len(args) == 7 and args[0].dtype == torch.bfloat16 and args[1].dtype == FNUZ
     assert args[5].shape == (4, 2, 2) and args[6].shape == (4, 2, 1)
-    assert kwargs == {
-        "expert_mask": expert_mask,
-        "swiglu_limit": None,
-        "out_dtype": torch.bfloat16,
-        "out": None,
-    }
+    assert kwargs == {"expert_mask": expert_mask, "swiglu_limit": None, "out_dtype": torch.bfloat16, "out": None}
 
 
 def test_moe_hands_the_fnuz_op_glm_5_3_flashs_silu_clamp(moe_op):
