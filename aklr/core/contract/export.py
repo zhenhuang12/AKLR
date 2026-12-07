@@ -11,7 +11,7 @@ import os
 import sys
 import uuid
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, NamedTuple
 
@@ -28,6 +28,7 @@ __all__ = [
     "Mix",
     "MixedSchema",
     "MixedWorkload",
+    "VALUES_DIR_NAME",
     "SchemaCalls",
     "ValuesRecord",
     "append_values",
@@ -48,6 +49,8 @@ __all__ = [
 _AKLR_DIR: Final = Path(__file__).resolve().parents[2]
 _CALLS_PATTERN: Final = "calls.pid*.jsonl"
 _VALUES_PATTERN: Final = "values.pid*.jsonl"
+# under an export directory: the tensors recorded whole (``semantics.write_values_file``)
+VALUES_DIR_NAME: Final = "values"
 # Once per process: a restarted container reuses pids, and every save rewrites one file.
 _RUN_ID: Final = uuid.uuid4().hex[:8]
 
@@ -139,11 +142,15 @@ class ValuesRecord(spec.FrozenModel):
     scalars: dict[str, int | float | bool]  # only the scalars the call gave
     point: spec.PointSpec
     target: DeviceTarget
-    # each one-dimension integer tensor input's values as ``semantics.encode_runs`` wrote
-    # them; None: more runs than it writes, or a call inside a graph capture
-    values: dict[str, tuple[spec.Run, ...] | None]
+    # each recorded tensor input's values: the runs ``semantics.encode_runs`` wrote, or the
+    # file under ``VALUES_DIR_NAME`` that holds them whole; None: a call the recorder did not
+    # read (it reads the larger tensors of one call a second), or one inside a graph capture
+    values: dict[str, tuple[spec.Run, ...] | spec.ValuesFile | None]
     # made while a CUDA graph was captured: counted once, however often the graph replays
     captured: bool = False
+    # made in a step the engine serves from a graph's replay, which this run ran eagerly to
+    # record it (``replayed_step``): counted call by call, with its values
+    replayed: bool = False
     n_calls: PositiveInt
 
 
@@ -155,9 +162,16 @@ def values_line_head(record: CallRecord, axes: Mapping[str, int]) -> str:
     return semantics.sorted_key_json(head).removesuffix("}")
 
 
-def values_line(head: str, values: Mapping[str, Sequence[Sequence[int]] | None], is_captured: bool) -> str:
-    """One call's values line: ``head`` (``values_line_head``) and its tensors' runs."""
-    captured = ',"captured":true' if is_captured else ""
+def values_line(
+    head: str,
+    values: Mapping[str, Sequence[Sequence[int]] | Mapping[str, Any] | None],
+    is_captured: bool,
+    *,
+    is_replayed: bool = False,
+) -> str:
+    """One call's values line: ``head`` (``values_line_head``) and its tensors' runs or
+    ``ValuesFile`` json."""
+    captured = ',"captured":true' if is_captured else ',"replayed":true' if is_replayed else ""
     return f'{head},"values":{json.dumps(values, separators=(",", ":"))}{captured}}}'
 
 
@@ -368,6 +382,7 @@ class MixedSchema(NamedTuple):
     n_calls: int
     n_points: int  # distinct axes points called
     n_captured: int  # calls made inside a graph capture
+    n_replayed: int  # calls of a step the engine replays, recorded eagerly
     workloads: tuple[MixedWorkload, ...]  # in the file's order
 
     @property
@@ -388,6 +403,7 @@ class _MixRecord(NamedTuple):
     cost: int  # the product of its free var axes (``_free_axes``)
     n_calls: int
     n_captured: int
+    n_replayed: int
 
 
 class _MixPending(NamedTuple):
@@ -423,11 +439,34 @@ def _middle(stratum: Sequence[tuple[str, _MixRecord]]) -> tuple[str, _MixRecord]
     return stratum[-1]
 
 
+def _size_key(workload: Mapping[str, Any]) -> str:
+    """What the calls of one size share: ``workload`` less its values."""
+    return semantics.sorted_key_json({k: v for k, v in workload.items() if k != "values"})
+
+
+def _nearest_read(
+    stratum: Sequence[tuple[str, _MixRecord]], middle: tuple[str, _MixRecord], read_sizes: Collection[str]
+) -> tuple[str, _MixRecord]:
+    """``middle``, or the record of ``stratum`` with values nearest to it in cost when no call
+    of its size was read (``read_sizes``): the recorder reads the larger tensors of one call in
+    many, so among thousands of sizes most have no read call, and a read call of a size close
+    by is a call the workload made where the middle's values would be drawn."""
+    record = middle[1]
+    if "values" in record.workload or _size_key(record.workload) in read_sizes:
+        return middle
+    read = [(abs(r.cost - record.cost), -r.n_calls, key) for key, r in stratum if "values" in r.workload]
+    if not read:
+        return middle
+    key = min(read)[2]
+    return key, dict(stratum)[key]
+
+
 def _representatives(records: Mapping[str, _MixRecord], top: int) -> list[tuple[dict[str, Any], int, int]]:
     """At most ``top`` (workload, n_calls, n_records) standing for ``records``: sorted by
     cost and cut into ``top`` strata of equal calls x cost (a record goes where its middle
-    falls), each stratum gives the record at its own middle (``_middle``) with the stratum's
-    calls; those at one axes point are merged into the most called."""
+    falls), each stratum gives the record at its own middle (``_middle``, or ``_nearest_read``
+    of it) with the stratum's calls; those at one axes point are merged into the most called."""
+    read_sizes = {_size_key(r.workload) for r in records.values() if "values" in r.workload}
     ordered = sorted(records.items(), key=lambda item: (item[1].cost, item[0]))
     total = sum(r.n_calls * r.cost for _, r in ordered)
     strata: dict[int, list[tuple[str, _MixRecord]]] = {}
@@ -438,7 +477,7 @@ def _representatives(records: Mapping[str, _MixRecord], top: int) -> list[tuple[
         before += weight
     merged: dict[str, list[tuple[tuple[int, int, str], int, int]]] = {}
     for stratum in strata.values():
-        key, record = _middle(stratum)
+        key, record = _nearest_read(stratum, _middle(stratum), read_sizes)
         merged.setdefault(axes_text(record.workload["axes"]), []).append(
             ((-record.n_calls, record.cost, key), sum(r.n_calls for _, r in stratum), len(stratum))
         )
@@ -446,6 +485,21 @@ def _representatives(records: Mapping[str, _MixRecord], top: int) -> list[tuple[
         (records[min(parts)[0][2]].workload, sum(p[1] for p in parts), sum(p[2] for p in parts))
         for parts in merged.values()
     ]
+
+
+def _with_read_values(workload: dict[str, Any], records: Mapping[str, _MixRecord]) -> dict[str, Any]:
+    """``workload`` with the values of a recorded call of its axes and scalars, when it has
+    none: the recorder reads the larger tensors of one call a second, so the calls it did not
+    read are most of a size's calls and stand for it, and the most called one it read is a
+    call of that size as the workload made it."""
+    if "values" in workload:
+        return workload
+    same = [
+        (-r.n_calls, key)
+        for key, r in records.items()
+        if "values" in r.workload and {**r.workload, "values": None} == {**workload, "values": None}
+    ]
+    return {**workload, "values": records[min(same)[1]].workload["values"]} if same else workload
 
 
 def mix_schemas(
@@ -459,24 +513,37 @@ def mix_schemas(
     """Write into ``export_dir`` one kernel-less ``language`` schema per schema name called
     in ``calls_dir``, holding at most ``top`` workloads that stand for the name's recorded
     calls (``_representatives``), each with its ``weight`` and, where the values files
-    recorded them, its ``values``. The values files are read when there are any, else the
-    calls files. Whether a committed schema serves a Point does not matter: the mix
+    recorded them, its ``values``; the files of values kept whole are copied beside the
+    schemas, into ``export_dir/values``. The values files are read when there are any, else
+    the calls files. Whether a committed schema serves a Point does not matter: the mix
     describes the calls, whoever serves them."""
     if export_dir.resolve().is_relative_to(_AKLR_DIR):
         raise ValueError(f"{export_dir}: inside the aklr source tree; export never writes the repository")
     if top < 1:
         raise ValueError(f"--top {top}: at least 1")
     calls = read_calls(calls_dir)
-    # (contract_id, point, scalars, target, values, n_calls, n_captured) of the in-contract calls
-    sources: list[tuple[str, spec.PointSpec, Mapping[str, Any], DeviceTarget, Mapping[str, Any], int, int]]
+    # (contract_id, point, scalars, target, values, n_calls, n_captured, n_replayed) of the
+    # in-contract calls
+    sources: list[
+        tuple[str, spec.PointSpec, Mapping[str, Any], DeviceTarget, Mapping[str, Any], int, int, int]
+    ]
     if values := read_values(calls_dir):
         sources = [
-            (v.contract_id, v.point, v.scalars, v.target, v.values, v.n_calls, v.n_calls * v.captured)
+            (
+                v.contract_id,
+                v.point,
+                v.scalars,
+                v.target,
+                v.values,
+                v.n_calls,
+                v.n_calls * v.captured,
+                v.n_calls * v.replayed,
+            )
             for v in values
         ]
     else:
         sources = [
-            (c.contract_id, c.point, c.scalars, c.target, {}, c.n_calls, 0)
+            (c.contract_id, c.point, c.scalars, c.target, {}, c.n_calls, 0, 0)
             for c in calls
             if c.point is not None
         ]
@@ -485,7 +552,7 @@ def mix_schemas(
     n_outside_domain = 0
     errors: list[str] = []
     pending: dict[tuple[str, str], _MixPending] = {}
-    for record_contract_id, point, scalars, target, recorded, n_calls, n_captured in chosen:
+    for record_contract_id, point, scalars, target, recorded, n_calls, n_captured, n_replayed in chosen:
         try:
             contract = ContractRegistry.default().get(record_contract_id)
         except UnknownContractError:
@@ -502,25 +569,42 @@ def mix_schemas(
             continue
         # all of a call's index tensors or none: a recorded start beside a drawn end is no call
         if recorded and all(runs is not None for runs in recorded.values()):
-            workload["values"] = dict(recorded)
+            workload["values"] = {
+                name: held.model_dump(mode="json") if isinstance(held, spec.ValuesFile) else held
+                for name, held in recorded.items()
+            }
         key = semantics.sorted_key_json(workload)
         p = pending.setdefault(
             (contract.op_package, contract.name_at(point)), _MixPending(contract, point, {}, set())
         )
         free = _free_axes(contract)
         cost = math.prod(v for a, v in workload["axes"].items() if a in free)
-        seen = p.records.get(key, _MixRecord(workload, cost, 0, 0))
+        seen = p.records.get(key, _MixRecord(workload, cost, 0, 0, 0))
         p.records[key] = seen._replace(
-            n_calls=seen.n_calls + n_calls, n_captured=seen.n_captured + n_captured
+            n_calls=seen.n_calls + n_calls,
+            n_captured=seen.n_captured + n_captured,
+            n_replayed=seen.n_replayed + n_replayed,
         )
         p.targets.add(target)
-    files: dict[Path, bytes] = {}
+    files: dict[Path, bytes | Path] = {}  # a schema's bytes, or the values file to copy
     schemas = []
     for (pkg, name), p in sorted(pending.items()):
         n_calls = sum(r.n_calls for r in p.records.values())
         n_captured = sum(r.n_captured for r in p.records.values())
         is_weighted = 2 * n_captured <= n_calls
-        representatives = _representatives(p.records, top)
+        representatives = [
+            (_with_read_values(workload, p.records), n_stood_for, n_records)
+            for workload, n_stood_for, n_records in _representatives(p.records, top)
+        ]
+        for workload, _, _ in representatives:
+            for held in workload.get("values", {}).values():
+                if isinstance(held, Mapping):
+                    name = f"{held['sha256']}.bin"
+                    source = calls_dir / VALUES_DIR_NAME / name
+                    if source.is_file():
+                        files[export_dir / VALUES_DIR_NAME / name] = source
+                    else:
+                        errors.append(f"{source}: a values line names this file, and it is not there")
         kernel = spec.KernelSpec(
             language=language,
             targets=DeviceTarget.normalize_targets(list(p.targets)),
@@ -549,6 +633,7 @@ def mix_schemas(
                 n_calls=n_calls,
                 n_points=len({axes_text(r.workload["axes"]) for r in p.records.values()}),
                 n_captured=n_captured,
+                n_replayed=sum(r.n_replayed for r in p.records.values()),
                 workloads=tuple(
                     MixedWorkload(dict(w.axes), w.weight, bool(w.values), *stood_for[axes_text(w.axes)])
                     for w in narrowed.workloads
@@ -559,7 +644,7 @@ def mix_schemas(
         raise ValueError("\n".join(dict.fromkeys(errors)))
     for path, data in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
-        write_bytes_atomically(path, data)
+        write_bytes_atomically(path, data.read_bytes() if isinstance(data, Path) else data)
     return Mix(tuple(sorted(schemas, key=lambda s: s.relative_path)), n_no_point, n_outside_domain)
 
 
@@ -595,6 +680,7 @@ def _print_mix(mix: Mix) -> None:
             "total_calls": s.n_calls,
             "distinct_points": s.n_points,
             "captured_share": s.n_captured / s.n_calls,
+            "replayed_share": s.n_replayed / s.n_calls,
             "workloads": [
                 {"axes": w.axes, "weight": w.weight, "traced": w.is_traced, "calls": w.n_calls}
                 for w in s.workloads

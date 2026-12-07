@@ -17,7 +17,7 @@ from aklr.core.contract.op import OpContract
 from aklr.core.contract.registry import ContractRegistry
 from aklr.core.contract.spec import CONTRACT_ID_PATTERN, ContractId
 from aklr.core.platform.device import DeviceTarget
-from aklr.core.platform.env import ENV_DISABLE, RuntimeEnv
+from aklr.core.platform.env import ENV_DISABLE, ENV_EXPORT_VALUES_OF, RuntimeEnv
 from aklr.core.platform.toolchain import unmet_requirement
 from aklr.core.runtime import LoadError
 from aklr.core.runtime.builder import BuilderRegistry, BuildError
@@ -140,12 +140,17 @@ class DispatcherRegistry:
         }
         recorder = None
         if runtime_env.is_export_enabled:
-            recorder = CallRecorder(
-                runtime_env.export_dir,
-                target,
-                previous_recorder=self.recorder,
-                records_values=runtime_env.is_export_values_enabled,
-            )
+            try:
+                recorder = CallRecorder(
+                    runtime_env.export_dir,
+                    target,
+                    previous_recorder=self.recorder,
+                    records_values=runtime_env.is_export_values_enabled,
+                    value_names=runtime_env.export_value_names,
+                    max_value_bytes=runtime_env.export_values_max_bytes,
+                )
+            except ValueError as e:
+                raise LoadError(f"{ENV_EXPORT_VALUES_OF}: {e}") from e
             try:
                 recorder.save()
             except OSError as e:

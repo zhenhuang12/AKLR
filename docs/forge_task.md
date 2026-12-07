@@ -49,6 +49,8 @@ Inside the ROCm container you run AKLR in:
   writes a schema file of at most 8 workloads that stand for the calls as they were made: each carries its
   `weight`, the share of the calls it stands for, and its `values`, the index tensors of one recorded call
   (`aklr/plugins/aiter/README.md`, Traced, weighted workloads). Give the file to `prepare` with `--schema-file`.
+  Index tensors too irregular for runs (top-k slots, routed experts) are kept whole in `<dir>/values/`: set
+  `AKLR_VALUES_DIR` to it for `prepare`, the run and every check, or they are drawn from the distribution.
   Such a run is scored on the mix, sum(weight x baseline time) / sum(weight x candidate time), not on the mean
   over the workloads; `validate` still judges, and CI still measures, each workload on its own.
 - **One idle GPU per run** (`rocm-smi --showpids`): another process on the card makes every timing meaningless.

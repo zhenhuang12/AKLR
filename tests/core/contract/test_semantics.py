@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2025-2026, Advanced Micro Devices, Inc. All rights reserved.
 
+import hashlib
 import math
+from pathlib import Path
 
 import pytest
 import torch
@@ -302,3 +304,71 @@ class TestTracedInputs:
                 inputs[name].contiguous().view(torch.uint8), plain[name].contiguous().view(torch.uint8)
             ), name
         assert semantics.workload_hash(schema.name, traced) == semantics.workload_hash(schema.name, workload)
+
+
+class TestWholeValues:
+    """``row_major_inputs`` of a workload whose ``values`` name a file: that tensor is the file's."""
+
+    @staticmethod
+    def _traced(tmp_path: Path) -> tuple[OpCase, dict, dict, torch.Tensor]:
+        """The sparse MLA prefill case with its top-k slots in a file under ``tmp_path``."""
+        case = OpCase.of("dsa_sparse_mla_prefill@1.0")
+        schema_json = case.schema().model_dump(mode="json")
+        workload = schema_json["workloads"][0]
+        slots = torch.randint(-1, 512, (96, 64), generator=torch.Generator().manual_seed(0)).int()
+        data = slots.numpy().tobytes()
+        sha256 = hashlib.sha256(data).hexdigest()
+        (tmp_path / f"{sha256}.bin").write_bytes(data)
+        raw = {"sha256": sha256, "dtype": "int32", "shape": [96, 64]}
+        return case, schema_json, {**workload, "values": {"topk_indices": raw}}, slots
+
+    @staticmethod
+    def _draw(case: OpCase, schema_json: dict, workload: dict, input_set: str = "trial 0") -> dict:
+        distributions = case.schema().distributions_at(case.point)
+        return semantics.row_major_inputs(
+            schema_json, workload, distributions, input_set=input_set, device="cpu"
+        )
+
+    def test_a_tensor_named_by_a_file_is_the_files_values(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        case, schema_json, traced, slots = self._traced(tmp_path)
+        monkeypatch.setenv("AKLR_VALUES_DIR", str(tmp_path))
+        first, second = (
+            self._draw(case, schema_json, traced),
+            self._draw(case, schema_json, traced, "trial 1"),
+        )
+        assert first["topk_indices"].dtype == torch.int32
+        assert torch.equal(first["topk_indices"], slots)
+        assert torch.equal(second["topk_indices"], slots)
+        plain = self._draw(case, schema_json, {k: v for k, v in traced.items() if k != "values"})
+        assert not torch.equal(plain["topk_indices"], slots)
+        assert torch.equal(first["q"].view(torch.uint8), plain["q"].view(torch.uint8))
+
+    def test_a_missing_or_altered_file_is_an_error_where_the_directory_is_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        case, schema_json, traced, _ = self._traced(tmp_path)
+        (file,) = tmp_path.iterdir()
+        monkeypatch.setenv("AKLR_VALUES_DIR", str(tmp_path / "elsewhere"))
+        with pytest.raises(ValueError, match=f"topk_indices: .*{file.name}"):
+            self._draw(case, schema_json, traced)
+        monkeypatch.setenv("AKLR_VALUES_DIR", str(tmp_path))
+        file.write_bytes(bytes(len(file.read_bytes())))
+        with pytest.raises(ValueError, match="topk_indices: .*sha256"):
+            self._draw(case, schema_json, traced)
+
+    def test_without_the_directory_the_tensor_is_drawn_and_a_warning_says_so(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A machine without the recorded files (CI) measures on the contract's distribution, and says it."""
+        case, schema_json, traced, slots = self._traced(tmp_path)
+        monkeypatch.delenv("AKLR_VALUES_DIR", raising=False)
+        with caplog.at_level("WARNING"):
+            drawn = self._draw(case, schema_json, traced)
+        plain = self._draw(case, schema_json, {k: v for k, v in traced.items() if k != "values"})
+        assert torch.equal(drawn["topk_indices"], plain["topk_indices"])
+        assert not torch.equal(drawn["topk_indices"], slots)
+        assert [
+            "topk_indices" in r.getMessage() and "AKLR_VALUES_DIR" in r.getMessage() for r in caplog.records
+        ] == [True]

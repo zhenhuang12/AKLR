@@ -45,6 +45,7 @@ from aklr.core.contract.spec import (
     ShapeByAttrSpec,
     TensorLifetime,
     TensorSpec,
+    ValuesFile,
     WorkloadSpec,
     axes_text,
     contract_name,
@@ -953,10 +954,17 @@ class OpContract(FrozenModel):
                 errors.append((name, "not a tensor input"))
                 continue
             dtype = point.dtypes[name]
+            shape = self.dtype_storage_shape_of(name, point)
+            if isinstance(runs, ValuesFile):
+                # the file may be on another machine: only what its name says is checked
+                if math.prod(runs.shape) != math.prod(shape):
+                    errors.append(
+                        (name, f"a file of shape {list(runs.shape)}, the tensor's is {list(shape)}")
+                    )
+                continue
             if not semantics.DTYPE_TRAITS[dtype].is_integral:
                 errors.append((name, f"{dtype} is not an integer dtype"))
                 continue
-            shape = self.dtype_storage_shape_of(name, point)
             # before decoding: a wrong count may be of any size
             if (n_values := semantics.n_run_values(runs)) != math.prod(shape):
                 errors.append((name, f"{n_values} values, the tensor holds {math.prod(shape)}"))

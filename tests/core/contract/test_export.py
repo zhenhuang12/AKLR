@@ -148,11 +148,13 @@ def test_a_call_line_is_its_parts_around_its_count(n_calls: int) -> None:
     assert f"{before}{n_calls}{after}" == record.line()
 
 
-def _values_lines(record: export.CallRecord, ends: list[list[int]] | None, captured: bool = False) -> str:
+def _values_lines(
+    record: export.CallRecord, ends: list[list[int]] | None, captured: bool = False, replayed: bool = False
+) -> str:
     """The values lines of ``record``'s calls: every row's window from key 0 to ``ends`` (runs)."""
     axes = {a: record.point.axes[a] for a in ("n_q", "n_k", "n_cols")}
     values = {"cu_starts": [[0, 0, axes["n_q"]]] if ends else None, "cu_ends": ends}
-    line = export.values_line(export.values_line_head(record, axes), values, captured)
+    line = export.values_line(export.values_line_head(record, axes), values, captured, is_replayed=replayed)
     return f"{line}\n" * record.n_calls
 
 
@@ -220,6 +222,21 @@ class TestMix:
             (12 / 14, False),
             (2 / 14, False),
         ]
+
+    def test_a_replayed_step_recorded_eagerly_keeps_its_weights(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Calls of the step the engine replays, recorded with its graphs off, are counted call by
+        call: the mix is weighted, and says which share of it they are."""
+        directory = tmp_path / "calls"
+        directory.mkdir()
+        lines = "".join(_values_lines(r, [[1, 1, r.point.axes["n_q"]]], replayed=True) for r in self._RECORDS)
+        (directory / "values.pid1.jsonl").write_text(lines)
+        argv = ["mix", "--from", str(directory), "--to", str(tmp_path / "out"), "--language", "triton"]
+        assert export.main([*argv, "--top", "2"], export_dir=tmp_path) == 0
+        (file,) = json.loads(capsys.readouterr().out.splitlines()[-1].removeprefix("mix: "))
+        assert (file["captured_share"], file["replayed_share"]) == (0.0, 1.0)
+        assert [w["weight"] for w in file["workloads"]] == [12 / 14, 2 / 14]
 
     def test_graph_captures_leave_the_weights_out(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -309,3 +326,72 @@ class TestMix:
         (tmp_path / "values.pid2.jsonl").write_text(line[:40] + "\n" + line)
         with pytest.raises(ValueError, match=r"values\.pid2\.jsonl:1: "):
             export.read_values(tmp_path)
+
+
+class TestMixWholeValues:
+    """``export mix`` over calls whose index tensors were read for some calls only."""
+
+    @staticmethod
+    def _calls_dir(tmp_path: Path, *, with_file: bool = True, read_n_tokens: int = 96) -> tuple[Path, str]:
+        """Six calls of the sparse MLA prefill case: five not read, one whose top-k slots are in a file."""
+        point = OpCase.of("dsa_sparse_mla_prefill@1.0").point
+        record = export.CallRecord(
+            contract_id=point.contract_id,
+            point=point,
+            scalars={"sm_scale": 0.0625},
+            fallback_reason=None,
+            target=KERNEL_TARGET,
+            n_calls=6,
+        )
+        directory = tmp_path / "calls"
+        export.write_calls(directory, [record])
+        data = bytes(range(256)) * 96
+        sha256 = hashlib.sha256(data).hexdigest()
+        if with_file:
+            (directory / "values").mkdir()
+            (directory / "values" / f"{sha256}.bin").write_bytes(data)
+        axes = {a: point.axes[a] for a in ("n_tokens", "n_slots")}
+        head = export.values_line_head(record, axes)
+        raw = {"sha256": sha256, "dtype": "int32", "shape": [96, 64]}
+        lines = [export.values_line(head, {"topk_indices": None}, False)] * 5
+        if read_n_tokens != 96:
+            read_point = point.model_copy(update={"axes": {**point.axes, "n_tokens": read_n_tokens}})
+            record = record.model_copy(update={"point": read_point, "n_calls": 1})
+            head = export.values_line_head(record, {**axes, "n_tokens": read_n_tokens})
+            data = bytes(range(256)) * read_n_tokens
+            raw = {"sha256": hashlib.sha256(data).hexdigest(), "dtype": "int32", "shape": [read_n_tokens, 64]}
+            (directory / "values" / f"{raw['sha256']}.bin").write_bytes(data)
+        lines.append(export.values_line(head, {"topk_indices": raw}, False))
+        (directory / "values.pid1.jsonl").write_text("".join(f"{line}\n" for line in lines))
+        return directory, sha256
+
+    def test_a_workload_takes_the_values_of_a_call_of_its_size_that_was_read(self, tmp_path: Path) -> None:
+        """The calls that were not read are most of a size's calls and stand for it; the workload
+        carries the slots of the one that was read, and the file comes along."""
+        directory, sha256 = self._calls_dir(tmp_path)
+        mix = export.mix_schemas(directory, tmp_path / "out", language="triton", top=2)
+        (workload,) = mix.schemas[0].workloads
+        assert (workload.weight, workload.is_traced, workload.n_calls) == (1.0, True, 6)
+        written = json.loads((tmp_path / "out" / mix.schemas[0].relative_path).read_text())
+        assert written["workloads"][0]["values"] == {
+            "topk_indices": {"sha256": sha256, "dtype": "int32", "shape": [96, 64]}
+        }
+        copied = tmp_path / "out" / "values" / f"{sha256}.bin"
+        assert copied.read_bytes() == (directory / "values" / f"{sha256}.bin").read_bytes()
+
+    def test_a_size_no_call_of_which_was_read_gives_way_to_the_nearest_call_that_was(
+        self, tmp_path: Path
+    ) -> None:
+        """Calls of thousands of sizes are read one in many: where none of a workload's size was,
+        the workload is the read call of its stratum nearest in cost, a call the workload made."""
+        directory, _ = self._calls_dir(tmp_path, read_n_tokens=64)
+        mix = export.mix_schemas(directory, tmp_path / "out", language="triton", top=1)
+        (workload,) = mix.schemas[0].workloads
+        assert (workload.axes["n_tokens"], workload.is_traced, workload.n_calls) == (64, True, 6)
+        written = json.loads((tmp_path / "out" / mix.schemas[0].relative_path).read_text())
+        assert written["workloads"][0]["values"]["topk_indices"]["shape"] == [64, 64]
+
+    def test_a_values_line_naming_a_file_that_is_not_there_is_an_error(self, tmp_path: Path) -> None:
+        directory, sha256 = self._calls_dir(tmp_path, with_file=False)
+        with pytest.raises(ValueError, match=f"{sha256}.bin"):
+            export.mix_schemas(directory, tmp_path / "out", language="triton", top=2)
