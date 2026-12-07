@@ -1,0 +1,104 @@
+{
+  "schema_version": 5,
+  "name": "gemm_n2304_k1536",
+  "contract_id": "gemm@1.0",
+  "description": "16-bit gemm: out = a @ b.T + bias (b is (k, n) unless trans_b).",
+  "op_type": "gemm",
+  "axes": {
+    "m": {
+      "type": "var",
+      "description": "Tokens."
+    },
+    "n": {
+      "type": "const",
+      "value": 2304,
+      "description": "Output columns."
+    },
+    "k": {
+      "type": "const",
+      "value": 1536,
+      "description": "Reduction length."
+    }
+  },
+  "attrs": {
+    "trans_b": true,
+    "has_bias": false
+  },
+  "inputs": {
+    "a": {
+      "shape": [
+        "m",
+        "k"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Activations."
+    },
+    "b": {
+      "shape": [
+        "n",
+        "k"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Weights; (n, k) when trans_b."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "m",
+        "n"
+      ],
+      "dtype": "bfloat16",
+      "description": "a @ b.T + bias."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "m": 240
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": [
+          {
+            "location": "tensor_attr",
+            "name": "b.is_shuffled",
+            "expected_value": false
+          }
+        ]
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "flydsl",
+    "targets": [
+      {
+        "arch": "gfx950",
+        "hardware": "MI355X"
+      }
+    ],
+    "requires": {
+      "flydsl": ">=0.5.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"bf16 NT GEMM out = a @ b.T at small m: each workgroup streams a column band of b through swizzled LDS DMA rings.\nSplit-K partials are summed in fixed wave order (bitwise deterministic); A's and C's buffer bounds clip rows past m.\"\"\"\n\nimport functools\n\nimport flydsl.compiler as flyc\nimport flydsl.expr as fx\nimport torch\nfrom flydsl._mlir.dialects import llvm\nfrom flydsl.compiler import from_c_void_p\nfrom flydsl.expr import const_expr, gpu, range_constexpr, rocdl\nfrom flydsl.expr.typing import T\n\n_XCDS = 8\n_LDS_BYTES = 160 * 1024\n\n\ndef _resource(ptr, nbytes, elem_offset=None):\n    if elem_offset is not None:\n        ptr = ptr + elem_offset\n    return rocdl.get_buffer_rsrc(rocdl.make_buffer_ptr(ptr, nbytes))\n\n\ndef _ptr(tensor):\n    return from_c_void_p(fx.BFloat16, tensor.data_ptr(), assumed_align=16)\n\n\n@functools.cache\ndef _kernels(n, k, bm, bn, bk, waves, sa, sb, parts, wl, bmap):\n    \"\"\"bm rows per workgroup, a band's rows split over `parts` workgroups; wl = (wm, wn, wk) splits the waves over\n    row tiles, column tiles and K steps; sa / sb: A / B ring depths in K tiles; bmap: workgroup b takes band\n    b mod bands and row run b / bands, else a band's row runs share one XCD.\"\"\"\n    wm, wn, wk = wl\n    rm, rn = bm // 16, bn // 16\n    threads = waves * 64\n    tiles = k // bk\n    compute_wgs = n // bn * parts\n    assert compute_wgs % _XCDS == 0 or bmap\n    assert parts == 1 or bmap or (n // bn) % _XCDS == 0\n    ksteps = bk // 32\n    chunks = bk // 8\n    # the fragment reads key the XOR swizzle on the row within an MFMA fragment, the DMAs on the row mod chunks\n    assert chunks == 16 or (chunks == 32 and bm <= 16 and bn <= 16)\n    assert k % bk == 0 and n % bn == 0 and bn * bk % (threads * 8) == 0\n    assert wm * wn * wk == waves and rm % wm == 0 and rn % wn == 0 and ksteps % wk == 0\n    rmw, rnw = rm // wm, rn // wn\n    nloc = rmw * rnw\n    na = -(-bm * bk // (threads * 8))\n    nb = bn * bk // (threads * 8)\n    a_elems = max(bm * bk, na * threads * 8)\n    b_elems = bn * bk\n    b_ring = sa * a_elems\n    order = (\"A\", \"B\")\n\n    def step(i, lim_a, lim_b):\n        return [(x, i) for x in order if i < (lim_a if x == \"A\" else lim_b)]\n\n    # Replay the DMA issue order to find how many DMAs may stay in flight before each tile.\n    events = []\n    for i in range(max(sa, sb) - 1):\n        events += step(i, min(sa - 1, tiles), min(sb - 1, tiles))\n    waits = []\n    for t in range(tiles):\n        need = max(events.index((\"B\", t)), events.index((\"A\", t)))\n        later = events[need + 1 :]\n        waits.append(sum(nb if e[0] == \"B\" else na for e in later))\n        assert waits[-1] <= 63\n        events += [\n            (x, t + (sa if x == \"A\" else sb) - 1) for x in order if t + (sa if x == \"A\" else sb) - 1 < tiles\n        ]\n    part_elems = waves * nloc * 64 * 8 if wk > 1 else 0\n    ring_elems = sa * a_elems + sb * b_elems\n    # K partials sit clear of the ring slots the last tile reads, so a wave can write them while the others still\n    # run their last MFMAs; failing that they sit behind a barrier.\n    live = (\n        (((tiles - 1) % sa) * a_elems, ((tiles - 1) % sa + 1) * a_elems),\n        (b_ring + ((tiles - 1) % sb) * b_elems, b_ring + ((tiles - 1) % sb + 1) * b_elems),\n    )\n    part_base, part_barrier = 0, wk > 1\n    if wk > 1:\n        starts = sorted(\n            {0, ring_elems} | {i * a_elems for i in range(sa)} | {b_ring + i * b_elems for i in range(sb)}\n        )\n        for c in starts:\n            if (c + part_elems) * 2 <= _LDS_BYTES and all(c + part_elems <= lo or c >= hi for lo, hi in live):\n                part_base, part_barrier = c, False\n                break\n    lds_elems = max(ring_elems, part_base + part_elems)\n    assert lds_elems * 2 <= _LDS_BYTES\n\n    @fx.struct\n    class Storage:\n        buf: fx.Array[fx.BFloat16, lds_elems, 16]\n\n    @flyc.kernel(known_block_size=[threads, 1, 1])\n    def gemm_band_rt(C: fx.Pointer, A: fx.Pointer, B: fx.Pointer, m: fx.Int32):\n        tid = fx.thread_idx.x\n        lane = tid % 64\n        wave = tid // 64\n        bid = fx.block_idx.x\n        if const_expr(bmap and parts > 1):\n            band = bid % (n // bn)\n            part = bid // (n // bn)\n        elif const_expr(parts > 1):\n            # Partners one XCD round apart share an XCD and a column band; each owns a run of ceil(m / parts) rows.\n            band = (bid // (parts * _XCDS)) * _XCDS + bid % _XCDS\n            part = (bid // _XCDS) % parts\n        else:\n            band = bid\n        if const_expr(parts > 1):\n            h0 = (m + (parts - 1)) // parts\n            r0 = part * h0\n            rest = m - r0\n            hrows = (rest < h0).select(rest, h0)\n            hrows = (hrows < 0).select(0, hrows)\n        no = band * bn\n        shared = fx.SharedAllocator().allocate(Storage).peek()\n        sp = shared.buf.ptr\n        lds_base = fx.Int32(fx.ptrtoint(sp))\n        if const_expr(parts > 1):\n            ar = _resource(A, hrows * (k * 2), r0 * k)\n        else:\n            ar = _resource(A, m * (k * 2))\n        br = _resource(B, n * k * 2)\n\n        def offsets(origin, count):\n            result = []\n            for j in range_constexpr(count):\n                linear = j * threads + tid\n                row = linear // chunks\n                result.append((origin + row) * (k * 2) + ((linear % chunks) ^ (row % chunks)) * 16)\n            return result\n\n        a_off = offsets(0, na)\n        b_off = offsets(no, nb)\n\n        def dma(rsrc, voff, lds_addr, pol=\"\"):\n            uniform_addr = rocdl.readfirstlane(T.i32, lds_addr.ir_value())\n            llvm.InlineAsmOp(\n                None,\n                [uniform_addr, fx.Int32(voff).ir_value(), rsrc],\n                \"s_mov_b32 m0, $0\\n\\tbuffer_load_dwordx4 $1, $2, 0 offen\" + pol + \" lds\",\n                \"s,v,s,~{memory}\",\n                has_side_effects=True,\n            )\n\n        def issue_b(t):\n            b_lds = lds_base + (b_ring + (t % sb) * b_elems) * 2 + wave * (64 * 16)\n            for j in range_constexpr(nb):\n                dma(br, b_off[j] + t * bk * 2, b_lds + j * threads * 16, \" nt\")\n\n        def issue_a(t):\n            a_lds = lds_base + (t % sa) * (a_elems * 2) + wave * (64 * 16)\n            for j in range_constexpr(na):\n                dma(ar, a_off[j] + t * bk * 2, a_lds + j * threads * 16)\n\n        def wait(outstanding):\n            llvm.InlineAsmOp(None, [], f\"s_waitcnt vmcnt({outstanding})\", \"~{memory}\", has_side_effects=True)\n\n        row16 = lane % 16\n        quad = lane // 16\n        wi = wave // (wn * wk)\n        wj = (wave // wk) % wn\n        wq = wave % wk\n\n        def compute(t, acc):\n            a_base = (t % sa) * a_elems\n            b_base = b_ring + (t % sb) * b_elems\n            out = [v for v in acc]\n            for s in range_constexpr(ksteps // wk):\n                kk = wq + s * wk\n                chunk = kk * 4 + quad\n                sw = (chunk ^ row16) * 8\n                bv = []\n                av = []\n                for j in range_constexpr(rnw):\n                    off = b_base + ((wj * rnw + j) * 16 + row16) * bk + sw\n                    bv.append(fx.ptr_load(sp + off, result_type=fx.Vector.make_type(8, fx.BFloat16)))\n                for i in range_constexpr(rmw):\n                    off = a_base + ((wi * rmw + i) * 16 + row16) * bk + sw\n                    av.append(fx.ptr_load(sp + off, result_type=fx.Vector.make_type(8, fx.BFloat16)))\n                for i in range_constexpr(rmw):\n                    for j in range_constexpr(rnw):\n                        p = i * rnw + j\n                        out[p] = rocdl.mfma_f32_16x16x32_bf16(\n                            T.vec(4, T.f32), [bv[j], av[i], out[p], 0, 0, 0]\n                        )\n            return out\n\n        acc = [fx.Vector.filled(4, 0.0, fx.Float32)] * nloc\n        issuers = {\"A\": issue_a, \"B\": issue_b}\n        for i in range_constexpr(max(sa, sb) - 1):\n            for x, ti in step(i, min(sa - 1, tiles), min(sb - 1, tiles)):\n                issuers[x](ti)\n        for t in range_constexpr(tiles):\n            wait(waits[t])\n            gpu.barrier()\n            for x in order:\n                ti = t + (sa if x == \"A\" else sb) - 1\n                if const_expr(ti < tiles):\n                    issuers[x](ti)\n            acc = compute(t, acc)\n\n        if const_expr(wk > 1):\n            if const_expr(part_barrier):\n                gpu.barrier()\n            for p in range_constexpr(nloc):\n                if wq != p % wk:\n                    off = part_base + ((wave * nloc + p) * 64 + lane) * 8\n                    fx.ptr_store(fx.Vector(acc[p]).bitcast(fx.BFloat16), sp + off)\n            gpu.barrier()\n\n        if const_expr(parts > 1):\n            cr = _resource(C, hrows * (n * 2), r0 * n)\n        else:\n            cr = _resource(C, m * (n * 2))\n\n        def store(p, total):\n            i = wi * rmw + p // rnw\n            j = wj * rnw + p % rnw\n            row = i * 16 + row16\n            col = no + j * 16 + quad * 4\n            packed = fx.Vector(total).to(fx.BFloat16).bitcast(fx.Int32)\n            rocdl.raw_ptr_buffer_store(\n                packed,\n                cr,\n                fx.Int32((row * n + col) * 2).ir_value(),\n                fx.Int32(0).ir_value(),\n            )\n\n        for p in range_constexpr(nloc):\n            if const_expr(wk == 1):\n                store(p, acc[p])\n            else:\n                owner = p % wk\n                if wq == owner:\n                    total = None\n                    for s in range_constexpr(wk):\n                        if const_expr(s == owner):\n                            v = acc[p]\n                        else:\n                            src = wave - wq + s\n                            off = part_base + ((src * nloc + p) * 64 + lane) * 8\n                            v = fx.ptr_load(sp + off, result_type=fx.Vector.make_type(8, fx.BFloat16))\n                            v = v.bitcast(fx.Float32)\n                        total = v if total is None else total + v\n                    store(p, total)\n\n    @flyc.jit\n    def launch(C: fx.Pointer, A: fx.Pointer, B: fx.Pointer, m: fx.Int32, stream: fx.Stream):\n        gemm_band_rt(C, A, B, m).launch(grid=(compute_wgs,), block=(threads,), stream=stream)\n\n    return launch\n\n\n@functools.cache\ndef compiled(n, k, bm, bn, bk, waves, sa, sb, parts, wl, bmap=0):\n    dev = torch.cuda.current_device()\n    m = parts * bm\n    a = torch.empty((m, k), dtype=torch.bfloat16, device=dev)\n    b = torch.empty((n, k), dtype=torch.bfloat16, device=dev)\n    c = torch.empty((m, n), dtype=torch.bfloat16, device=dev)\n    # Preload the pointer arguments and m into SGPRs so the first DMA need not wait on kernarg loads.\n    fn = flyc.compile[{\"llvm_options\": {\"amdgpu-kernarg-preload-count\": 7}}](\n        _kernels(n, k, bm, bn, bk, waves, sa, sb, parts, wl, bmap),\n        _ptr(c),\n        _ptr(a),\n        _ptr(b),\n        m,\n        fx.Stream(torch.cuda.current_stream(dev)),\n    )\n\n    def launch(a, b, out, m, stream):\n        fn(_ptr(out), _ptr(a), _ptr(b), m, stream)\n\n    return launch\n\n\n# (largest m of the class, tile class) for the n x k that run() accepts\n_CLASSES = (\n    (16, dict(bm=16, bn=16, bk=256, waves=4, sa=6, parts=1, wl=(1, 1, 4), sb=6)),\n    (32, dict(bm=16, bn=32, bk=128, waves=4, sa=12, parts=2, wl=(1, 2, 2), sb=12)),\n    (64, dict(bm=32, bn=32, bk=128, waves=4, sa=8, parts=2, wl=(2, 2, 1), sb=8)),\n    (144, dict(bm=48, bn=32, bk=128, waves=4, sa=6, parts=3, wl=(1, 2, 2), sb=8)),\n    (240, dict(bm=48, bn=48, bk=128, waves=3, sa=4, parts=5, wl=(1, 3, 1), sb=6)),\n    (480, dict(bm=48, bn=96, bk=128, waves=6, sa=3, parts=10, wl=(1, 6, 1), sb=4, bmap=1)),\n)\n\n\ndef _class(m):\n    for hi, cfg in _CLASSES:\n        if m <= hi:\n            return cfg\n    return None\n\n\ndef run(*, a, b, trans_b, bias, out_dtype, out):\n    m, k = a.shape\n    n = b.shape[0]\n    cfg = None\n    if (\n        trans_b\n        and bias is None\n        and (n, k) == (2304, 1536)\n        and a.dtype == torch.bfloat16\n        and b.dtype == torch.bfloat16\n        and out.dtype == torch.bfloat16\n        and a.is_contiguous()\n        and b.is_contiguous()\n        and out.is_contiguous()\n    ):\n        cfg = _class(m)\n    if cfg is None:\n        raise NotImplementedError(\n            \"FlyDSL bf16 GEMM: needs bf16 contiguous a, b as (2304, 1536), no bias, m <= 480\"\n        )\n    compiled(n, k, **cfg)(a, b, out, m, fx.Stream(torch.cuda.current_stream(a.device)))\n"
+      }
+    ]
+  }
+}
