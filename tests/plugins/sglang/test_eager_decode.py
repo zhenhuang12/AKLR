@@ -34,8 +34,14 @@ def sglang_hooks(monkeypatch):
     return registered
 
 
-def _batch(is_graph_step):
-    return SimpleNamespace(forward_mode=SimpleNamespace(is_cuda_graph=lambda: is_graph_step))
+def _batch(is_graph_step, counted=12, is_idle=False):
+    """A forward batch of sglang with expert parallelism: ``counted`` of its tokens are real."""
+    return SimpleNamespace(
+        forward_mode=SimpleNamespace(is_cuda_graph=lambda: is_graph_step, is_idle=lambda: is_idle),
+        global_num_token_non_padded=f"tensor({counted})",
+        global_num_token_non_padded_cpu=counted,
+        num_token_non_padded=None,
+    )
 
 
 def test_the_server_starts_with_its_decode_graphs_off(monkeypatch, sglang_hooks):
@@ -65,6 +71,30 @@ def test_a_step_the_engine_would_replay_is_marked(monkeypatch, sglang_hooks):
     assert around(forward_raw, "runner", forward_batch=_batch(False)) == "logits"
     assert seen == [True, False]
     assert not is_in_replayed_step()
+
+
+@pytest.mark.parametrize(
+    ("batch", "count"),
+    [
+        (_batch(True, counted=0), None),
+        (_batch(True, counted=12), "tensor(12)"),
+        (_batch(True, counted=0, is_idle=True), "tensor(0)"),
+        (_batch(False, counted=0), "tensor(0)"),
+    ],
+    ids=["draft", "verify", "idle", "prefill"],
+)
+def test_a_draft_step_masks_no_row_as_the_graph_it_stands_for(monkeypatch, sglang_hooks, batch, count):
+    """sglang counts no real token for a draft batch, and the eager forward would mask every MoE row."""
+    monkeypatch.setenv("AKLR_SGLANG_EAGER_DECODE", "1")
+    monkeypatch.setattr(sys, "argv", ["launch_server.py"])
+    plugin.register()
+    around, _ = sglang_hooks[FORWARD][-1]
+
+    def forward_raw(self, forward_batch):
+        return forward_batch.global_num_token_non_padded
+
+    assert around(forward_raw, "runner", batch) == count
+    assert batch.num_token_non_padded is None
 
 
 def test_unset_leaves_the_server_as_it_was_launched(monkeypatch, sglang_hooks):
