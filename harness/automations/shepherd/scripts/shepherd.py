@@ -540,10 +540,11 @@ class Shepherd:
                 batch["started_at"] = stamp()
             if state and state.get("phase") == "Running" and state.get("host") and node:
                 node["host"] = state["host"]
+            if state and state.get("phase") in ("Running", "Pending") and node:
+                node.pop("retry", None)
+                node.pop("waits", None)
             if state and state.get("phase") == "Running":
                 up = True
-                if node:
-                    node.pop("retry", None)
                 batch.setdefault("running_since", stamp())
             else:
                 batch.pop("running_since", None)

@@ -1816,20 +1816,31 @@ def test_a_request_that_lets_its_node_go_starts_the_foreman_for_the_request_that
     assert shepherd.run("after", "--issue", "5", "--node")["foreman"] is False
 
 
-def test_a_request_let_go_on_whose_node_still_runs_holds_it(shepherd):
+@pytest.mark.parametrize("phase", ["Running", "Pending"])
+@pytest.mark.parametrize("waited", [False, True])
+def test_a_request_let_go_on_whose_node_is_still_there_holds_it(shepherd, phase, waited):
     shepherd.label("optimize")
     shepherd.asks(SCHEMA)
     spur = shepherd.spur
     spur.script += [lambda: setattr(spur, "node_phase", "Running")]
     spur.script += [lambda: setattr(spur, "node_phase", "UNKNOWN")]
     assert shepherd.run("node", "--issue", "5")["over"] == "the node was lost"
-    spur.node_phase = "Running"
     shepherd.run("verdict", "--issue", "5", "--verdict", "retry", "--message", "the node is there")
+    if waited:
+        other = another(shepherd)
+        assert shepherd.run("node", "--issue", "5")["over"] == "the request waits for a node"
+        other.unlink()
+    spur.node_phase = phase
     spur.script += [lambda: None, lambda: None]
     shepherd.run("node", "--issue", "5")
-    assert "retry" not in shepherd.record()["node"] and len(spur.nodes) == 1
+    assert not {"retry", "waits"} & set(shepherd.record()["node"]) and len(spur.nodes) == 1
     shepherd.run("observe")
     assert shepherd.inbox()["requests_with_a_node"] == 1
+    assert shepherd.run("after", "--issue", "5", "--node") == {
+        "node": True,
+        "doctor": False,
+        "foreman": False,
+    }
 
 
 def test_two_requests_let_go_on_at_once_do_not_wait_for_each_other(shepherd):
