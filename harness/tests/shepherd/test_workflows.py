@@ -186,14 +186,18 @@ def test_the_foreman_starts_the_workflows_it_lists_and_does_an_ordinary_task_its
     assert any('"$SHEPHERD" progress' in step.get("run", "") for step in jobs["progress"]["steps"])
     assert jobs["agent"]["timeout-minutes"] >= front["timeout-minutes"] + 15
     assert jobs["agent"]["permissions"] == {name: "read" for name in sorted(front["permissions"])}
-    assert starts(FOREMAN) == [
+    assert starts(FOREMAN, ran="needs.gate.result == 'success'") == [
         "start=()",
         '[[ "$FAILED" != true ]] || start+=(--doctor-run "$GITHUB_RUN_ID")',
-        'for issue in $(python3 -I "$SHEPHERD" leftovers --config "$POLICY" | jq -r ".nodes[]"); do',
+        'left=$(python3 -I "$SHEPHERD" leftovers --config "$POLICY")',
+        'echo "$left"',
+        'for issue in $(jq -r ".nodes[]" <<< "$left"); do',
         '  start+=(--node "$issue")',
         "done",
+        '! jq -e ".foreman" <<< "$left" > /dev/null || start+=(--foreman)',
         START,
     ]
+    assert compiled(PLAYBOOK)["run-name"] == "optimize-and-deliver-kernels #${{ inputs.issue }}"
 
 
 DOCTOR_LOCK, FOREMAN_LOCK, NODE_FILE = "diagnose-stops.lock.yml", "foreman.lock.yml", "shepherd-spur.yml"
@@ -202,14 +206,11 @@ DOCTOR_LOCK, FOREMAN_LOCK, NODE_FILE = "diagnose-stops.lock.yml", "foreman.lock.
 START = 'python3 -I "$SHEPHERD" start --config "$POLICY" "${start[@]}"'
 
 
-def starts(name, env=()):
+def starts(name, env=(), ran="needs.agent.result != 'skipped'"):
     jobs = compiled(name)["jobs"]
     progress, last = jobs["progress"], jobs["progress"]["steps"][-1]
     assert set(jobs) - {"progress", "conclusion", "pre_activation"} == set(progress["needs"])
-    assert (
-        progress["if"]
-        == "always() && (needs.agent.result != 'skipped' || contains(needs.*.result, 'failure'))"
-    )
+    assert progress["if"] == f"always() && ({ran} || contains(needs.*.result, 'failure'))"
     assert last["if"] == "always()" and last["env"] == {
         "GH_TOKEN": "${{ steps.app.outputs.token }}",
         "FAILED": "${{ contains(needs.*.result, 'failure') || job.status == 'failure' }}",

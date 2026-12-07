@@ -194,7 +194,7 @@ jobs:
   progress:
     needs: [activation, gate, agent, detection, answer_request, safe_outputs]
     detection-gate: status-only
-    if: always() && (needs.agent.result != 'skipped' || contains(needs.*.result, 'failure'))
+    if: always() && (needs.gate.result == 'success' || contains(needs.*.result, 'failure'))
     runs-on: aklr-shepherd
     timeout-minutes: 15
     permissions:
@@ -237,9 +237,12 @@ jobs:
         run: |
           start=()
           [[ "$FAILED" != true ]] || start+=(--doctor-run "$GITHUB_RUN_ID")
-          for issue in $(python3 -I "$SHEPHERD" leftovers --config "$POLICY" | jq -r ".nodes[]"); do
+          left=$(python3 -I "$SHEPHERD" leftovers --config "$POLICY")
+          echo "$left"
+          for issue in $(jq -r ".nodes[]" <<< "$left"); do
             start+=(--node "$issue")
           done
+          ! jq -e ".foreman" <<< "$left" > /dev/null || start+=(--foreman)
           python3 -I "$SHEPHERD" start --config "$POLICY" "${start[@]}"
 ---
 

@@ -282,6 +282,25 @@ def test_a_batch_its_node_left_unfinished_is_run_again_by_the_requests_next_node
     assert (folder / "started").read_text() == "node-7\nnode-7\n"
 
 
+def test_what_a_batch_printed_on_a_node_it_lost_is_kept_apart_from_what_its_next_node_prints(cluster):
+    spur = cluster.spur
+    spur.create(batch())
+    spur.node("shp-r5", node())
+    killed = (
+        "echo SHEPHERD_ERROR the node went away; kill -TERM $(ps -o ppid= -p $PPID); /bin/sleep 1; exit 0"
+    )
+    assert run_node(cluster, DOCKER=killed).returncode == 143
+    folder = cluster.home / ".shepherd/batches/shp-5-b1-900-1"
+    assert "SHEPHERD_ERROR the node went away" in (folder / "job.log").read_text()
+    cluster.becomes("TIMEOUT")
+    spur.node("shp-r5", node())
+    assert run_node(cluster, DOCKER="exit 0").returncode == 0
+    cluster.becomes("RUNNING")
+    printed = spur.log("shp-5-b1-900-1", spur.state("shp-5-b1-900-1"), 50)
+    assert printed == ["ran shp-5-b1-900-1"]
+    assert "SHEPHERD_ERROR the node went away" in (folder / "job.log.1").read_text()
+
+
 def test_a_request_gives_its_node_up_and_is_dropped_with_what_it_wrote(cluster):
     spur = cluster.spur
     spur.create(batch())

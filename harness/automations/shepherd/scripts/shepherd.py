@@ -28,6 +28,7 @@ KEPT = timedelta(days=3)
 SHAPES = {"plan": dict, "limits": dict, "outcomes": list, "batch": (dict, list)}
 SCHEMA_PATH = re.compile(r"aklr(?:/[A-Za-z0-9_-]+)+/impls(?:/[A-Za-z0-9_-]+){2}/[A-Za-z0-9_-]+\.json")
 MARKER = re.compile(r"shepherd-campaign:\s*(\d+-b\d+-c\d+)")
+AUTHOR = "app/aklr-shepherd"
 STATUSES = ("queued", "running", "needs-doctor", "needs-owner", "idle", "done")
 STOPPED = ("needs-doctor", "needs-owner")
 VERSION = 3
@@ -49,6 +50,7 @@ LOOKING = timedelta(minutes=5)
 OVERTIME = timedelta(minutes=30)
 DOCTOR = timedelta(hours=1)
 STARTS = 3
+STARTED = re.compile(r".* #([0-9]+)")
 WORKFLOWS = {"node": "shepherd-spur.yml", "doctor": "diagnose-stops.lock.yml", "foreman": "foreman.lock.yml"}
 ENTRY = (
     'd=$(mktemp -d) && git -C "$d" init -q && git -C "$d" fetch -q --depth 1 '
@@ -272,8 +274,14 @@ class Shepherd:
     def queued(self, record):
         return len(self.live(record)) + len((record.get("asked") or {}).get("batches") or [])
 
+    def holds(self, record):
+        node = record.get("node")
+        return bool(self.queued(record)) and not (
+            record["status"] in STOPPED and (not node or node.get("lost"))
+        )
+
     def running(self, but=None):
-        return sum(bool(self.queued(record)) for record in self.records() if record["issue"] != but)
+        return sum(self.holds(record) for record in self.records() if record["issue"] != but)
 
     def batches_left(self, record):
         asked = record["limits"].get("max_batches", self.ranges["max_batches"]["default"])
@@ -442,7 +450,7 @@ class Shepherd:
                     over = "a batch is over" if ended else None
                 else:
                     unreached = None
-                    record["watched_at"] = stamp()
+                    record["watched_at"] = record["looking_at"] = stamp()
                     self.refresh(record)
                     self.save(record, bump=bool(over) and not self.flying(record))
                     self.publish()
@@ -454,10 +462,15 @@ class Shepherd:
 
     def look(self, record, spur):
         key, over = self.key(record), None
-        asked = record.pop("asked", None)
-        for wanted in (asked or {}).get("batches") or []:
-            if record.get("stopped_at"):
-                continue
+        if record.get("stopped_at"):
+            record.pop("asked", None)
+        for batch in self.live(record):
+            if batch.get("unsent"):
+                over = self.submit(record, batch, spur) or over
+        while record.get("asked"):
+            wanted = record["asked"]["batches"].pop(0)
+            if not record["asked"]["batches"]:
+                del record["asked"]
             attempt = os.environ["GITHUB_RUN_ATTEMPT"]
             if not re.fullmatch(r"[0-9]+", attempt):
                 raise ValueError("GITHUB_RUN_ATTEMPT is not a number")
@@ -473,17 +486,11 @@ class Shepherd:
                 "submitted_at": stamp(),
                 "timeout_minutes": wanted["timeout_minutes"],
                 "campaigns": wanted["campaigns"],
+                "unsent": True,
             }
             record["batches"].append(batch)
             self.save(record, bump=not self.flying(record))
-            try:
-                spur.create(self.payload(record, batch))
-            except (ValueError, RuntimeError, OSError, KeyError, subprocess.CalledProcessError) as error:
-                taken = isinstance(error, Unreached) or "exists" in str(error)
-                if not (taken and spur.state(batch["name"])):
-                    self.ended(record, batch, f"its job was not submitted: {error}", None)
-                    over = "a batch was not submitted"
-            self.save(record, bump=not self.flying(record))
+            over = self.submit(record, batch, spur) or over
         live = self.live(record)
         if record.get("stopped_at") or (
             record["status"] in STOPPED and not (record.get("node") or {}).get("lost")
@@ -528,8 +535,8 @@ class Shepherd:
             if state["phase"] == "Pending":
                 continue
             tail = spur.log(name, state, 50)
-            done = [found for line in tail if (found := DONE.search(line))]
-            error = [found for line in tail if (found := ERROR.search(line))]
+            done = [found for line in tail if (found := DONE.fullmatch(line.rstrip()))]
+            error = [found for line in tail if (found := ERROR.fullmatch(line.rstrip()))]
             why, returned = None, None
             if done:
                 why = "the worker ended"
@@ -563,7 +570,10 @@ class Shepherd:
             node = record.setdefault(
                 "node", {"jobs": 0, "since": stamp(), "host": None, "lost": None, "used_minutes": 0}
             )
-            if lost in EXPECTED or node.pop("retry", None):
+            again = node.pop("retry", None)
+            if again and self.running(record["issue"]) >= self.limits["max_nodes"]:
+                node["retry"] = True
+            elif lost in EXPECTED or again:
                 if node.get("used_minutes", 0) > self.limits["node_hours"] * 60:
                     for batch in live:
                         try:
@@ -630,6 +640,25 @@ class Shepherd:
                 over = "a pull request changed"
         return over
 
+    def submit(self, record, batch, spur):
+        over = None
+        try:
+            spur.create(self.payload(record, batch))
+        except Unreached:
+            raise
+        except (ValueError, RuntimeError, OSError, KeyError, subprocess.CalledProcessError) as error:
+            if not ("exists" in str(error) and spur.state(batch["name"])):
+                self.ended(record, batch, f"its job was not submitted: {error}", None)
+                over = "a batch was not submitted"
+        del batch["unsent"]
+        self.save(record, bump=not self.flying(record))
+        return over
+
+    @staticmethod
+    def looked(record):
+        seen = record.get("looking_at")
+        return bool(seen and now() < datetime.fromisoformat(seen) + LOOKING)
+
     def after(self, issue, failed, node=True):
         record = self.load(issue)
         if record is None:
@@ -648,17 +677,16 @@ class Shepherd:
         self.save(record, bump=False)
         self.publish()
         lost = bool((record.get("node") or {}).get("lost"))
-        seen = record.get("watched_at")
-        looked = not node and seen and now() < datetime.fromisoformat(seen) + LOOKING
+        looked = not node and self.looked(record)
         left = not node and self.left(record)
-        if left:
-            record["watched_at"] = stamp()
+        goes = left or (
+            bool(self.queued(record)) and not (lost or failed or looked) and record["status"] not in STOPPED
+        )
+        if node or left:
+            record["looking_at"] = stamp() if goes else None
             self.save(record, bump=False)
         return {
-            "node": left
-            or bool(self.queued(record))
-            and not (lost or failed or looked)
-            and record["status"] not in STOPPED,
+            "node": goes,
             "doctor": doctor,
             "foreman": bool(self.tasks(record)),
         }
@@ -693,22 +721,64 @@ class Shepherd:
         return {"started": len(wanted)}
 
     def left(self, record):
-        seen = record.get("watched_at")
         return bool(
             (record.get("closed_at") or record.get("stopped_at"))
-            and record.get("node")
-            and not self.queued(record)
-            and not (seen and now() < datetime.fromisoformat(seen) + LOOKING)
+            and (record.get("node") or self.queued(record))
+            and not self.looked(record)
         )
 
     def leftovers(self):
         nodes = []
         for record in self.records():
             if self.left(record):
-                record["watched_at"] = stamp()
+                record["looking_at"] = stamp()
                 self.save(record, bump=False)
                 nodes.append(record["issue"])
-        return {"nodes": nodes}
+        return {"nodes": nodes, "foreman": self.unheard()}
+
+    def started(self):
+        listed = gh(
+            "run", "list", "--repo", self.repository, "--event", "workflow_dispatch", "--limit", "100",
+            "--json", "displayTitle,createdAt",
+        )  # fmt: skip
+        runs = {}
+        for run in json.loads(listed):
+            named = STARTED.fullmatch(run["displayTitle"])
+            if named:
+                at = datetime.fromisoformat(run["createdAt"].replace("Z", "+00:00"))
+                runs[int(named.group(1))] = max(at, runs.get(int(named.group(1)), at))
+        return runs
+
+    def unheard(self):
+        made = self.state / "passes" / f"{self.run}.json"
+        if not made.is_file():
+            return False
+        try:
+            started = self.started()
+        except (subprocess.CalledProcessError, ValueError, KeyError) as error:
+            print(f"the started runs were not listed: {error}", file=sys.stderr)
+            return False
+        again = False
+        for issue in json.loads(made.read_text())["issues"]:
+            record = self.load(issue)
+            held = (record or {}).get("pass") or {}
+            if record is None or record.get("closed_at"):
+                continue
+            if held.get("run") != self.run or held.get("by") != "foreman" or not self.tasks(record):
+                continue
+            if issue in started and started[issue] >= datetime.fromisoformat(held["at"]):
+                continue
+            del record["pass"]
+            record["unanswered"] = record.get("unanswered", 0) + 1
+            if record["unanswered"] >= UNANSWERED:
+                record.update(todo=[], unanswered=0)
+                self.ask_doctor(
+                    record,
+                    f"The agent left this request unanswered {UNANSWERED} times; see the workflow's runs.",
+                )
+            self.save(record)
+            again = again or bool(self.tasks(record) or self.doctor_due(record))
+        return again
 
     def logs(self, issue, run, to):
         record = self.load(issue) if issue else None
@@ -743,7 +813,7 @@ class Shepherd:
             record["doctored"] = record.get("doctored", 0) + 1
             record.update(status="queued", alert=None, doctor=said)
             self.lift(record)
-            if not self.live(record):
+            if not self.queued(record):
                 self.due(record, "resumed")
         else:
             if verdict == "default":
@@ -757,7 +827,7 @@ class Shepherd:
             "issue": int(issue),
             "verdict": verdict,
             "status": record["status"],
-            "node": bool(self.live(record)) and record["status"] not in STOPPED,
+            "node": bool(self.queued(record)) and record["status"] not in STOPPED,
             "foreman": bool(record["todo"]),
         }
 
@@ -772,17 +842,19 @@ class Shepherd:
 
     def pull_requests(self):
         search = ("pr", "list", "--repo", self.repository, "--state", "all", "--limit", "200")
-        search += ("--search", '"shepherd-campaign:" in:body', "--json")
+        search += ("--author", AUTHOR, "--search", '"shepherd-campaign:" in:body', "--json")
+        fields = "number,state,isDraft,body,url,author,isCrossRepository"
         try:
-            listed = json.loads(gh(*search, "number,state,isDraft,body,url,statusCheckRollup"))
+            listed = json.loads(gh(*search, f"{fields},statusCheckRollup"))
         except subprocess.CalledProcessError:
-            listed = [
-                {**pull, "checks": "?"} for pull in json.loads(gh(*search, "number,state,isDraft,body,url"))
-            ]
+            listed = [{**pull, "checks": "?"} for pull in json.loads(gh(*search, fields))]
         found = {}
         for pull in listed:
             marker = MARKER.search(pull.get("body") or "")
-            if marker:
+            ours = (pull.get("author") or {}).get("login") == AUTHOR and pull.get(
+                "isCrossRepository"
+            ) is False
+            if marker and ours:
                 rollup = pull.get("statusCheckRollup") or []
                 concluded = [check.get("conclusion") or check.get("state") or "" for check in rollup]
                 if any(c in ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED") for c in concluded):
@@ -893,7 +965,11 @@ class Shepherd:
             for old in kept.iterdir() if kept.is_dir() else ():
                 if old.stat().st_mtime < oldest:
                     shutil.rmtree(old) if old.is_dir() else old.unlink()
-        return {"due": bool(due), "requests": {record["issue"]: record["todo"] for record in due}}
+        return {
+            "due": bool(due),
+            "requests": {record["issue"]: record["todo"] for record in due},
+            "left": any(self.left(record) for record in self.records()),
+        }
 
     def refresh(self, record):
         busy = self.queued(record)

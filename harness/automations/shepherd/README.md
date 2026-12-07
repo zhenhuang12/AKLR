@@ -177,7 +177,8 @@ a step written by hand names its action by version tag, and the compiler writes 
 A new kind of work is a new playbook: a workflow under `workflows/` that a dispatch starts with the input
 `issue` and that lets the App start it (`on.bots`). List it in the foreman's `safe-outputs.dispatch-workflow`
 and its prompt's table, give it a gate that runs `shepherd.py observe --issue`, and a step that runs
-`shepherd.py handover --playbook <its name>`.
+`shepherd.py handover --playbook <its name>`. Its `run-name` ends with ` #<issue>`: that is how the foreman's
+last step sees that a run was started for a request, and gives the request another pass when none was.
 
 ## Model call tables
 

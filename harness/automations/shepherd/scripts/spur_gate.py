@@ -49,8 +49,9 @@ while (( idle < {idle} )); do
   done < queue
   if [[ -z $next ]]; then sleep 10; idle=$(( idle + 10 )); continue; fi
   idle=0 b={batches}/$next
+  [[ -e $b/job.log ]] && mv "$b/job.log" "$b/job.log.$(wc -l < "$b/started" | tr -d ' ')"
   hostname >> "$b/started"
-  /bin/bash "$b/job.sh" >> "$b/job.log" 2>&1 &
+  /bin/bash "$b/job.sh" > "$b/job.log" 2>&1 &
   current=$!
   while kill -0 "$current" 2> /dev/null; do
     [[ -e $b/cancel ]] && kill -TERM "$current" 2> /dev/null

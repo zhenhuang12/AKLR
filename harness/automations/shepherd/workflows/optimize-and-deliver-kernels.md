@@ -8,6 +8,7 @@ description: >-
   (.github/workflows/shepherd-spur.yml) runs it from the specs the agent asked for, one batch after another on
   one machine, while this run's agent judges the batch before it.
 
+run-name: 'optimize-and-deliver-kernels #${{ inputs.issue }}'
 on:
   workflow_dispatch:
     inputs:

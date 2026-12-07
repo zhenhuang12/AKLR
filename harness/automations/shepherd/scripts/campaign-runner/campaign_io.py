@@ -136,12 +136,21 @@ def unpack(log, output):
     log, output = Path(log).read_text(errors="replace"), Path(output)
     if output.exists():
         raise ValueError(f"{output} exists")
-    done = re.findall(r"SHEPHERD_DONE (\d+) (\d+) ([0-9a-f]{64})", log)
+    try:
+        lines = json.loads(log)["logs"]
+    except (ValueError, KeyError, TypeError):
+        lines = log.splitlines()
+    lines = [line.rstrip() for line in lines if isinstance(line, str)]
+
+    def marked(pattern):
+        return [found.groups() for line in lines if (found := re.fullmatch(pattern, line))]
+
+    done = marked(r"SHEPHERD_DONE (\d+) (\d+) ([0-9a-f]{64})")
     if not done:
-        error = re.search(r"SHEPHERD_ERROR ([^\n\"]*)", log)
-        raise ValueError(f"the worker has not ended: {error.group(1) if error else 'no SHEPHERD_DONE line'}")
+        error = marked(r"SHEPHERD_ERROR (.*)")
+        raise ValueError(f"the worker has not ended: {error[0][0] if error else 'no SHEPHERD_DONE line'}")
     code, count, checksum = done[-1]
-    found = re.findall(r"SHEPHERD_DATA ([A-Za-z0-9+/=]+)", log)
+    found = [chunk for (chunk,) in marked(r"SHEPHERD_DATA ([A-Za-z0-9+/=]+)")]
     chunks = found[max(0, len(found) - int(count)) :]
     archive = b"".join(base64.b64decode(chunk, validate=True) for chunk in chunks)
     if len(chunks) != int(count) or hashlib.sha256(archive).hexdigest() != checksum:

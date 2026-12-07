@@ -132,7 +132,9 @@ and one behind it, so the node does not wait for the agent that judges the first
 
 `job.account`, `job.qos` and `job.partition` are what the cluster's user the SSH key belongs to submits
 with. The account runs one node at a time, so `limits.max_nodes` is 1 and a second request waits
-for the first one's node. When the partition has no free node spur keeps the node pending, for
+for the first one's node. A request stopped for the doctor or its owner counts only while it holds a
+node; once let go on, it waits for the node another request took meanwhile. When the partition has no
+free node spur keeps the node pending, for
 `job.queue_minutes` at most. A node spur refuses stops the request for the doctor, with spur's reason.
 
 ## Image

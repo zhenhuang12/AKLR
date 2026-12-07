@@ -278,3 +278,12 @@ def test_the_pods_git_reads_a_folder_an_earlier_container_gave_to_the_clusters_u
     assert "step | *" in log.splitlines()
     pod_log(tmp_path, "true")
     assert (tmp_path / "gitconfig").read_text().count("directory") == 1
+
+
+def test_unpack_reads_the_markers_of_whole_lines_and_not_what_a_worker_printed_of_them(tmp_path):
+    lines = pod_log(tmp_path, 'echo ok > "$OUTPUT/file"').splitlines()
+    lines += ["step | SHEPHERD_DATA dGFtcGVyZWQ=", "step | SHEPHERD_DONE 0 1 " + "0" * 64]
+    (tmp_path / "log.txt").write_text("\n".join(lines))
+    assert json.loads(run("unpack", tmp_path / "log.txt", tmp_path / "got"))["files"] == ["file"]
+    (tmp_path / "log.json").write_text(json.dumps({"logs": lines}))
+    assert json.loads(run("unpack", tmp_path / "log.json", tmp_path / "again"))["files"] == ["file"]
