@@ -3,9 +3,14 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
+import logging
+import math
+import os
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ._distributions import _DISTRIBUTION_ADAPTER
@@ -13,6 +18,14 @@ from ._dtypes import dtype_storage_shape, torch_dtypes
 
 if TYPE_CHECKING:
     from torch import Tensor
+
+_LOGGER = logging.getLogger(__name__)
+
+# The directory of the files a workload's ``values`` name (``write_values_file``). Unset: such
+# a tensor is drawn from its distribution, with a warning.
+ENV_VALUES_DIR = "AKLR_VALUES_DIR"
+# the tensors drawn for want of ENV_VALUES_DIR that a warning already named
+_WARNED_DRAWN: set[tuple[str, str]] = set()
 
 # the most runs ``encode_runs`` writes for one tensor
 MAX_RUNS = 1024
@@ -86,10 +99,12 @@ def encode_runs(tensor: Tensor, max_runs: int = MAX_RUNS) -> list[list[int]] | N
     steps = np.diff(values)
     # the last index of each stretch of equal steps; a run takes a stretch's rest and, to
     # reach the next run's first value, one step of the next: at most two stretches a run
-    ends = np.flatnonzero(steps[1:] != steps[:-1]).tolist()
-    ends.append(n - 2)
-    if len(ends) > 2 * max(max_runs, _MAX_PLAIN_RUNS):
+    ends = np.flatnonzero(steps[1:] != steps[:-1])
+    # before the list: one of millions of stretches takes most of a second to build
+    if len(ends) + 1 > 2 * max(max_runs, _MAX_PLAIN_RUNS):
         return None
+    ends = ends.tolist()
+    ends.append(n - 2)
     runs, start, stretch = [], 0, 0
     while start < n - 1:
         while ends[stretch] < start:
@@ -121,6 +136,89 @@ def decode_runs(runs: Sequence[Sequence[int]]) -> Tensor:
     return firsts.repeat_interleave(counts) + steps.repeat_interleave(counts) * offsets
 
 
+def write_values_file(directory: Path, tensor: Tensor) -> tuple[dict[str, Any], int]:
+    """``tensor``'s row-major bytes as ``directory/<sha256>.bin``: the ``ValuesFile`` json
+    that names them, and the bytes written (0 when the file was there). One copy to the
+    CPU."""
+    import torch
+
+    flat = tensor.detach().contiguous().reshape(-1).cpu()
+    data = flat.view(torch.uint8).numpy().tobytes()
+    sha256 = hashlib.sha256(data).hexdigest()
+    entry = {"sha256": sha256, "dtype": str(tensor.dtype).removeprefix("torch."), "shape": list(tensor.shape)}
+    path = directory / f"{sha256}.bin"
+    if path.exists():
+        return entry, 0
+    directory.mkdir(parents=True, exist_ok=True)
+    partial = directory / f"{sha256}.{os.getpid()}.partial"
+    partial.write_bytes(data)
+    partial.replace(path)
+    return entry, len(data)
+
+
+@functools.lru_cache(maxsize=8)
+def _values_file(path: Path, sha256: str, dtype: str) -> Tensor:
+    import torch
+
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        raise ValueError(f"{path}: {e.strerror}") from None
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise ValueError(f"{path}: its bytes are not of this sha256")
+    torch_dtype = getattr(torch, dtype, None)
+    if not isinstance(torch_dtype, torch.dtype):
+        raise ValueError(f"{path}: {dtype!r} is no torch dtype")
+    if len(data) % torch_dtype.itemsize:
+        raise ValueError(f"{path}: {len(data)} bytes are no whole number of {dtype} values")
+    return torch.frombuffer(bytearray(data), dtype=torch.uint8).view(torch_dtype)
+
+
+def read_values_file(directory: Path, values_file: Mapping[str, Any]) -> Tensor:
+    """The tensor a ``ValuesFile`` json names in ``directory``, on the CPU, in its recorded
+    dtype and shape. ``ValueError`` when the file is not there or is not the bytes its name
+    says."""
+    sha256, shape = values_file["sha256"], values_file["shape"]
+    flat = _values_file(directory / f"{sha256}.bin", sha256, values_file["dtype"])
+    if flat.numel() != math.prod(shape):
+        raise ValueError(f"{directory / sha256}.bin: {flat.numel()} values are not of shape {list(shape)}")
+    return flat.reshape(tuple(shape))
+
+
+def _recorded(name: str, recorded: Any, dtype: str, dims: Sequence[int]) -> Tensor | None:
+    """The tensor ``recorded`` (a workload's ``values`` item) holds for input ``name``, in the
+    Point's storage dtype and shape; None: a file where no ``ENV_VALUES_DIR`` is set."""
+
+    torch_dtype = torch_dtypes(dtype)[0]
+    if not isinstance(recorded, Mapping):
+        return decode_runs(recorded).to(torch_dtype).reshape(dtype_storage_shape(dtype, dims))
+    directory = os.environ.get(ENV_VALUES_DIR)
+    if not directory:
+        if (name, recorded["sha256"]) not in _WARNED_DRAWN:
+            _WARNED_DRAWN.add((name, recorded["sha256"]))
+            _LOGGER.warning(
+                "%s: its recorded values are the file %s.bin and %s names no directory: drawn from "
+                "the contract's distribution instead, which is not the call that was recorded",
+                name,
+                recorded["sha256"],
+                ENV_VALUES_DIR,
+            )
+        return None
+    try:
+        whole = read_values_file(Path(directory), recorded)
+        if whole.dtype != torch_dtype:
+            if whole.dtype.is_floating_point or torch_dtype.is_floating_point:
+                raise ValueError(f"recorded as {recorded['dtype']}, and the Point stores {torch_dtype}")
+            whole = whole.to(torch_dtype)
+        if whole.numel() != math.prod(dtype_storage_shape(dtype, dims)):
+            raise ValueError(
+                f"recorded at shape {list(recorded['shape'])}, and the workload's is {list(dims)}"
+            )
+    except ValueError as e:
+        raise ValueError(f"{name}: {e}") from None
+    return whole.reshape(dtype_storage_shape(dtype, dims)).clone()
+
+
 def default_scalar(scalar_declaration: Mapping[str, Any]) -> bool | int | float:
     """A ``ScalarSpec`` dump's default: ``default``, else ``values[0]``, else 1.0
     clipped into ``interval``."""
@@ -145,7 +243,9 @@ def row_major_inputs(
     ``rank`` > 0 draws another rank's own inputs, rank 0 those of a one-rank call. The
     values depend on the device's generator: a GPU's differ from the CPU's and between
     GPU models. A tensor named in the workload's ``values`` is not drawn: it holds those
-    recorded values, whatever the input set and rank."""
+    recorded values, whatever the input set and rank. Values kept in a file are read from
+    the directory ``ENV_VALUES_DIR`` names; where it names none the tensor is drawn after
+    all, and a warning says so."""
     import torch
 
     symbols = {
@@ -166,9 +266,8 @@ def row_major_inputs(
         elif name in distributions:
             dims = [d if isinstance(d, int) else symbols[d] for d in declaration["shape"]]
             dtype = declaration["dtype"]["any_of"][0]
-            if name in values:
-                recorded = decode_runs(values[name]).to(torch_dtypes(dtype)[0])
-                inputs[name] = recorded.reshape(dtype_storage_shape(dtype, dims)).to(device)
+            if name in values and (recorded := _recorded(name, values[name], dtype, dims)) is not None:
+                inputs[name] = recorded.to(device)
                 continue
             seed = derive_seed(input_set_seed, "initialize", name)
             generator = torch.Generator(device).manual_seed(seed)

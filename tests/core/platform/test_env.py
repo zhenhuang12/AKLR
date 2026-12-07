@@ -21,6 +21,9 @@ class TestRuntimeEnv:
         [
             ("AKLR_EXPORT", "2"),
             ("AKLR_EXPORT_VALUES", "yes"),
+            ("AKLR_EXPORT_VALUES_OF", "topk_indices"),
+            ("AKLR_EXPORT_VALUES_MAX_BYTES", "many"),
+            ("AKLR_EXPORT_VALUES_MAX_BYTES", "-1"),
             ("AKLR_MIN_SPEEDUP", "abc"),
             ("AKLR_MIN_SPEEDUP", "nan"),
             ("AKLR_SOFT_MIN_SPEEDUP", "abc"),
@@ -55,3 +58,17 @@ class TestRuntimeEnv:
         assert not RuntimeEnv().is_export_values_enabled
         monkeypatch.setenv(ENV_EXPORT_VALUES, "1")
         assert RuntimeEnv().is_export_values_enabled
+
+    def test_export_values_of_names_tensors_by_contract(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``AKLR_EXPORT_VALUES_OF=<contract id>:<tensor>,...`` adds tensors to the ones recorded."""
+        assert RuntimeEnv().export_value_names == {}
+        monkeypatch.setenv("AKLR_EXPORT_VALUES_OF", "a@1.0:q, a@1.0:kv ,b@2.0:ids")
+        assert RuntimeEnv().export_value_names == {
+            "a@1.0": frozenset({"q", "kv"}),
+            "b@2.0": frozenset({"ids"}),
+        }
+
+    def test_export_values_max_bytes_bounds_the_value_files(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert RuntimeEnv().export_values_max_bytes == 4 * 2**30
+        monkeypatch.setenv("AKLR_EXPORT_VALUES_MAX_BYTES", "1000")
+        assert RuntimeEnv().export_values_max_bytes == 1000

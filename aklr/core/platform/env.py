@@ -9,6 +9,7 @@ from pathlib import Path
 
 __all__ = [
     "DEFAULT_EXPORT_DIR",
+    "DEFAULT_EXPORT_VALUES_MAX_BYTES",
     "DEFAULT_MIN_SPEEDUP",
     "DEFAULT_SOFT_MIN_SPEEDUP",
     "ENV_AITER_PLUGIN",
@@ -16,6 +17,8 @@ __all__ = [
     "ENV_EXPORT",
     "ENV_EXPORT_DIR",
     "ENV_EXPORT_VALUES",
+    "ENV_EXPORT_VALUES_MAX_BYTES",
+    "ENV_EXPORT_VALUES_OF",
     "ENV_KERNEL_CACHE_DIR",
     "ENV_MEASURED_DIR",
     "ENV_MIN_SPEEDUP",
@@ -35,12 +38,16 @@ ENV_KERNEL_CACHE_DIR = "AKLR_KERNEL_CACHE_DIR"
 ENV_EXPORT = "AKLR_EXPORT"
 ENV_EXPORT_DIR = "AKLR_EXPORT_DIR"
 ENV_EXPORT_VALUES = "AKLR_EXPORT_VALUES"
+ENV_EXPORT_VALUES_OF = "AKLR_EXPORT_VALUES_OF"
+ENV_EXPORT_VALUES_MAX_BYTES = "AKLR_EXPORT_VALUES_MAX_BYTES"
 ENV_MEASURED_DIR = "AKLR_MEASURED_DIR"
 ENV_SGLANG_PLUGIN = "AKLR_SGLANG_PLUGIN"
 ENV_VLLM_PLUGIN = "AKLR_VLLM_PLUGIN"
 ENV_AITER_PLUGIN = "AKLR_AITER_PLUGIN"
 ENV_TRACE = "AKLR_TRACE"
 DEFAULT_EXPORT_DIR = "aklr_export"
+# the most bytes of tensors one process records whole
+DEFAULT_EXPORT_VALUES_MAX_BYTES = 4 * 2**30
 # the least published speedup over the baseline that validation admits a kernel at and
 # dispatch serves a workload at
 DEFAULT_MIN_SPEEDUP = 1.05
@@ -85,11 +92,28 @@ class RuntimeEnv:
             raise ValueError(f"{ENV_EXPORT}={export!r}: expected '1' or '0'")
         self.is_export_enabled = export == "1"
         # AKLR_EXPORT_VALUES: "1" also records each call's index tensors while exporting; a
-        # diagnostic run's, as it copies them to the CPU on every call
+        # diagnostic run's, as it copies them to the CPU
         export_values = os.environ.get(ENV_EXPORT_VALUES) or "0"
         if export_values not in ("0", "1"):
             raise ValueError(f"{ENV_EXPORT_VALUES}={export_values!r}: expected '1' or '0'")
         self.is_export_values_enabled = export_values == "1"
+        # AKLR_EXPORT_VALUES_OF: "<contract id>:<tensor input>,..." also records those tensors,
+        # which the recorder's rule (the integer index tensors) does not take: whoever records
+        # knows which values the computation depends on
+        names: dict[str, set[str]] = {}
+        for item in filter(
+            None, (i.strip() for i in (os.environ.get(ENV_EXPORT_VALUES_OF) or "").split(","))
+        ):
+            contract_id, colon, tensor = item.partition(":")
+            if not (contract_id and colon and tensor):
+                raise ValueError(f"{ENV_EXPORT_VALUES_OF}: {item!r}: expected '<contract id>:<tensor input>'")
+            names.setdefault(contract_id, set()).add(tensor)
+        self.export_value_names: dict[str, frozenset[str]] = {c: frozenset(n) for c, n in names.items()}
+        # AKLR_EXPORT_VALUES_MAX_BYTES: the most bytes of tensors one process records whole
+        max_bytes = os.environ.get(ENV_EXPORT_VALUES_MAX_BYTES) or str(DEFAULT_EXPORT_VALUES_MAX_BYTES)
+        if not max_bytes.isdecimal():
+            raise ValueError(f"{ENV_EXPORT_VALUES_MAX_BYTES}={max_bytes!r}: expected a number of bytes")
+        self.export_values_max_bytes = int(max_bytes)
         # AKLR_SGLANG_PLUGIN: "1" hooks sglang's layers to the plugin's ops
         plugin = os.environ.get(ENV_SGLANG_PLUGIN) or "0"
         if plugin not in ("0", "1"):

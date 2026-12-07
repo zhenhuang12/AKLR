@@ -435,7 +435,8 @@ class TestValueRecording:
         assert (captured.n_calls, captured.captured) == (1, True)
         assert captured.values == {"cu_starts": None, "cu_ends": None}
 
-    def test_a_tensor_of_too_many_runs_is_null(self, tmp_path: Path) -> None:
+    def test_a_tensor_of_too_many_runs_is_kept_whole(self, tmp_path: Path) -> None:
+        """Windows no runs hold are written to a file of their bytes, which the line names."""
         point = OpCase.of("fp8_mqa_logits@1.0").point
         axes = {**point.axes, "n_q": 4096, "n_k": 8192, "n_cols": 8192}
         case = OpCase(point.model_copy(update={"axes": axes}))
@@ -447,7 +448,10 @@ class TestValueRecording:
         recorder.count(case.contract, key, call, None)
         recorder.save_or_warn()
         (record,) = read_values(tmp_path)
-        assert record.values == {"cu_starts": ((0, 0, 4096),), "cu_ends": None}
+        assert record.values["cu_starts"] == ((0, 0, 4096),)
+        ends = record.values["cu_ends"]
+        assert (ends.dtype, ends.shape) == ("int32", (4096,))
+        assert (tmp_path / "values" / f"{ends.sha256}.bin").read_bytes() == call["cu_ends"].numpy().tobytes()
 
     def test_windows_over_pooled_keys_are_one_repeat(self, tmp_path: Path) -> None:
         """A prefill over keys pooled four to one: each row's window ends one key later every
@@ -464,6 +468,137 @@ class TestValueRecording:
         recorder.save_or_warn()
         (record,) = read_values(tmp_path)
         assert record.values == {"cu_starts": ((0, 0, 8192),), "cu_ends": ((14336, 0, 4, 2048, 1),)}
+
+    @staticmethod
+    def _mla_call(n_tokens: int, seed: int = 0) -> tuple[OpCase, Any, dict[str, Any]]:
+        """A call of the sparse MLA prefill case at ``n_tokens``: its top-k slots drawn, nothing else."""
+        point = OpCase.of("dsa_sparse_mla_prefill@1.0").point
+        case = OpCase(point.model_copy(update={"axes": {**point.axes, "n_tokens": n_tokens}}))
+        call = {name: None for name in case.contract.inputs}
+        generator = torch.Generator().manual_seed(seed)
+        call["topk_indices"] = torch.randint(-1, 512, (n_tokens, 64), generator=generator).int()
+        return case, FastKeyCodec.from_contract(case.contract).to_fast_key(case.point), call
+
+    def test_a_two_dimension_index_tensor_is_read_at_most_once_a_second(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Top-k slots are two-dimension and hold no runs: a call's are written whole to a file its
+        line names, but reading them costs a copy of megabytes, so one process reads one call a
+        second, and a size of call it has not read yet after a tenth of one."""
+        now = [100.0]
+        monkeypatch.setattr(time, "monotonic", lambda: now[0])
+        recorder = CallRecorder(tmp_path, DeviceTarget.from_names(**KERNEL_TARGET), records_values=True)
+        case, key, call = self._mla_call(96)
+        other_case, other_key, other_call = self._mla_call(48, seed=1)
+        for at, (a_case, a_key, a_call) in (
+            (100.0, (case, key, call)),
+            (100.05, (other_case, other_key, other_call)),
+            (100.2, (other_case, other_key, other_call)),
+            (100.5, (case, key, call)),
+            (101.3, (case, key, call)),
+        ):
+            now[0] = at
+            recorder.count(a_case.contract, a_key, a_call, None)
+        recorder.save_or_warn()
+        records = {(r.axes["n_tokens"], r.values["topk_indices"] is None): r for r in read_values(tmp_path)}
+        assert {key: r.n_calls for key, r in records.items()} == {
+            (96, False): 2,
+            (96, True): 1,
+            (48, False): 1,
+            (48, True): 1,
+        }
+        raw = records[(96, False)].values["topk_indices"]
+        assert (raw.dtype, raw.shape) == ("int32", (96, 64))
+        assert (tmp_path / "values" / f"{raw.sha256}.bin").read_bytes() == call[
+            "topk_indices"
+        ].numpy().tobytes()
+        assert len(list((tmp_path / "values").iterdir())) == 2
+
+    def test_a_read_that_took_long_holds_the_next_one_off_a_hundred_times_as_long(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Reading a prefill's top-k slots copies tens of megabytes and takes a tenth of a second
+        and more: the recorder spends at most a hundredth of the process's time on it."""
+        now = [100.0]
+        monkeypatch.setattr(time, "monotonic", lambda: now[0])
+        write = semantics.write_values_file
+
+        def slow_write(directory: Path, tensor: Any) -> Any:
+            now[0] += 0.5
+            return write(directory, tensor)
+
+        monkeypatch.setattr(semantics, "write_values_file", slow_write)
+        recorder = CallRecorder(tmp_path, DeviceTarget.from_names(**KERNEL_TARGET), records_values=True)
+        read = []
+        for seed, at in enumerate((100.0, 102.0, 149.0, 151.0)):
+            now[0] = at
+            case, key, call = self._mla_call(96, seed=seed)
+            recorder.count(case.contract, key, call, None)
+            read.append(len(list((tmp_path / "values").iterdir())))
+        assert read == [1, 1, 1, 2]
+
+    def test_a_small_two_dimension_index_tensor_is_its_runs(self, tmp_path: Path) -> None:
+        recorder = CallRecorder(tmp_path, DeviceTarget.from_names(**KERNEL_TARGET), records_values=True)
+        case, key, call = self._mla_call(4)
+        call["topk_indices"] = torch.arange(256, dtype=torch.int32).reshape(4, 64)
+        recorder.count(case.contract, key, call, None)
+        recorder.save_or_warn()
+        (record,) = read_values(tmp_path)
+        assert record.values == {"topk_indices": ((0, 1, 256),)}
+        assert not (tmp_path / "values").exists()
+
+    def test_whole_tensors_stop_at_the_byte_budget(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Past ``max_value_bytes`` of files no tensor is written whole: its value is null, one
+        warning says so, and the calls are counted as ever."""
+        now = [100.0]
+        monkeypatch.setattr(time, "monotonic", lambda: now[0])
+        target = DeviceTarget.from_names(**KERNEL_TARGET)
+        recorder = CallRecorder(tmp_path, target, records_values=True, max_value_bytes=30000)
+        with caplog.at_level("WARNING"):
+            for seed in range(3):
+                now[0] += 2.0
+                case, key, call = self._mla_call(96, seed=seed)
+                recorder.count(case.contract, key, call, None)
+        recorder.save_or_warn()
+        assert sorted(r.values["topk_indices"] is None for r in read_values(tmp_path)) == [False, True]
+        assert len(list((tmp_path / "values").iterdir())) == 1
+        assert [r.getMessage().split(":")[0] for r in caplog.records] == [
+            "the value files reached 30000 bytes"
+        ]
+        assert sum(r.n_calls for r in read_calls(tmp_path)) == 3
+
+    def test_a_named_tensor_is_kept_whole_whatever_its_dtype(self, tmp_path: Path) -> None:
+        """``value_names`` adds tensors the rule does not take: the caller knows which values the
+        computation depends on."""
+        case, key, call = self._mla_call(4)
+        call["topk_indices"] = torch.arange(256, dtype=torch.int32).reshape(4, 64)
+        call["q"] = torch.arange(4 * 4 * 192, dtype=torch.float32).reshape(4, 4, 192).to(torch.bfloat16)
+        recorder = CallRecorder(
+            tmp_path,
+            DeviceTarget.from_names(**KERNEL_TARGET),
+            records_values=True,
+            value_names={case.contract_id: ("q",)},
+        )
+        recorder.count(case.contract, key, call, None)
+        recorder.save_or_warn()
+        (record,) = read_values(tmp_path)
+        assert record.values["topk_indices"] == ((0, 1, 256),)
+        raw = record.values["q"]
+        assert (raw.dtype, raw.shape) == ("bfloat16", (4, 4, 192))
+        stored = (tmp_path / "values" / f"{raw.sha256}.bin").read_bytes()
+        assert stored == call["q"].view(torch.int16).numpy().tobytes()
+
+    def test_a_name_that_is_no_tensor_input_is_refused(self, tmp_path: Path) -> None:
+        case, _, _ = self._mla_call(4)
+        with pytest.raises(ValueError, match="sm_scale"):
+            CallRecorder(
+                tmp_path,
+                DeviceTarget.from_names(**KERNEL_TARGET),
+                records_values=True,
+                value_names={case.contract_id: ("sm_scale",)},
+            )
 
     def test_a_write_error_warns_once_and_serving_goes_on(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture

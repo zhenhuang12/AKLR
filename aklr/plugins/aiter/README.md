@@ -164,30 +164,53 @@ draw makes the full range), a schema of round shapes does not stand for the real
 
 1. Record, in a diagnostic run only: `AKLR_EXPORT=1 AKLR_EXPORT_VALUES=1`. Besides the calls file, every
    in-contract call, served or fallen back, appends one line to `<export dir>/values.pid<p>.<run>.jsonl`: its
-   `contract_id`, var `axes`, `scalars`, `point`, `target`, and under `values` each one-dimension integer tensor
-   input as runs (`null` past 1024 of them): an arithmetic run `[first, step, count]`, or a repeat
-   `[first, step, count, repeat, rise]`, that many such runs back to back whose firsts rise by `rise`. A ramp
-   is one run and a staircase one repeat, so the key windows of a prefill over pooled keys, which end one key
-   later every few rows, are a few entries a request. No tensor is dumped, but the index
-   tensors are copied to the CPU on every call, which synchronizes the device: never in a measured or production
-   run. A call made while a CUDA graph is captured carries `"captured": true` and `null` values: its tensors are
-   not read, and it is counted once however often the graph replays.
+   `contract_id`, var `axes`, `scalars`, `point`, `target`, and under `values` each recorded tensor input.
+   - Which tensors: the integer tensor inputs of one dimension, the `int32` and `int64` ones of more (the
+     top-k slots of a sparse attention, the experts each token is routed to), and the ones
+     `AKLR_EXPORT_VALUES_OF=<contract id>:<tensor>,...` adds. The rule takes what is an index by its dtype; whoever
+     records adds the tensors the op's time or branches depend on that the rule does not take, of any dtype. A
+     tensor a layout variant stores otherwise than row-major is not recorded.
+   - As runs when they hold it: an arithmetic run `[first, step, count]`, or a repeat
+     `[first, step, count, repeat, rise]`, that many such runs back to back whose firsts rise by `rise`. A ramp
+     is one run and a staircase one repeat, so the key windows of a prefill over pooled keys, which end one key
+     later every few rows, are a few entries a request.
+   - Whole when more than 1024 runs would be needed, or the tensor is no integer one: its row-major bytes are the
+     file `<export dir>/values/<sha256>.bin`, and the line holds `{"sha256", "dtype", "shape"}`. One process
+     writes at most `AKLR_EXPORT_VALUES_MAX_BYTES` of such files (default 4 GiB); past that the value is `null`
+     and one warning says so.
+   - How often: a tensor of one dimension on every call, which copies it to the CPU and synchronizes the
+     device. The others run to megabytes a call, so one process reads them of one call a second, and of a
+     size of call it has not read yet after a tenth of a second, and never sooner than a hundred times (ten
+     for a size not read yet) what the last read took: reading is at most a hundredth of the process's time.
+     The calls in between carry `null` for them.
+     Never in a measured or production run.
+   - A call made while a CUDA graph is captured carries `"captured": true` and `null` values: its tensors are
+     not read, and it is counted once however often the graph replays.
 2. `python -m aklr export mix --from DIR --to DIR --language L [--contract ID] [--top K]` writes, per schema name,
    one kernel-less file of at most K (default 8) workloads that stand for the recorded calls, read from the
    values files when there are any, else from the calls files. Equal calls (axes, scalars, values) are counted;
    sorted by the product of their var axes, they are cut into K strata of equal calls x that product; each
-   stratum gives its most called record as a workload, and representatives at one axes point merge. Unlike
+   stratum gives its most called record as a workload, and representatives at one axes point merge. A
+   representative whose call was not read takes the values of the most called call of its axes and scalars
+   that was; where no call of its size was read, the read call of its stratum nearest in cost is the
+   workload instead. The files of values kept whole are copied to `<--to>/values/`. Unlike
    `export`, `mix` also keeps the Points a committed file serves: it describes the calls, whoever serves them.
    It prints a line per workload and ends with one `mix: <json>` line listing each written file.
 
 A workload of such a file carries two more fields, both left out when absent and both authored (the uuid hashes
 them):
 
-- `values`: `{<tensor input>: [[first, step, count], ...]}`, with repeats as above, the exact row-major values
-  of an integer tensor input in one recorded call. A workload carries the values of all of a call's index
+- `values`: `{<tensor input>: [[first, step, count], ...]}`, with repeats as above, or
+  `{<tensor input>: {"sha256": ..., "dtype": ..., "shape": [...]}}` for a tensor kept whole: the exact row-major
+  values of a tensor input in one recorded call. A workload carries the values of all of a call's recorded
   tensors or of none: `export mix` leaves them out of a call one of whose tensors was not recorded. Bench, the reference and the forge driver give the tensor these values in every
-  trial instead of a draw; the other inputs are drawn as before. `export check` rejects values of a tensor that
-  is not an integer input, of another element count, or outside the tensor's `distribution`.
+  trial instead of a draw; the other inputs are drawn as before. `export check` rejects runs of a tensor that
+  is not an integer input, of another element count, or outside the tensor's `distribution`, and a file of
+  another element count.
+  A tensor kept whole is read from `$AKLR_VALUES_DIR/<sha256>.bin`, and a file that is not there or whose bytes
+  are not of that sha256 is an error. Where `AKLR_VALUES_DIR` is unset (CI, a machine without the recording)
+  the tensor is drawn from its distribution after all and a warning names it: what is measured there is not
+  the recorded call.
 - `weight`: the share of the schema name's recorded calls the workload stands for, on every workload or none.
   `mix` leaves the weights out, and says so, when most of the calls were graph captures.
 
@@ -556,7 +579,10 @@ Read only by `RuntimeEnv()` in `aklr/core/platform/env.py`.
 | `AKLR_SOFT_MIN_SPEEDUP` | a finite number, at most `1.05` | validation only: the least speedup over its opponent at which a kernel file the base already holds stays admitted (Soft Entry), default `1.03`; dispatch does not read it |
 | `AKLR_KERNEL_CACHE_DIR` | a path | where kernels are materialized; default `${XDG_CACHE_HOME:-$HOME/.cache}/aklr/kernels` |
 | `AKLR_EXPORT` | `1`, `0`, unset | record calls; any other value is an error |
-| `AKLR_EXPORT_VALUES` | `1`, `0`, unset | with `AKLR_EXPORT=1`, also record each call's index tensors' values for `export mix`; copies them to the CPU on every call, so for diagnostic runs only; any other value is an error |
+| `AKLR_EXPORT_VALUES` | `1`, `0`, unset | with `AKLR_EXPORT=1`, also record each call's index tensors' values for `export mix`; copies the one-dimension ones to the CPU on every call and the others of one call a second, so for diagnostic runs only; any other value is an error |
+| `AKLR_EXPORT_VALUES_OF` | `<contract id>:<tensor input>,...` | with `AKLR_EXPORT_VALUES=1`, also record these tensors, which the recorder's rule (the integer index tensors) does not take; a name that is no row-major tensor input of its contract is an error |
+| `AKLR_EXPORT_VALUES_MAX_BYTES` | a number of bytes | the most one process writes of tensors recorded whole, default 4 GiB |
+| `AKLR_VALUES_DIR` | a path | where a workload's values kept whole are read from (`<sha256>.bin`); unset: such a tensor is drawn from its distribution, with a warning |
 | `AKLR_EXPORT_DIR` | a path | the export directory, default `./aklr_export`; setting it alone records nothing |
 | `AKLR_MEASURED_DIR` | a path | a directory laid out like the checkout whose schemas replace the committed ones they name |
 | `AKLR_SGLANG_PLUGIN` | `1`, `0`, unset | `1`: the sglang plugin hooks sglang's layers to its ops and registers its monokernel specs (`aklr/plugins/README.md`); any other value is an error |

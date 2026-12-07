@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from pydantic import (
+    Field,
+    NonNegativeInt,
     PositiveFloat,
     PositiveInt,
     SerializerFunctionWrapHandler,
@@ -20,17 +22,26 @@ from aklr.core.contract.semantics._frozen_model import FrozenModel
 Run = tuple[int, int, PositiveInt] | tuple[int, int, PositiveInt, PositiveInt, int]
 
 
+class ValuesFile(FrozenModel):
+    """A recorded tensor kept whole: the file ``<sha256>.bin`` of its row-major bytes
+    (``semantics.write_values_file``), for values no runs hold."""
+
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")  # of the file's bytes: its name
+    dtype: str  # the torch dtype the bytes are of, as ``int32``
+    shape: tuple[NonNegativeInt, ...]
+
+
 class WorkloadSpec(FrozenModel):
     """One item of a schema's ``workloads``: var axes, scalars and measurement."""
 
     axes: dict[str, int]  # every var axis of the schema, contract order; {}: none
     # every scalar input present in the schema, its order; {}: none. Smart union keeps bool/int/float types
     scalars: dict[str, bool | int | float] = {}  # noqa: RUF012
-    # a traced workload's integer tensor inputs by name: the exact row-major values of one
-    # recorded call as runs, [first, step, count] or a repeat [first, step, count, repeat,
-    # rise] (``semantics.decode_runs``); an input not named is drawn from its distribution.
-    # {}: none
-    values: dict[str, tuple[Run, ...]] = {}  # noqa: RUF012
+    # a traced workload's tensor inputs by name: the exact row-major values of one recorded
+    # call, as runs, [first, step, count] or a repeat [first, step, count, repeat, rise]
+    # (``semantics.decode_runs``), or as the file that holds them whole; an input not named
+    # is drawn from its distribution. {}: none
+    values: dict[str, tuple[Run, ...] | ValuesFile] = {}  # noqa: RUF012
     # the share of the recorded calls this workload stands for; None: not a recorded mix
     weight: PositiveFloat | None = None
     # validation's correctness verdict on this workload; None: not measured
