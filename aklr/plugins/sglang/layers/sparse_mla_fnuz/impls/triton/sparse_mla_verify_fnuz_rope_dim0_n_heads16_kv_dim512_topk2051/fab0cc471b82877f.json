@@ -72,7 +72,7 @@
         "kind": "int_range",
         "lo": -1,
         "hi": "n_slots - 1",
-        "distinct": true
+        "distinct": false
       },
       "description": "The slots each token attends; -1: none."
     },

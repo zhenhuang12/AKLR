@@ -101,7 +101,10 @@ SPARSE_MLA_VERIFY_FNUZ = OpContract(
             description="The slots each token attends; -1: none.",
             shape=("n_tokens", "topk"),
             dtype=DTypeSpec(any_of=(DType.INT32,)),
-            distribution=IntRangeDistribution(lo=-1, hi="n_slots - 1", distinct=True),
+            # drawn with replacement: a distinct draw keys every slot of the pool for every token
+            # (n_tokens x n_slots int64, 520 GiB for a prefill chunk of 8192 tokens on GLM-5.3-Flash's
+            # 8.6M-slot pool), and a repeated slot is weighed twice alike by the reference and a kernel
+            distribution=IntRangeDistribution(lo=-1, hi="n_slots - 1"),
         ),
         "sm_scale": ScalarSpec(
             description="Multiplies every score.",
