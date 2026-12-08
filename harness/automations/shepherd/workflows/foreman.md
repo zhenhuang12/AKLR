@@ -243,20 +243,8 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           FAILED: ${{ contains(needs.*.result, 'failure') || job.status == 'failure' }}
         run: |
-          start=()
+          start=(--from "$RUNNER_TEMP/shepherd-left.json")
           [[ "$FAILED" != true ]] || start+=(--doctor-run "$GITHUB_RUN_ID")
-          left=$(jq -ce . "$RUNNER_TEMP/shepherd-left.json" 2> /dev/null) ||
-            left='{"nodes":[],"foreman":false,"doctors":[],"playbooks":[]}'
-          for issue in $(jq -r ".nodes[]" <<< "$left"); do
-            start+=(--node "$issue")
-          done
-          for issue in $(jq -r ".doctors[]" <<< "$left"); do
-            start+=(--doctor "$issue")
-          done
-          for issue in $(jq -r ".playbooks[]" <<< "$left"); do
-            start+=(--playbook "$issue")
-          done
-          ! jq -e ".foreman" <<< "$left" > /dev/null || start+=(--foreman)
           python3 -I "$SHEPHERD" start --config "$POLICY" "${start[@]}"
 ---
 

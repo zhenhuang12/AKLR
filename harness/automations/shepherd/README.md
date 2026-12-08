@@ -44,7 +44,7 @@ looks), `needs-owner` (waits for you) or `done`.
 3. **Gate.** The kernel playbook's agent reads the text as data and writes the request's **gate**: the targets
    (schemas, or some of their Points), the rows a result has to reach (`{kind, metric, op, value}`, such as
    `performance` `speedup` `at_least` 1.2) and a budget. A script checks it by hand against the rows the
-   kernel playbook allows (`KERNEL_GATE` in `scripts/shepherd.py`), that every target is on `main`, and that the budget is
+   kernel playbook allows (`KERNEL_GATE` in `scripts/gate.py`), that every target is on `main`, and that the budget is
    within `RESOURCES.md`; one it refuses goes back to the agent with the reasons. The agent comments the
    gate and asks for **batches** at once. Its run is over in minutes; it never waits for a batch. The
    doctor has no gate.
@@ -105,7 +105,7 @@ fails or says nothing leaves the request to its owner, and so does a request alr
 | [`workflows/`](workflows) | The foreman and the two playbooks (the kernel one and the doctor), compiled to `.github/workflows/`; `shared/shepherd.md` is the engine, tools and App all three import. |
 | [`shepherd-spur.yml`](../../../.github/workflows/shepherd-spur.yml) | The node's workflow: holds a request's node, runs its batches. |
 | [`RESOURCES.md`](RESOURCES.md) | Every limit, what a batch's job is made of and what it returns; the scripts read its front matter. |
-| [`scripts/`](scripts) | `shepherd.py` does everything deterministic; `spur.py` and `spur_gate.py` reach spur; `targets.py` lists targets; `campaign-runner/` is what a batch runs. |
+| [`scripts/`](scripts) | `shepherd.py` is the command line of everything deterministic. Shared by every playbook: `request.py` (records and status), `dispatch.py` (starting a playbook), `report.py` (the progress comment, the comments, the labels), `policy.py` (RESOURCES.md). The kernel playbook's own: `optimize-and-deliver-kernels.py` (its object, found by its name), `gate.py`, `batches.py`, `node.py`; `spur.py` and `spur_gate.py` reach spur; `targets.py` lists targets; `campaign-runner/` is what a batch runs. |
 
 ## Enable it
 
@@ -206,6 +206,8 @@ the App start it (`on.bots`). It declares itself as an agent skill does, with th
 file's name, by which the scripts start it) and `description`: in the third person, what it does, then
 "Use when ..." with the requests it is for, concrete enough to route on. The foreman reads those two fields
 and nothing else of it. A playbook that holds its result to a gate checks it in code of its own
-(for the kernel playbook, `KERNEL_GATE` and `gate()` in `scripts/shepherd.py`) and describes it in its prompt;
-nothing about a gate goes in front matter. Give it a gate job that runs `shepherd.py observe --issue`, and a step that runs
+(for the kernel playbook, `KERNEL_GATE` and `gate()` in `scripts/gate.py`) and describes it in its prompt;
+nothing about a gate goes in front matter. A playbook with code of its own puts it in `scripts/<its name>.py`:
+its class `Playbook` is made into an object of its own, given the shared side, and the shared side calls it
+only through the hooks `scripts/dispatch.py` lists. It needs no edit of a shared module or workflow. Give it a gate job that runs `shepherd.py observe --issue`, and a step that runs
 `shepherd.py handover --playbook <its name>`.

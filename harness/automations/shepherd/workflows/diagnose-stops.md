@@ -180,12 +180,9 @@ safe-outputs:
             said=$(jq -c '[.items[] | select(.type == "doctor_verdict")][0]' "$GH_AW_AGENT_OUTPUT")
             done=$(python3 -I "$SHEPHERD" verdict --config "$POLICY" --issue "$ISSUE" \
               --verdict "$(jq -r .verdict <<< "$said")" --message="$(jq -r .message <<< "$said")")
-            echo "$done"
+            echo "$done" | tee "$RUNNER_TEMP/shepherd-verdict.json"
             python3 -I "$SHEPHERD" progress --config "$POLICY" || true
-            start=()
-            ! jq -e .node <<< "$done" > /dev/null || start+=(--node "$ISSUE")
-            ! jq -e .foreman <<< "$done" > /dev/null || start+=(--foreman)
-            python3 -I "$SHEPHERD" start --config "$POLICY" "${start[@]}"
+            python3 -I "$SHEPHERD" start --config "$POLICY" --from "$RUNNER_TEMP/shepherd-verdict.json"
 ---
 
 # Diagnose stops

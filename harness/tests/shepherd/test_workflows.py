@@ -2,6 +2,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,11 @@ def source(name):
                 {**value, **front[key]} if isinstance(front.get(key), dict) else front.get(key, value)
             )
     return front, prompt
+
+
+def kernel_gate(module):
+    module.dispatch.code(PLAYBOOK)
+    return sys.modules["gate"].KERNEL_GATE
 
 
 def compiled(name):
@@ -136,7 +142,7 @@ def test_a_playbook_is_a_flat_workflow_other_than_the_foreman_and_declares_itsel
     spec = importlib.util.spec_from_file_location("shepherd_script", SHEPHERD / "scripts/shepherd.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    found = module.playbooks()
+    found = module.dispatch.playbooks()
     assert sorted(found) == sorted([PLAYBOOK, DOCTOR])
     for name in (FOREMAN, PLAYBOOK, DOCTOR):
         front = source(name)[0]
@@ -148,7 +154,7 @@ def test_a_playbook_is_a_flat_workflow_other_than_the_foreman_and_declares_itsel
         assert not description.startswith(("A ", "The ")), "says what it does, in the third person"
     for name in (FOREMAN, PLAYBOOK, DOCTOR):
         assert "gate" not in json.dumps(source(name)[0].get("metadata") or {})
-    assert module.KERNEL_GATE == {
+    assert kernel_gate(module) == {
         "playbook": PLAYBOOK,
         "rows": {"performance": {"speedup": ["at_least"], "geomean_speedup": ["at_least"]}},
         "default": {"kind": "performance", "metric": "speedup", "op": "at_least", "value": 1.05},
@@ -226,20 +232,8 @@ def test_the_foreman_chooses_a_playbook_a_script_starts_and_does_an_ordinary_tas
     assert jobs["agent"]["timeout-minutes"] >= front["timeout-minutes"] + 15
     assert jobs["agent"]["permissions"] == {name: "read" for name in sorted(front["permissions"])}
     assert starts(FOREMAN, ran="needs.gate.result == 'success'") == [
-        "start=()",
+        'start=(--from "$RUNNER_TEMP/shepherd-left.json")',
         '[[ "$FAILED" != true ]] || start+=(--doctor-run "$GITHUB_RUN_ID")',
-        'left=$(jq -ce . "$RUNNER_TEMP/shepherd-left.json" 2> /dev/null) ||',
-        """  left='{"nodes":[],"foreman":false,"doctors":[],"playbooks":[]}'""",
-        'for issue in $(jq -r ".nodes[]" <<< "$left"); do',
-        '  start+=(--node "$issue")',
-        "done",
-        'for issue in $(jq -r ".doctors[]" <<< "$left"); do',
-        '  start+=(--doctor "$issue")',
-        "done",
-        'for issue in $(jq -r ".playbooks[]" <<< "$left"); do',
-        '  start+=(--playbook "$issue")',
-        "done",
-        '! jq -e ".foreman" <<< "$left" > /dev/null || start+=(--foreman)',
         START,
     ]
     assert compiled(PLAYBOOK)["run-name"] == "optimize-and-deliver-kernels #${{ inputs.issue }}"
@@ -388,7 +382,9 @@ def test_the_doctors_verdict_is_recorded_by_a_script_and_a_doctor_that_says_noth
     ] == "${{ inputs.issue }}"
     run = record["steps"][-1]["run"]
     assert '"$SHEPHERD" verdict --config "$POLICY" --issue "$ISSUE"' in run
-    assert 'start+=(--node "$ISSUE")' in run and "start+=(--foreman)" in run and run.endswith(START + "\n")
+    assert 'tee "$RUNNER_TEMP/shepherd-verdict.json"' in run
+    assert run.endswith('start --config "$POLICY" --from "$RUNNER_TEMP/shepherd-verdict.json"\n')
+    assert "node" not in run
     assert '--message="$(jq -r .message' in run
     settle = jobs["settle"]
     assert "doctor_verdict" in settle["needs"]
@@ -440,11 +436,107 @@ def test_the_kernel_playbooks_row_table_lists_exactly_the_rows_its_gate_code_all
     listed = re.findall(r"^  \| `(\w+)`, `(\w+)` \| `(\w+)` \|", prompt, re.MULTILINE)
     allowed = [
         (kind, metric, op)
-        for kind, metrics in module.KERNEL_GATE["rows"].items()
+        for kind, metrics in kernel_gate(module)["rows"].items()
         for metric, ops in metrics.items()
         for op in ops
     ]
     assert sorted(listed) == sorted(allowed)
-    default = module.KERNEL_GATE["default"]
+    default = kernel_gate(module)["default"]
     assert f"`{default['metric']}` `{default['op']}` {default['value']}, AKLR's entry bar" in prompt
     assert "declaration" not in prompt
+
+
+SHARED = ("shepherd", "request", "dispatch", "report", "policy")
+CONCEPTS = re.compile(r"gate|batch|campaign|node|spur|target|rework|kernel", re.IGNORECASE)
+
+
+def test_the_shared_modules_know_no_playbook():
+    import ast
+
+    scripts = SHEPHERD / "scripts"
+    shared = {f"{name}.py" for name in SHARED}
+    playbook_code = {path.stem for path in scripts.glob("*.py") if path.name not in shared}
+    playbook_code |= {path.stem for path in (scripts / "campaign-runner").glob("*.py")}
+    names = [path.stem for path in SOURCES if path.stem != FOREMAN]
+    for name in SHARED:
+        text = (scripts / f"{name}.py").read_text()
+        imported = set()
+        for found in ast.walk(ast.parse(text)):
+            if isinstance(found, ast.Import):
+                imported |= {alias.name.split(".")[0] for alias in found.names}
+            elif isinstance(found, ast.ImportFrom) and found.module:
+                imported.add(found.module.split(".")[0])
+        assert not imported & playbook_code, (name, imported & playbook_code)
+        assert not [playbook for playbook in names if playbook in text], name
+        assert not CONCEPTS.search(text), (name, CONCEPTS.search(text))
+
+
+def test_a_third_playbook_is_routed_and_started_with_no_shared_module_edited(tmp_path):
+    import filecmp
+
+    import yaml
+
+    copy = tmp_path / "shepherd"
+    shutil.copytree(SHEPHERD / "scripts", copy / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(SHEPHERD / "workflows", copy / "workflows")
+    (copy / "workflows/tidy-docs.md").write_text(
+        "---\nname: tidy-docs\ndescription: >-\n  Tidies documents. Use when a request asks to tidy them.\n"
+        "on:\n  workflow_dispatch:\n---\n\n# Tidy docs\n"
+    )
+    (copy / "scripts/tidy-docs.py").write_text(
+        "class Playbook:\n"
+        "    def __init__(self, shepherd):\n"
+        "        self.shepherd = shepherd\n"
+        "    def queued(self, record):\n"
+        "        return 99\n"
+        "    def request_fields(self, record):\n"
+        "        return {'pages': 3}\n"
+    )
+    for name in SHARED:
+        assert filecmp.cmp(SHEPHERD / f"scripts/{name}.py", copy / f"scripts/{name}.py", shallow=False)
+    config = yaml.safe_load((SHEPHERD / "RESOURCES.md").read_text().split("\n---\n")[0])
+    config["execution"].update(state_dir=str(tmp_path / "state"), work_dir=str(tmp_path / "work"))
+    policy = tmp_path / "RESOURCES.md"
+    policy.write_text("---\n" + yaml.safe_dump(config) + "---\n")
+    bin_, calls = tmp_path / "bin", tmp_path / "gh-calls"
+    bin_.mkdir()
+    (bin_ / "gh").write_text(f'#!/bin/sh\necho "$*" >> {calls}\necho 77\n')
+    (bin_ / "gh").chmod(0o755)
+    env = {
+        "PATH": f"{bin_}:/usr/bin:/bin",
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_RUN_ID": "900",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_SHA": "c" * 40,
+    }
+
+    def run(*command):
+        result = subprocess.run(
+            [sys.executable, str(copy / "scripts/shepherd.py"), *command, "--config", str(policy)],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout.splitlines()[-1])
+
+    issue = {"number": 5, "body": "tidy the docs", "user": {"login": "alice"}, "state": "open"}
+    event = {"action": "labeled", "label": {"name": "shepherd"}, "issue": issue}
+    event |= {"sender": {"login": "alice"}, "repository": {"full_name": "o/r"}}
+    (tmp_path / "event.json").write_text(json.dumps(event))
+    entered = run(
+        "enter", "--event", str(tmp_path / "event.json"), "--event-name", "issues", "--actor", "alice",
+        "--members", '["alice"]', "--main-sha", "a" * 40,
+    )  # fmt: skip
+    assert entered["due"] is True
+    run("handover", "--to", str(tmp_path / "foreman"))
+    answer = {"type": "answer_request", "issue": "5", "rev": "1", "playbook": "tidy-docs", "comment": "Tidy."}
+    (tmp_path / "out.json").write_text(json.dumps({"items": [answer]}))
+    assert run("record", "--answers", str(tmp_path / "out.json")) == [{"issue": 5, "routed": "tidy-docs"}]
+    assert run("leftovers")["playbooks"] == [5]
+    assert run("start", "--playbook", "5") == {"started": 1}
+    assert "workflow run tidy-docs.lock.yml --repo o/r --ref main -f issue=5" in calls.read_text()
+    run("observe", "--issue", "5", "--main-sha", "a" * 40)
+    run("handover", "--to", str(tmp_path / "playbook"), "--playbook", "tidy-docs")
+    (handed,) = json.loads((tmp_path / "playbook/inbox.json").read_text())["requests"]
+    assert (handed["playbook"], handed["pages"]) == ("tidy-docs", 3)

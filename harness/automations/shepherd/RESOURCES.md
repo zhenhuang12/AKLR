@@ -1,6 +1,7 @@
 ---
 
 mode: run
+doctor: diagnose-stops
 execution:
   state_dir: /var/tmp/shepherd/state
   work_dir: /var/tmp/shepherd/work
@@ -44,7 +45,7 @@ publication:
 
 A request holds one node of a spur cluster, a whole GPU node, and its batches run on it one after another, one
 campaign per card. The node's workflow (`.github/workflows/shepherd-spur.yml`) does both with
-`scripts/shepherd.py node`, over SSH at the cluster's login node (`scripts/spur.py`), from the specs the
+`scripts/shepherd.py node` (the kernel playbook's command, `scripts/node.py`), over SSH at the cluster's login node (`scripts/spur.py`), from the specs the
 playbook's agent asked for and the values of the front matter above. No agent chooses any of them, and none
 reaches the cluster: the node's job is the only one that holds the SSH key, and that key runs one program
 there, `scripts/spur_gate.py`, whatever it asks. This file says where each value comes from; a change to it
@@ -52,20 +53,23 @@ is a change to the front matter.
 
 ## The values
 
-`scripts/shepherd.py` reads the front matter: it makes every node and batch from `job` and `runtime`, and
-enforces `limits`, `request` and `publication`. The sections below say where the values of `job` and the limits
+Shared by every playbook (`scripts/policy.py` reads them): `execution`, `doctor` and `limits.doctor_retries`.
+The rest is the kernel playbook's, which its own code reads (`scripts/optimize-and-deliver-kernels.py` and the
+modules it imports): it makes every node and batch from `job` and `runtime`, and enforces `mode`, the other
+`limits`, `request` and `publication`. The sections below say where the values of `job` and the limits
 of a node and a batch come from; the others are:
 
 | Value | What it is |
 |---|---|
 | `mode` | run: create batches and open draft PRs. observe, drain: no new batch; the agents still plan, and batches already queued are harvested. |
-| `execution.state_dir` | The request records, on the runner's local disk. Only shepherd.py writes them. |
+| `doctor` | Shared: the playbook started for a stopped request (`needs-doctor`), whose verdict lets it go on. |
+| `execution.state_dir` | The request records, on the runner's local disk. Only the scripts write them. |
 | `execution.work_dir` | `inbox/<run>/` and what a batch returned, `batches/<batch>/`: a step of the agent's job copies both to where the agent reads. |
 | `runtime` | What a batch installs. The baseline AITER is stack.json's at the batch's main commit; FlyDSL is what the image and that AITER leave. |
 | `runtime.hyperloom_sha` | KernelForge: Hyperloom's AKLR branch. |
 | `runtime.effort` | The reasoning effort of KernelForge's agents. |
 | `limits` | Physical guards, checked when a batch is recorded. There is no money budget: a request states its own, if any. |
-| `limits.doctor_retries` | Per request: stops the doctor may lift before the owner is asked. |
+| `limits.doctor_retries` | Shared. Per request: stops the doctor may lift before the owner is asked. |
 | `limits.max_open_prs` | Open shepherd pull requests over all requests. |
 | `limits.reworks` | Per target of a request: how many more campaigns it gets after the first that missed its gate. Only a campaign whose loop ended by its own rule (`gate`, `plateau`, `rounds`, `hours`) counts, per target (schema and Points). Then no campaign of it is admitted. A rework batch, one whose targets all missed the gate before, does not count against `request.max_batches` when a loop of it ended by its own rule; one where none did (they crashed, say) counts like any other. |
 | `limits.plateau_rounds` | In a campaign: this many rounds in a row without a gain end its loop early (`ended: plateau` in its `result.json`). |

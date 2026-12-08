@@ -101,6 +101,7 @@ def shepherd(tmp_path, monkeypatch, capsys):
     spec = importlib.util.spec_from_file_location("shepherd", ROOT / "scripts/shepherd.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module.shepherd()
     import yaml
 
     config = yaml.safe_load((ROOT / "RESOURCES.md").read_text().split("\n---\n")[0])
@@ -115,7 +116,7 @@ def shepherd(tmp_path, monkeypatch, capsys):
         if command[0] == "api" and "/contents/stack.json" in command[-1]:
             return json.dumps({"aiter_image": IMAGE})
         if command[0] == "api" and "/contents/" in command[1] and any(path in command[1] for path in missing):
-            raise module.subprocess.CalledProcessError(1, "gh")
+            raise module.dispatch.subprocess.CalledProcessError(1, "gh")
         if (
             command[0] == "api"
             and command[1].startswith("repos/o/r/issues/")
@@ -124,21 +125,21 @@ def shepherd(tmp_path, monkeypatch, capsys):
             return json.dumps(issues[command[1].split("/")[-1]])
         return "77"
 
-    monkeypatch.setattr(module, "gh", gh)
-    monkeypatch.setattr(module, "Spur", lambda *args, **kwargs: spur)
+    monkeypatch.setattr(module.dispatch, "gh", gh)
+    monkeypatch.setattr(sys.modules["node"], "Spur", lambda *args, **kwargs: spur)
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setenv("GITHUB_RUN_ID", "900")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     monkeypatch.setenv("GITHUB_SHA", "c" * 40)
-    clock = [module.now()]
-    monkeypatch.setattr(module, "now", lambda: clock[0])
+    clock = [module.request.now()]
+    monkeypatch.setattr(module.request, "now", lambda: clock[0])
 
     def pause(seconds):
         clock[0] += timedelta(seconds=seconds)
         if spur.script:
             spur.script.pop(0)()
 
-    monkeypatch.setattr(module, "pause", pause)
+    monkeypatch.setattr(module.dispatch, "pause", pause)
 
     class Harness:
         work, state = tmp_path / "work", tmp_path / "state"
@@ -1216,13 +1217,13 @@ def test_the_doctor_is_handed_the_logs_of_the_jobs_that_failed(shepherd, tmp_pat
         "900": [{"id": 11, "name": "node", "conclusion": "failure"}, {"id": 12, "name": "after", "conclusion": None}],
         "777": [{"id": 21, "name": "safe outputs/1", "conclusion": "failure"}, {"id": 22, "name": "agent", "conclusion": "success"}],
     }  # fmt: skip
-    plain = shepherd.module.gh
+    plain = shepherd.module.dispatch.gh
 
     def gh(*command):
         if command[0] == "api" and command[-1].endswith("/logs"):
             log = logs[command[-1].split("/")[-2]]
             if "\x1b" in log and "--allow-escape-sequences" not in command:
-                raise shepherd.module.subprocess.CalledProcessError(
+                raise shepherd.module.dispatch.subprocess.CalledProcessError(
                     1, "gh", stderr="pass --allow-escape-sequences to output it anyway"
                 )
             return log
@@ -1230,7 +1231,7 @@ def test_the_doctor_is_handed_the_logs_of_the_jobs_that_failed(shepherd, tmp_pat
             return json.dumps({"jobs": jobs[command[-1].split("/")[-2]]})
         return plain(*command)
 
-    monkeypatch.setattr(shepherd.module, "gh", gh)
+    monkeypatch.setattr(shepherd.module.dispatch, "gh", gh)
     shepherd.label("optimize")
     shepherd.asks(SCHEMA)
     assert shepherd.run("after", "--issue", "5", "--node", "--failed")["doctor"]
@@ -1366,17 +1367,17 @@ def test_each_workflow_is_started_whatever_became_of_the_others_and_the_node_fir
     shepherd.label("optimize")
     shepherd.asks(SCHEMA)
     assert shepherd.run("after", "--issue", "5", "--node", "--failed")["doctor"] is True
-    module, gh, started = shepherd.module, shepherd.module.gh, []
+    module, gh, started = shepherd.module, shepherd.module.dispatch.gh, []
 
     def flaky(*command):
         if command[:2] == ("workflow", "run"):
             started.append(command[2:])
             if command[2] == "diagnose-stops.lock.yml" or len(started) == 1:
-                raise module.subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
+                raise module.dispatch.subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
             return ""
         return gh(*command)
 
-    monkeypatch.setattr(module, "gh", flaky)
+    monkeypatch.setattr(module.dispatch, "gh", flaky)
     start = ("start", "--node", "5", "--doctor", "5", "--doctor-run", "900", "--foreman")
     failed = shepherd.run(*start, code=2)
     names = [command[0] for command in started]
@@ -1435,15 +1436,15 @@ def test_an_archive_that_cannot_be_read_ends_its_batch_and_not_the_job_that_wait
 def test_pull_requests_that_cannot_be_listed_do_not_end_the_job_that_waits(shepherd, monkeypatch):
     shepherd.label("optimize")
     shepherd.asks(SCHEMA)
-    module, gh = shepherd.module, shepherd.module.gh
+    module, gh = shepherd.module, shepherd.module.dispatch.gh
 
     def flaky(*command):
         if command[:2] == ("pr", "list"):
-            raise module.subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
+            raise module.dispatch.subprocess.CalledProcessError(1, "gh", stderr="HTTP 502")
         return gh(*command)
 
     shepherd.spur.script += [lambda: setattr(shepherd.spur, "node_phase", "Running")]
-    shepherd.spur.script += [lambda: monkeypatch.setattr(module, "gh", flaky)]
+    shepherd.spur.script += [lambda: monkeypatch.setattr(module.dispatch, "gh", flaky)]
     shepherd.spur.script += [lambda: None, lambda: shepherd.returns(["validated"])]
     assert shepherd.run("node", "--issue", "5")["over"] == "a batch is over"
 
@@ -1685,7 +1686,13 @@ def test_a_workers_line_that_names_a_marker_does_not_end_its_batch(shepherd):
 
 
 def another(shepherd, lost=None, **fields):
-    node = {"jobs": 1, "since": shepherd.module.stamp(), "host": None, "lost": lost, "used_minutes": 0}
+    node = {
+        "jobs": 1,
+        "since": shepherd.module.request.stamp(),
+        "host": None,
+        "lost": lost,
+        "used_minutes": 0,
+    }
     record = shepherd.record() | {
         "issue": 6,
         "batches": [{"name": "shp-6-b1-900-1", "batch": "6-b1", "campaigns": [], "main_sha": MAIN}],
@@ -1721,7 +1728,7 @@ def test_a_stopped_request_holds_its_node_no_longer_than_spur_lets_a_node_live(s
     shepherd.label("optimize")
     other = another(shepherd, status="needs-doctor")
     data = json.loads(other.read_text())
-    data["node"]["at"] = shepherd.module.stamp(shepherd.module.now() - past)
+    data["node"]["at"] = shepherd.module.request.stamp(shepherd.module.request.now() - past)
     other.write_text(json.dumps(data))
     shepherd.asks(SCHEMA)
     assert bool(shepherd.record().get("refused")) is held and bool(shepherd.record().get("asked")) is not held
@@ -1882,7 +1889,7 @@ def test_a_batch_no_job_sent_yet_is_not_sent_once_its_request_is_closed(shepherd
     spur, sent = shepherd.spur, []
 
     def down(payload):
-        raise shepherd.module.Unreached("no route to the login node")
+        raise sys.modules["node"].Unreached("no route to the login node")
 
     monkeypatch.setattr(spur, "create", down)
     shepherd.run("node", "--issue", "5", code=2)
@@ -2191,7 +2198,7 @@ def test_a_knowledge_pull_request_is_in_the_table_and_counts_as_open_without_a_l
     shepherd.run("progress")
     bodies = [part for call in shepherd.calls for part in call if part.startswith("body=**shepherd")]
     assert any("#77 (knowledge, open" in body for body in bodies)
-    assert shepherd.module.Shepherd.opened(shepherd.record()) == 1
+    assert sys.modules["batches"].Batches.opened(shepherd.record()) == 1
 
 
 def test_a_rework_batch_whose_loops_all_crashed_counts_against_the_requests_batches(shepherd):
@@ -2308,3 +2315,68 @@ def test_a_comment_whose_answer_hit_the_rework_limit_is_handed_to_the_limit_pass
     request = shepherd.answer(status="idle", comment="both stopped")
     assert request["unposted"] == f"round {reworks + 1}"
     assert shepherd.record().get("unposted") is None
+
+
+def started(shepherd):
+    return [call[2:] for call in shepherd.calls if call[:2] == ("workflow", "run")]
+
+
+def test_start_from_what_leftovers_or_verdict_printed_starts_what_the_flags_would(shepherd, tmp_path):
+    printed = {"nodes": [5], "foreman": True, "doctors": [6], "playbooks": []}
+    (tmp_path / "left.json").write_text(json.dumps(printed))
+    shepherd.run("start", "--node", "5", "--doctor", "6", "--foreman", "--doctor-run", "7")
+    flags = started(shepherd)
+    shepherd.calls.clear()
+    shepherd.run("start", "--from", str(tmp_path / "left.json"), "--doctor-run", "7")
+    assert started(shepherd) == flags
+    shepherd.calls.clear()
+    (tmp_path / "said.json").write_text(
+        json.dumps({"issue": 5, "verdict": "retry", "node": True, "foreman": True})
+    )
+    shepherd.run("start", "--from", str(tmp_path / "said.json"))
+    assert started(shepherd) == [
+        ("shepherd-spur.yml", "--repo", "o/r", "--ref", "main", "-f", "issue=5"),
+        ("foreman.lock.yml", "--repo", "o/r", "--ref", "main"),
+    ]
+    shepherd.calls.clear()
+    (tmp_path / "broken.json").write_text("{")
+    shepherd.run("start", "--from", str(tmp_path / "broken.json"), "--doctor-run", "7")
+    assert started(shepherd) == [("diagnose-stops.lock.yml", "--repo", "o/r", "--ref", "main", "-f", "run=7")]
+
+
+def test_another_playbook_with_helpers_named_like_the_kernel_playbooks_changes_nothing_for_its_request(
+    shepherd, monkeypatch
+):
+    import types
+
+    audit = types.ModuleType("audit-docs")
+
+    class Playbook:
+        def __init__(self, shepherd):
+            self.shepherd = shepherd
+
+        def queued(self, record):
+            return 99
+
+        def answer(self, record, given, main_sha):
+            raise AssertionError("not this playbook's request")
+
+        def answered(self, record, given, item, main_sha):
+            raise AssertionError("not this playbook's request")
+
+    audit.Playbook = Playbook
+    known, code = shepherd.module.dispatch.playbooks, shepherd.module.dispatch.code
+    monkeypatch.setattr(shepherd.module.dispatch, "playbooks", lambda: {**known(), "audit-docs": {}})
+    monkeypatch.setattr(
+        shepherd.module.dispatch, "code", lambda name: audit if name == "audit-docs" else code(name)
+    )
+    shepherd.label(f"make {SCHEMA} 20% faster")
+    shepherd.answer(gate=gate(SCHEMA, value=1.2), batch=just())
+    record = shepherd.record()
+    assert record["refused"] == [] and len(record["asked"]["batches"]) == 1
+    shepherd.batch(["loop"], ended="plateau")
+    request = shepherd.answer(
+        outcomes=[{"campaign": "5-b1-c0", "outcome": "no-gain", "summary": "-"}], batch=just()
+    )
+    assert request["batches_left"] == 0 and shepherd.record()["refused"] == []
+    assert shepherd.run("leftovers")["nodes"] == []
