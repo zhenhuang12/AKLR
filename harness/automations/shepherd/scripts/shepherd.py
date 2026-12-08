@@ -23,21 +23,21 @@ import campaign_io  # noqa: E402
 from spur import Spur, Unreached  # noqa: E402
 
 WORKFLOW = ROOT / "workflows/optimize-and-deliver-kernels.md"
-ANSWER, STRUCTURED = "answer_request", ("plan", "limits", "outcomes", "batch")
+ANSWER, STRUCTURED = "answer_request", ("plan", "gate", "outcomes", "batch")
 KEPT = timedelta(days=3)
-SHAPES = {"plan": dict, "limits": dict, "outcomes": list, "batch": (dict, list)}
+SHAPES = {"plan": dict, "gate": dict, "outcomes": list, "batch": (dict, list)}
 SCHEMA_PATH = re.compile(r"aklr(?:/[A-Za-z0-9_-]+)+/impls(?:/[A-Za-z0-9_-]+){2}/[A-Za-z0-9_-]+\.json")
-MARKER = re.compile(r"shepherd-campaign:\s*(\d+-b\d+-c\d+)")
+MARKER = re.compile(r"shepherd-(campaign|knowledge):\s*(\d+-b\d+-c\d+)")
 AUTHOR = "app/aklr-shepherd"
 STATUSES = ("queued", "running", "needs-doctor", "needs-owner", "idle", "done")
 STOPPED = ("needs-doctor", "needs-owner")
 VERSION = 3
 STAGES = ("started", "prepare", "no-time", "loop", "finalize", "validated")
 RAN = ("loop", "finalize", "validated")
-COUNTED = ("delivered", "delivered-below-goal", "no-gain", "rejected")
-DELIVERED = ("delivered", "delivered-below-goal")
-SPEC_FIELDS = {"target", "mode", "backend", "loop_hours", "max_rounds", "model", "goal", "brief"}
-GOALS = ("entry_bar", "speedup")
+DELIVERED = ("delivered", "delivered-below-gate")
+MISSED = ("below-gate", "delivered-below-gate", "no-gain", "rejected")
+SUFFICIENT = ("gate", "plateau", "rounds", "hours")
+SPEC_FIELDS = {"target", "mode", "backend", "loop_hours", "max_rounds", "model"}
 UNANSWERED = 3
 PASS = timedelta(minutes=120)
 DONE, ERROR = re.compile(r"SHEPHERD_DONE (\d+) (\d+) ([0-9a-f]{64})"), re.compile(r"SHEPHERD_ERROR (.*)")
@@ -50,7 +50,6 @@ LOOKING = timedelta(minutes=5)
 OVERTIME = timedelta(minutes=30)
 DOCTOR = timedelta(hours=1)
 STARTS = 3
-STARTED = re.compile(r"(.+) #([0-9]+)")
 WAITS = "the request waits for a node"
 WORKFLOWS = {"node": "shepherd-spur.yml", "doctor": "diagnose-stops.lock.yml", "foreman": "foreman.lock.yml"}
 ENTRY = (
@@ -82,6 +81,35 @@ def gh(*command):
 
 def clipped(value, limit):
     return value[:limit] if isinstance(value, str) else ""
+
+
+def number(value):
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def playbooks():
+    import yaml
+
+    found = {}
+    for path in sorted((ROOT / "workflows").glob("*.md")):
+        if path.stem != "foreman":
+            found[path.stem] = (
+                yaml.safe_load(path.read_text().removeprefix("---\n").split("\n---\n", 1)[0]) or {}
+            )
+    return found
+
+
+# The kernel playbook's gate: the rows it allows and its default row, checked by Shepherd.gate below.
+# Both belong to optimize-and-deliver-kernels alone; its prompt describes them.
+KERNEL_GATE = {
+    "playbook": "optimize-and-deliver-kernels",
+    "rows": {"performance": {"speedup": ["at_least"], "geomean_speedup": ["at_least"]}},
+    "default": {"kind": "performance", "metric": "speedup", "op": "at_least", "value": 1.05},
+}
+
+
+class Spent(ValueError):
+    pass
 
 
 class Shepherd:
@@ -176,6 +204,8 @@ class Shepherd:
             "alert": None,
             "limits": {},
             "plan": None,
+            "gate": None,
+            "gate_refusals": 0,
             "stopped_at": None,
             "closed_at": None,
             "unanswered": 0,
@@ -191,7 +221,7 @@ class Shepherd:
                 "batches": [],
                 "batches_base": 0,
             }
-            record.update(todo=["new"], playbook=None, comment=None)
+            record.update(todo=["new"], playbook=None, comment=None, returned_by=[])
         elif record.get("closed_at") or sha != record["frozen"]["sha256"]:
             record.update(fresh, batches_base=len(record["batches"]))
             record["todo"] = ["replaced"]
@@ -303,16 +333,29 @@ class Shepherd:
     def running(self, but=None):
         return sum(self.holds(record) for record in self.records() if record["issue"] != but)
 
-    def batches_left(self, record):
+    def remaining(self, record):
         asked = record["limits"].get("max_batches", self.ranges["max_batches"]["default"])
         used = [
             batch
             for batch in record["batches"][record["batches_base"] :]
-            if not batch.get("ended_at") or any(c.get("stage") in RAN for c in batch["campaigns"])
+            if (not batch.get("ended_at") or any(c.get("stage") in RAN for c in batch["campaigns"]))
+            and not (
+                batch.get("rework")
+                and (
+                    not batch.get("ended_at")
+                    or any(c.get("ended_by") in SUFFICIENT for c in batch["campaigns"])
+                )
+            )
         ]
-        return max(0, int(asked) - len(used) - len((record.get("asked") or {}).get("batches") or []))
+        waiting = [
+            batch for batch in (record.get("asked") or {}).get("batches") or [] if not batch.get("rework")
+        ]
+        return int(asked) - len(used) - len(waiting)
 
-    def held(self, record):
+    def batches_left(self, record):
+        return max(0, self.remaining(record))
+
+    def held(self, record, rework=False):
         if self.config["mode"] != "run":
             return f"the mode is {self.config['mode']}: no batch is created"
         if record.get("stopped_at"):
@@ -321,7 +364,9 @@ class Shepherd:
             return f"the request is {record['status']}"
         if self.queued(record) >= self.limits["queued_batches"]:
             return f"the request has {self.queued(record)} batches queued already"
-        if self.batches_left(record) < 1:
+        if self.remaining(record) < (0 if rework else 1):
+            if rework and self.remaining(record) < 0:
+                return "a rework batch crashed (no loop of it ended by its own rule) and the request has no batch left to run it again"
             return "the request has used its batches"
         if not self.queued(record) and self.running(record["issue"]) >= self.limits["max_nodes"]:
             return f"{self.limits['max_nodes']} requests hold a node already"
@@ -354,6 +399,7 @@ class Shepherd:
             if not isinstance(result, dict) or result.get("stage") not in STAGES:
                 continue
             campaign["stage"], files = result["stage"], result.get("changed_files")
+            campaign["ended_by"] = result.get("ended") if result.get("ended") in campaign_io.ENDINGS else None
             files = [file for file in files if isinstance(file, str)] if isinstance(files, list) else []
             outside = [file for file in files if not any(fnmatch.fnmatch(file, glob) for glob in allowed)]
             if campaign["stage"] == "started":
@@ -507,6 +553,7 @@ class Shepherd:
                 "main_sha": wanted["main_sha"],
                 "submitted_at": stamp(),
                 "timeout_minutes": wanted["timeout_minutes"],
+                "rework": wanted.get("rework", False),
                 "campaigns": wanted["campaigns"],
                 "unsent": True,
             }
@@ -703,6 +750,7 @@ class Shepherd:
             record["doctor_at"] = stamp()
         self.save(record, bump=False)
         self.publish()
+        record = self.load(issue)
         held = record.get("node") or {}
         lost = bool(held.get("lost") or held.get("waits"))
         looked = not node and self.looked(record)
@@ -719,34 +767,45 @@ class Shepherd:
             "foreman": bool(self.tasks(record)) or self.wakes(),
         }
 
-    def start(self, nodes, doctor, doctor_run, foreman):
-        wanted = [("node", f"issue={int(issue)}") for issue in nodes]
-        wanted += [("doctor", f"issue={int(doctor)}")] if doctor else []
-        wanted += [("doctor", f"run={int(doctor_run)}")] if doctor_run else []
-        wanted += [("foreman", None)] if foreman else []
-        failed = []
-        for workflow, given in wanted:
-            command = ["workflow", "run", WORKFLOWS[workflow], "--repo", self.repository, "--ref", "main"]
+    def start(self, nodes, doctors, doctor_run, foreman, routed=()):
+        wanted = [(WORKFLOWS["node"], f"issue={int(issue)}", None, None) for issue in nodes]
+        wanted += [(WORKFLOWS["doctor"], f"issue={int(issue)}", issue, "doctor_at") for issue in doctors]
+        wanted += [(WORKFLOWS["doctor"], f"run={int(doctor_run)}", None, None)] if doctor_run else []
+        wanted += [(WORKFLOWS["foreman"], None, None, None)] if foreman else []
+        failed, known = [], playbooks()
+        for issue in routed:
+            name = (self.load(issue) or {}).get("playbook")
+            if name in known:
+                wanted.append((f"{name}.lock.yml", f"issue={int(issue)}", issue, "dispatched_at"))
+            else:
+                failed.append(f"#{int(issue)}: {name!r} is not a playbook")
+        for workflow, given, issue, mark in wanted:
+            command = ["workflow", "run", workflow, "--repo", self.repository, "--ref", "main"]
             command += ["-f", given] if given else []
             for attempt in range(STARTS):
                 try:
                     gh(*command)
                     break
                 except subprocess.CalledProcessError as error:
-                    said = f"{WORKFLOWS[workflow]} {given or ''}: {(error.stderr or '').strip()[:200]}"
+                    said = f"{workflow} {given or ''}: {(error.stderr or '').strip()[:200]}"
                     print(f"not started, attempt {attempt + 1}: {said}", file=sys.stderr)
                     if attempt + 1 < STARTS:
                         pause(5 * 2**attempt)
             else:
-                failed.append(f"{WORKFLOWS[workflow]} {given or ''}".strip())
-        if doctor and f"{WORKFLOWS['doctor']} issue={int(doctor)}" in failed:
-            with self.locked():
-                record = self.load(doctor)
-                if record and record.pop("doctor_at", None):
-                    self.save(record, bump=False)
+                failed.append(f"{workflow} {given or ''}".strip())
+                if mark:
+                    with self.locked():
+                        record = self.load(issue)
+                        if record and record.pop(mark, None):
+                            self.save(record, bump=False)
         if failed:
             raise RuntimeError(f"not started: {'; '.join(failed)}")
         return {"started": len(wanted)}
+
+    @staticmethod
+    def sent(record):
+        at = record.get("dispatched_at")
+        return bool(at and now() < datetime.fromisoformat(at) + PASS)
 
     def left(self, record, since=None):
         ended = max(filter(None, [record.get("closed_at"), record.get("stopped_at")]), default=None)
@@ -767,30 +826,26 @@ class Shepherd:
                 record["looking_at"] = stamp()
                 self.save(record, bump=False)
                 nodes.append(record["issue"])
-        return {"nodes": nodes, "foreman": self.unheard()}
-
-    def started(self):
-        began = json.loads(gh("api", f"repos/{self.repository}/actions/runs/{self.run}"))
-        since = instant(began.get("run_started_at") or began["created_at"])
-        listed = gh(
-            "run", "list", "--repo", self.repository, "--event", "workflow_dispatch", "--limit", "100",
-            "--json", "displayTitle,createdAt,workflowName",
-        )  # fmt: skip
-        issues = set()
-        for run in json.loads(listed):
-            named = STARTED.fullmatch(run["displayTitle"])
-            if named and named.group(1) == run["workflowName"] and instant(run["createdAt"]) >= since:
-                issues.add(int(named.group(2)))
-        return issues
+        foreman, doctors, routed = self.unheard(), [], []
+        for record in self.records():
+            if record.get("closed_at"):
+                continue
+            if self.doctor_due(record):
+                record["doctor_at"] = stamp()
+                doctors.append(record["issue"])
+            if (
+                record.get("playbook")
+                and self.tasks(record)
+                and not (self.flying(record) or self.sent(record))
+            ):
+                record["dispatched_at"] = stamp()
+                routed.append(record["issue"])
+            self.save(record, bump=False)
+        return {"nodes": nodes, "foreman": foreman, "doctors": doctors, "playbooks": routed}
 
     def unheard(self):
         made = self.state / "passes" / f"{self.run}.json"
         if not made.is_file():
-            return False
-        try:
-            started = self.started()
-        except (subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
-            print(f"the started runs were not listed: {error}", file=sys.stderr)
             return False
         again = False
         for issue in json.loads(made.read_text())["issues"]:
@@ -798,7 +853,7 @@ class Shepherd:
             held = (record or {}).get("pass") or {}
             if record is None or record.get("closed_at"):
                 continue
-            if held.get("run") != self.run or not self.tasks(record) or issue in started:
+            if held.get("run") != self.run or not self.tasks(record):
                 continue
             del record["pass"]
             record["unanswered"] = record.get("unanswered", 0) + 1
@@ -838,10 +893,26 @@ class Shepherd:
 
     def verdict(self, issue, verdict, message):
         record = self.load(issue)
-        if record is None or record["status"] != "needs-doctor" or record.get("closed_at"):
+        doctor = WORKFLOWS["doctor"].removesuffix(".lock.yml")
+        routed = bool(record) and record.get("playbook") == doctor and record["status"] != "needs-doctor"
+        if record is None or record.get("closed_at") or not (routed or record["status"] == "needs-doctor"):
+            return {"issue": int(issue), "verdict": None}
+        if not routed and verdict not in ("retry", "needs-owner", "default"):
             return {"issue": int(issue), "verdict": None}
         said = clipped(message, 1000)
-        if verdict == "retry":
+        if routed:
+            record.pop("dispatched_at", None)
+            if verdict == "done":
+                record.update(status="done", closed_at=stamp(), todo=[])
+            elif verdict == "reroute":
+                self.reroute(record, said)
+            else:
+                if verdict == "default":
+                    said = "The doctor's run ended without a verdict; see its run."
+                elif verdict == "retry":
+                    said = f"retry, which is for a stopped request, and this one was not: {said}"
+                record.update(status="needs-owner", alert=f"The doctor: {said}", todo=[])
+        elif verdict == "retry":
             record["doctored"] = record.get("doctored", 0) + 1
             record.update(status="queued", alert=None, doctor=said)
             self.lift(record)
@@ -874,7 +945,13 @@ class Shepherd:
 
     def pull_requests(self):
         search = ("pr", "list", "--repo", self.repository, "--state", "all", "--limit", "200")
-        search += ("--author", AUTHOR, "--search", '"shepherd-campaign:" in:body', "--json")
+        search += (
+            "--author",
+            AUTHOR,
+            "--search",
+            '"shepherd-campaign:" OR "shepherd-knowledge:" in:body',
+            "--json",
+        )
         fields = "number,state,isDraft,body,url,author,isCrossRepository"
         try:
             listed = json.loads(gh(*search, f"{fields},statusCheckRollup"))
@@ -895,7 +972,7 @@ class Shepherd:
                     checks = "pending"
                 else:
                     checks = "passing" if concluded else "none"
-                found.setdefault(marker.group(1), {**pull, "checks": pull.get("checks") or checks})
+                found.setdefault(marker.groups(), {**pull, "checks": pull.get("checks") or checks})
         return found
 
     def observe_pulls(self, record, pulls):
@@ -903,7 +980,14 @@ class Shepherd:
         label = self.config["publication"].get("ci_gpu_label")
         for batch in record["batches"]:
             for campaign in batch["campaigns"]:
-                pull = pulls.get(campaign["id"])
+                learned = pulls.get(("knowledge", campaign["id"]))
+                if learned and (campaign.get("knowledge_pr"), campaign.get("knowledge_pr_state")) != (
+                    learned["number"],
+                    learned["state"],
+                ):
+                    campaign.update(knowledge_pr=learned["number"], knowledge_pr_state=learned["state"])
+                    changed = True
+                pull = pulls.get(("campaign", campaign["id"]))
                 if pull is None:
                     asked = campaign.get("proposed_at")
                     if asked and not campaign.get("outcome"):
@@ -980,7 +1064,7 @@ class Shepherd:
             self.refresh(record)
             self.save(record, bump=changed and not self.flying(record))
         if issue is None:
-            due = [record for record in records if self.tasks(record) or self.doctor_due(record)]
+            due = [record for record in records if self.tasks(record) and not record.get("playbook")]
         else:
             due = [
                 record
@@ -1036,6 +1120,7 @@ class Shepherd:
         for batch in record["batches"]:
             returned = bool(batch.get("ended_at")) and not batch.get("harvested_at")
             state = "returned" if returned else "ended" if batch.get("ended_at") else "live"
+            held = any(campaign.get("outcome") == "below-gate" for campaign in batch["campaigns"])
             batches.append(
                 {
                     "name": batch["name"],
@@ -1046,19 +1131,32 @@ class Shepherd:
                     "stage": batch.get("stage"),
                     "main_sha": batch["main_sha"],
                     "files": batch["batch"]
-                    if returned and (self.work / "batches" / batch["batch"]).is_dir()
+                    if (returned or held) and (self.work / "batches" / batch["batch"]).is_dir()
                     else None,
                     "campaigns": [
                         {
                             key: campaign.get(key)
-                            for key in ("id", "stage", "outcome", "proposed", "pr", "pr_state", "pr_checks")
+                            for key in (
+                                "id",
+                                "stage",
+                                "ended_by",
+                                "outcome",
+                                "proposed",
+                                "pr",
+                                "pr_state",
+                                "pr_checks",
+                            )
                         }
                         | {"target": campaign["spec"]["target"]}
                         for campaign in batch["campaigns"]
                     ],
                 }
             )
-        node = record.get("node") or {}
+        node, run = record.get("node") or {}, []
+        for batch in record["batches"][record["batches_base"] :]:
+            for campaign in batch["campaigns"]:
+                if campaign["spec"]["target"] not in run:
+                    run.append(campaign["spec"]["target"])
         return {
             "issue": record["issue"],
             "rev": record["rev"],
@@ -1068,10 +1166,14 @@ class Shepherd:
             "doctor": record.get("doctor"),
             "node": {"jobs": node.get("jobs", 0), "host": node.get("host"), "lost": node.get("lost")},
             "playbook": record.get("playbook"),
+            "returned_by": record.get("returned_by") or [],
             "stopped": bool(record.get("stopped_at")),
             "text": record["frozen"]["text"],
             "limits": record["limits"],
             "plan": record["plan"],
+            "gate": record.get("gate"),
+            "missed": [{"target": target, "missed": self.misses(record, target)} for target in run],
+            "unposted": record.get("unposted"),
             "refused": record.get("refused") or [],
             "batches": batches,
             "batches_left": self.can_queue(record),
@@ -1102,8 +1204,7 @@ class Shepherd:
             record = self.load(request["issue"])
             if record is None or record.get("closed_at"):
                 continue
-            doctor = not playbook and self.doctor_due(record)
-            if not self.tasks(record) and not doctor:
+            if not self.tasks(record) or record.get("playbook") not in (None, playbook):
                 continue
             held = self.flying(record)
             if held and held["run"] != self.run and (playbook is None or held["by"] == "playbook"):
@@ -1118,7 +1219,7 @@ class Shepherd:
                 self.save(record)
                 continue
             handed.append(self.request(record))
-            handed[-1]["why"] = [*self.tasks(record), *(["stopped"] if doctor else [])]
+            handed[-1]["why"] = self.tasks(record)
             by = "playbook" if playbook else "foreman"
             record["pass"] = {"run": self.run, "at": stamp(), "by": by, "todo": self.tasks(record)}
             record["pass"]["returned"] = [
@@ -1127,27 +1228,20 @@ class Shepherd:
             if playbook:
                 record["unanswered"] = record.get("unanswered", 0) + 1
                 record["playbook"] = playbook
+                record.pop("dispatched_at", None)
                 for batch in handed[-1]["batches"]:
                     if batch["files"]:
                         shutil.copytree(
                             self.work / "batches" / batch["files"], to / batch["files"], dirs_exist_ok=True
                         )
-            else:
-                if doctor:
-                    record["doctor_at"] = stamp()
-                if not self.tasks(record):
-                    del record["pass"]
             self.save(record, bump=False)
         inbox["requests"] = handed
         (to / "inbox.json").write_text(json.dumps(inbox, indent=1))
         return {"requests": [request["issue"] for request in handed]}
 
-    def spec(self, given, record, main_sha):
-        if not isinstance(given, dict) or given.keys() - SPEC_FIELDS:
-            raise ValueError(f"a spec holds only {sorted(SPEC_FIELDS)}")
-        target = given.get("target")
+    def target(self, target, main_sha):
         if not isinstance(target, dict) or target.keys() - {"schema", "points"}:
-            raise ValueError("a spec's target is {schema, points}")
+            raise ValueError("a target is {schema, points}")
         schema, points = target.get("schema"), target.get("points")
         if not isinstance(schema, str) or not SCHEMA_PATH.fullmatch(schema):
             raise ValueError(f"not a schema path: {schema!r}")
@@ -1159,6 +1253,94 @@ class Shepherd:
             gh("api", f"repos/{self.repository}/contents/{schema}?ref={main_sha}", "--jq", ".sha")
         except subprocess.CalledProcessError:
             raise ValueError(f"{schema} is not on main at {main_sha[:12]}") from None
+        return self.normal(target)
+
+    @staticmethod
+    def normal(target):
+        points = target.get("points")
+        if isinstance(points, list):
+            points = sorted(points, key=lambda point: json.dumps(point, sort_keys=True))
+        return {"schema": target.get("schema"), "points": points}
+
+    @staticmethod
+    def opened(record):
+        return sum(
+            (campaign.get("pr_state") == "OPEN") + (campaign.get("knowledge_pr_state") == "OPEN")
+            for batch in record["batches"]
+            for campaign in batch["campaigns"]
+        )
+
+    @staticmethod
+    def misses(record, target):
+        if not isinstance(target, dict):
+            return 0
+        target = Shepherd.normal(target)
+        return sum(
+            campaign["spec"]["target"] == target
+            and (campaign.get("outcome") or campaign.get("proposed")) in MISSED
+            and campaign.get("ended_by") in SUFFICIENT
+            for batch in record["batches"][record["batches_base"] :]
+            for campaign in batch["campaigns"]
+        )
+
+    def gate(self, record, gate, main_sha):
+        if gate.keys() - {"targets", "rows", "budget"}:
+            return ["a gate holds only targets, rows and budget"]
+        problems, name = [], record.get("playbook")
+        if name != KERNEL_GATE["playbook"]:
+            return [f"the playbook {name} has no gate"]
+        declared = KERNEL_GATE["rows"]
+        rows = gate.get("rows")
+        if not isinstance(rows, list) or not rows:
+            problems.append(
+                f"rows is a list of one row or more (no goal stated: {json.dumps(KERNEL_GATE['default'])})"
+            )
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or set(row) != {"kind", "metric", "op", "value"}:
+                problems.append("a row is {kind, metric, op, value} and nothing else")
+                continue
+            kind, metric, op = (str(row[key]) for key in ("kind", "metric", "op"))
+            ops = (declared.get(kind) or {}).get(metric)
+            if ops is None:
+                offered = [f"{k} {m}" for k, metrics in declared.items() for m in metrics]
+                problems.append(f"{kind} {metric} is not a metric {name} declares: {', '.join(offered)}")
+            elif op not in ops:
+                problems.append(f"{op!r} is not an op of {kind} {metric}: {', '.join(ops)}")
+            if not number(row["value"]) or row["value"] <= 0:
+                problems.append(f"the value of {kind} {metric} is a positive number")
+        targets = gate.get("targets")
+        if not isinstance(targets, list) or not 0 < len(targets) <= 200:
+            problems.append("targets is a list of 1 to 200 targets")
+        for target in targets if isinstance(targets, list) else []:
+            try:
+                self.target(target, main_sha)
+            except ValueError as error:
+                problems.append(str(error))
+        budget = gate.get("budget", {})
+        if not isinstance(budget, dict) or budget.keys() - {"max_batches", "loop_hours"}:
+            return [*problems, "a budget holds only max_batches and loop_hours"]
+        for key, value in budget.items():
+            low, high = self.ranges[key].get("min", 1), self.ranges[key]["max"]
+            whole = key == "max_batches"
+            if not number(value) or (whole and not isinstance(value, int)) or not low <= value <= high:
+                kind = "a whole number" if whole else "a number"
+                problems.append(f"budget {key} is {kind} from {low} to {high} (RESOURCES.md request.{key})")
+        return problems
+
+    def spec(self, given, record, main_sha):
+        if not isinstance(given, dict) or given.keys() - SPEC_FIELDS:
+            raise ValueError(f"a spec holds only {sorted(SPEC_FIELDS)}")
+        target = self.target(given.get("target"), main_sha)
+        schema, points = target["schema"], target["points"]
+        if not any(kept["schema"] == schema for kept in record["gate"]["targets"]):
+            raise ValueError(f"{schema} is not a target of the gate")
+        missed, reworks = self.misses(record, target), self.limits["reworks"]
+        if missed > reworks:
+            where = f" (Points {json.dumps(points)})" if points else ""
+            raise Spent(
+                f"{schema}{where} missed its gate {missed} times, and a target is reworked at most {reworks} "
+                "times (RESOURCES.md limits.reworks)"
+            )
         mode = given.get("mode")
         if mode not in ("new", "reoptimize"):
             raise ValueError("a spec's mode is new or reoptimize")
@@ -1181,27 +1363,6 @@ class Shepherd:
         rounds = given.get("max_rounds")
         if rounds is not None and (isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1):
             raise ValueError("max_rounds is a whole number of rounds, 1 or more")
-        goal = given.get("goal", {"kind": "entry_bar"})
-        if not isinstance(goal, dict) or goal.get("kind") not in GOALS or goal.keys() - {"kind", "value"}:
-            raise ValueError(f"a goal's kind is one of {sorted(GOALS)}")
-        value = goal.get("value")
-        if value is not None and (
-            isinstance(value, bool) or not isinstance(value, int | float) or value <= 0
-        ):
-            raise ValueError("a goal's value is a positive number")
-        if goal["kind"] == "speedup" and value is None:
-            raise ValueError("a speedup goal has a value")
-        brief = given.get("brief", "")
-        if not isinstance(brief, str) or len(brief) > 2000:
-            raise ValueError("a brief is at most 2000 characters of text")
-        used = [
-            attempt
-            for attempt in self.attempts()
-            if attempt["schema"] == schema and attempt["points"] == points and attempt["outcome"] in COUNTED
-            and attempt["issue"] == record["issue"]
-        ]  # fmt: skip
-        if len(used) >= self.limits["attempts_per_target"]:
-            raise ValueError(f"{schema} has used its {self.limits['attempts_per_target']} attempts")
         return {
             "target": {"schema": schema, "points": points},
             "mode": mode,
@@ -1209,26 +1370,40 @@ class Shepherd:
             "loop_hours": hours,
             **({"max_rounds": rounds} if rounds is not None else {}),
             "model": model,
-            "goal": goal,
-            "brief": brief,
+            "gate": record["gate"]["rows"],
+            "plateau_rounds": self.limits["plateau_rounds"],
+            "start_from": self.start_from(record, target),
         }
+
+    @staticmethod
+    def start_from(record, target):
+        start = None
+        for batch in record["batches"][record["batches_base"] :]:
+            for campaign in batch["campaigns"]:
+                kept = (campaign.get("outcome") or campaign.get("proposed")) in (
+                    "below-gate",
+                    "delivered-below-gate",
+                )
+                if campaign["spec"]["target"] == target and campaign.get("stage") == "validated" and kept:
+                    start = {"id": campaign["id"], "main_sha": batch["main_sha"]}
+        return start
 
     def ask(self, record, asked, main_sha):
         if asked.keys() - {"campaigns"}:
             raise ValueError("a batch holds only its campaigns' specs: its machine is the script's")
-        why = self.held(record)
-        if why:
-            raise ValueError(why)
+        if not record.get("gate"):
+            raise ValueError("the request has no gate yet: a batch runs against one")
         campaigns = asked.get("campaigns")
         if not isinstance(campaigns, list) or not 0 < len(campaigns) <= self.limits["campaigns_per_batch"]:
             raise ValueError(f"a batch holds 1 to {self.limits['campaigns_per_batch']} campaigns")
-        waiting = (record.get("asked") or {}).get("batches") or []
-        opened = sum(
-            campaign.get("pr_state") == "OPEN"
-            for other in self.records()
-            for batch in other["batches"]
-            for campaign in batch["campaigns"]
+        rework = all(
+            isinstance(given, dict) and self.misses(record, given.get("target")) for given in campaigns
         )
+        why = self.held(record, rework)
+        if why:
+            raise ValueError(why)
+        waiting = (record.get("asked") or {}).get("batches") or []
+        opened = sum(self.opened(other) for other in self.records())
         if (
             opened + len(campaigns) + sum(len(batch["campaigns"]) for batch in waiting)
             > self.limits["max_open_prs"]
@@ -1246,6 +1421,7 @@ class Shepherd:
                 "batch": name,
                 "main_sha": main_sha,
                 "timeout_minutes": int(min(minutes, self.limits["batch_hours"] * 60)),
+                "rework": rework,
                 "campaigns": [
                     {"id": f"{name}-c{card}", "spec": {"id": f"{name}-c{card}", "card": card, **spec}}
                     for card, spec in enumerate(specs)
@@ -1258,6 +1434,8 @@ class Shepherd:
             raise ValueError(
                 f"the answer is to rev {given.get('rev')}; the request is at rev {record['rev']}"
             )
+        if given.get("status") == "reroute" and given.get("batch") is not None:
+            raise ValueError("reroute: an answer that hands the request back asks for no batch")
         refused = []
         record["message"] = clipped(given.get("message"), 4000)
         plan = given.get("plan")
@@ -1270,20 +1448,35 @@ class Shepherd:
             ):
                 raise ValueError("a plan is an object whose items is a list of at most 200 objects")
             record["plan"] = plan
-        limits = given.get("limits") or {}
-        for name in ("max_batches", "loop_hours"):
-            value = limits.get(name)
-            if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
-                value = min(value, self.ranges[name]["max"])
-                record["limits"][name] = max(value, self.ranges[name].get("min", value))
+        gate, returned = given.get("gate"), False
+        if gate is not None and record.get("gate"):
+            refused.append("gate: the request has its gate; a new text of the issue sets another")
+        elif gate is not None:
+            problems = self.gate(record, gate, main_sha)
+            if not problems and not clipped(given.get("comment"), 4000).strip():
+                problems = ["an accepted gate comes with its comment to the owner (`comment`)"]
+            refused += [f"gate: {problem}" for problem in problems]
+            if problems:
+                record["gate_refusals"] = record.get("gate_refusals", 0) + 1
+                returned = True
+            else:
+                record.update(gate=gate, gate_refusals=0, limits=dict(gate.get("budget") or {}))
         campaigns = {c["id"]: c for batch in record["batches"] for c in batch["campaigns"]}
         for outcome in given.get("outcomes") or []:
             campaign = campaigns.get(outcome.get("campaign"))
             verdict = outcome.get("outcome")
-            if campaign is None or campaign.get("outcome") or campaign.get("stage") not in RAN:
+            held = campaign is not None and campaign.get("outcome") == "below-gate"
+            if held and verdict == "delivered-below-gate":
+                campaign.pop("outcome")
+                campaign.update(
+                    proposed=verdict, proposed_at=stamp(), summary=clipped(outcome.get("summary"), 300)
+                )
+            elif campaign is None or campaign.get("outcome") or campaign.get("stage") not in RAN:
                 refused.append(f"outcome for {outcome.get('campaign')}: not a campaign awaiting one")
             elif verdict == "no-gain":
                 campaign.update(outcome="no-gain", summary=clipped(outcome.get("summary"), 300))
+            elif verdict == "below-gate" and campaign["stage"] == "validated":
+                campaign.update(outcome=verdict, summary=clipped(outcome.get("summary"), 300))
             elif verdict in DELIVERED and campaign["stage"] == "validated":
                 campaign.update(
                     proposed=verdict, proposed_at=stamp(), summary=clipped(outcome.get("summary"), 300)
@@ -1316,25 +1509,19 @@ class Shepherd:
             refused.append("status 'queued': the request is stopped")
         elif status in ("idle", "needs-owner", "queued"):
             record["status"] = status
-        elif status is not None:
+        elif status == "reroute" and (self.queued(record) or record.get("stopped_at")):
+            refused.append("reroute: a batch of the request is queued, or the request is stopped")
+        elif status is not None and status != "reroute":
             refused.append(f"status {status!r} is not the agent's to set")
-        recent = [
-            batch for batch in record["batches"][record["batches_base"] :] if batch.get("harvested_at")
-        ][-2:]
-        if len(recent) == 2 and not self.queued(record) and record["status"] == "queued":
-            if not any(
-                c.get("outcome") in DELIVERED or c.get("proposed") for b in recent for c in b["campaigns"]
-            ):
-                self.ask_owner(
-                    record,
-                    "The last two batches delivered nothing. Label the issue `shepherd` again to go on.",
-                )
-        asked = given.get("batch")
+        asked, spent = given.get("batch"), False
         for wanted in [] if asked is None else asked if isinstance(asked, list) else [asked]:
             try:
                 if record.get("alert") and record["status"] in STOPPED:
                     raise ValueError(record["alert"])
                 self.ask(record, wanted, main_sha)
+            except Spent as error:
+                refused.append(f"batch: {error}")
+                spent = True
             except ValueError as error:
                 refused.append(f"batch: {error}")
         record["refused"] = refused
@@ -1347,18 +1534,70 @@ class Shepherd:
             for batch in record["batches"]
         ) and not record.get("stopped_at"):
             self.due(record, "harvest")
+        if returned and record["gate_refusals"] < UNANSWERED:
+            self.due(record, "gate")
+        if status == "reroute" and not any(entry.startswith("reroute: ") for entry in refused):
+            self.reroute(record, record["message"])
+        limit = spent and record.get("limit_at") != record["batches_base"] and not record.get("stopped_at")
+        if limit:
+            record["limit_at"] = record["batches_base"]
+            self.due(record, "limit")
+            record["unposted"] = clipped(given.get("comment"), 4000) or None
+        elif seen is not None and "limit" in seen:
+            record.pop("unposted", None)
+        if given.get("comment") and not returned and not limit:
+            record["say"] = [*(record.get("say") or []), clipped(given["comment"], 4000)]
         record["unanswered"] = 0
         self.refresh(record)
-        if record["status"] == "queued" and not record["todo"]:
+        if record["status"] == "queued" and not record["todo"] and spent:
+            record["status"] = "idle"
+        elif record["status"] == "queued" and not record["todo"]:
             taken = next((entry for entry in refused if entry.startswith("batch: ")), None)
-            self.ask_doctor(
-                record,
-                f"The next batch was not taken ({taken[7:]})."
-                if taken
-                else "The agent's answer left nothing running.",
-            )
+            gated = next((entry for entry in refused if entry.startswith("gate: ")), "")
+            if returned:
+                alert = f"The agent's gate was refused {record['gate_refusals']} times; the last time: {gated[6:]}."
+            elif taken:
+                alert = f"The next batch was not taken ({taken[7:]})."
+            else:
+                alert = "The agent's answer left nothing running."
+            self.ask_doctor(record, alert)
         self.save(record)
         return refused
+
+    @staticmethod
+    def reroute(record, why):
+        returned = {"playbook": record.get("playbook"), "why": clipped(why, 1000)}
+        record["returned_by"] = [*(record.get("returned_by") or []), returned][-5:]
+        record.update(playbook=None, todo=["rerouted"], status="queued")
+
+    def route(self, record, given):
+        if given.get("rev") != record["rev"]:
+            raise ValueError(
+                f"the answer is to rev {given.get('rev')}; the request is at rev {record['rev']}"
+            )
+        comment, name, status = (
+            clipped(given.get("comment"), 4000),
+            given.get("playbook"),
+            given.get("status"),
+        )
+        if not comment.strip():
+            raise ValueError("the foreman's answer is its comment to the owner, and it has none")
+        if name:
+            known = playbooks()
+            if name not in known:
+                raise ValueError(f"{name!r} is not a playbook; the playbooks are {', '.join(known)}")
+            record["playbook"] = name
+        elif status not in ("done", "idle", "needs-owner"):
+            raise ValueError("an answer that names no playbook has the status done, idle or needs-owner")
+        else:
+            record.update(status=status, todo=[])
+            if status == "done":
+                record["closed_at"] = stamp()
+        record.pop("pass", None)
+        record.update(refused=[], unanswered=0, message="")
+        record["say"] = [*(record.get("say") or []), comment]
+        self.refresh(record)
+        self.save(record)
 
     def record(self, answers):
         made = json.loads((self.state / "passes" / f"{self.run}.json").read_text())
@@ -1380,7 +1619,14 @@ class Shepherd:
                 if held["by"] == "foreman" and record.get("playbook"):
                     raise ValueError(f"the request is {record['playbook']}'s to answer, not the foreman's")
                 given = {"issue": issue, "rev": int(item["rev"])}
-                given.update({name: item[name] for name in ("message", "status") if item.get(name)})
+                kept = ("message", "status", "comment", "playbook")
+                given.update(
+                    {name: item[name] for name in kept if isinstance(item.get(name), str) and item[name]}
+                )
+                if held["by"] == "foreman":
+                    self.route(record, given)
+                    answered.append({"issue": issue, "routed": record.get("playbook")})
+                    continue
                 for name in STRUCTURED:
                     if item.get(name):
                         try:
@@ -1444,6 +1690,9 @@ class Shepherd:
                 if campaign.get("pr"):
                     draft = ", draft" if campaign.get("pr_draft") else ""
                     pull = f"#{campaign['pr']} ({str(campaign.get('pr_state', '')).lower()}{draft}, CI {campaign.get('pr_checks', '?')})"
+                if campaign.get("knowledge_pr"):
+                    learned = f"#{campaign['knowledge_pr']} (knowledge, {str(campaign['knowledge_pr_state']).lower()})"
+                    pull = f"{pull}, {learned}" if pull else learned
                 summary = clipped(campaign.get("summary"), 300).replace("|", "\\|").replace("\n", " ")
                 rows.append(f"| `{name}` | {campaign['id']} | {state} | {pull} | {summary} |")
         for item in (record["plan"] or {}).get("items", []):
@@ -1506,6 +1755,11 @@ class Shepherd:
     def published(self):
         published = {}
         for record in self.records():
+            while record.get("say"):
+                said = record["say"][0].replace("@", "@\u200b")
+                gh("api", f"repos/{self.repository}/issues/{record['issue']}/comments", "-f", f"body={said}")
+                record["say"].pop(0)
+                self.save(record, bump=False)
             body = self.report(record)
             digest = hashlib.sha256((body + record["status"]).encode()).hexdigest()
             if record.get("published") == digest:
@@ -1601,13 +1855,20 @@ def main(argv=None):
             command.add_argument("--failed", action="store_true", help="the node's job of this run failed")
             command.add_argument("--node", action="store_true", help="the run is the node's job's")
         if name == "verdict":
-            command.add_argument("--verdict", required=True, choices=["retry", "needs-owner", "default"])
+            command.add_argument(
+                "--verdict", required=True, choices=["retry", "needs-owner", "done", "reroute", "default"]
+            )
             command.add_argument("--message", default="", help="the doctor's words for the owner")
         if name == "start":
             command.add_argument(
                 "--node", action="append", default=[], help="a request whose node job starts"
             )
-            command.add_argument("--doctor", help="the request the doctor is started for")
+            command.add_argument(
+                "--doctor", action="append", default=[], help="a request the doctor is started for"
+            )
+            command.add_argument(
+                "--playbook", action="append", default=[], help="a request whose playbook is started"
+            )
             command.add_argument("--doctor-run", help="the failed run the doctor is started for")
             command.add_argument("--foreman", action="store_true", help="start a pass of the foreman")
         if name == "logs":
@@ -1636,7 +1897,7 @@ def main(argv=None):
         if getattr(args, "issue", None) and not re.fullmatch(r"[0-9]+", args.issue):
             raise ValueError("--issue is an issue's number")
         if args.command == "start":
-            for number in (*args.node, args.doctor, args.doctor_run):
+            for number in (*args.node, *args.doctor, *args.playbook, args.doctor_run):
                 if number and not re.fullmatch(r"[0-9]+", number):
                     raise ValueError("start takes issue and run numbers")
         if getattr(args, "run", None) and not re.fullmatch(r"[0-9]+", args.run):
@@ -1656,7 +1917,7 @@ def main(argv=None):
         if args.command == "node":
             result = shepherd.node(args.issue)
         elif args.command == "start":
-            result = shepherd.start(args.node, args.doctor, args.doctor_run, args.foreman)
+            result = shepherd.start(args.node, args.doctor, args.doctor_run, args.foreman, args.playbook)
         else:
             with shepherd.locked():
                 if args.command == "enter":

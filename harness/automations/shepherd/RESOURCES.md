@@ -29,7 +29,8 @@ limits:
   node_hours: 48
   doctor_retries: 2
   max_open_prs: 32
-  attempts_per_target: 2
+  reworks: 3
+  plateau_rounds: 3
 request:
   loop_hours: {default: 2, min: 1.5, max: 6}
   max_batches: {default: 1, keep_going: 3, max: 20}
@@ -66,7 +67,8 @@ of a node and a batch come from; the others are:
 | `limits` | Physical guards, checked when a batch is recorded. There is no money budget: a request states its own, if any. |
 | `limits.doctor_retries` | Per request: stops the doctor may lift before the owner is asked. |
 | `limits.max_open_prs` | Open shepherd pull requests over all requests. |
-| `limits.attempts_per_target` | Per request: campaigns on one target that ran their loop. |
+| `limits.reworks` | Per target of a request: how many more campaigns it gets after the first that missed its gate. Only a campaign whose loop ended by its own rule (`gate`, `plateau`, `rounds`, `hours`) counts, per target (schema and Points). Then no campaign of it is admitted. A rework batch, one whose targets all missed the gate before, does not count against `request.max_batches` when a loop of it ended by its own rule; one where none did (they crashed, say) counts like any other. |
+| `limits.plateau_rounds` | In a campaign: this many rounds in a row without a gain end its loop early (`ended: plateau` in its `result.json`). |
 | `request` | What a request may choose, and what it gets when it does not say. |
 | `request.loop_hours` | min: a loop surveys for some 45 minutes before its first round of some 20; a shorter one runs none. |
 | `request.max_batches` | keep_going: for "keep optimizing" with no count; then the owner is asked. |

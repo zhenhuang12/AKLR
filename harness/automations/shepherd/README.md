@@ -8,14 +8,18 @@ reviews and merges them. It runs on [GitHub Agentic Workflows](https://github.gi
 ## Ask for something
 
 Write the request in your own words ("make Kimi-K3's GEMMs 20% faster", "bring `bmm_n128_k512` as close to its
-roofline as it gets", "write kernels for the GEMM schemas that have none, and keep going") and label the issue `shepherd`.
-A member must have written the issue and a member must label it; members are the logins in the repository
+roofline as it gets", "write kernels for the GEMM schemas that have none, and keep going") and label the issue `shepherd`,
+or start the foreman's workflow by hand with the issue's number (`gh workflow run foreman.lock.yml -f issue=<n>`),
+which takes the issue as if you labeled it now.
+A member must have written the issue and a member must label it or start the run; members are the logins in the repository
 variable `SHEPHERD_ALLOWED_USERS`. A request can name what to optimize (schemas, a model, an op), how far (a
-speedup; the default is AKLR's entry bar) and limits (loop hours, number of batches, a deadline),
-which the ranges in [`RESOURCES.md`](RESOURCES.md) clip. A request that is not kernel optimization (a question, a
-review, a change to code or documents) is an ordinary task, which the foreman (below) does itself.
+speedup; the default is AKLR's entry bar) and limits (loop hours, number of batches, a deadline) within
+the ranges of [`RESOURCES.md`](RESOURCES.md). A request no playbook does (a question, a review, a change to
+code or documents) is an ordinary task, which the foreman (below) does itself.
 
-One comment on the issue shows the agent's message and a table of campaigns with their pull requests. The
+The agents talk to you in comments of their own on the issue, and one
+more comment, which the script keeps up to date, shows the latest message and a table of campaigns with
+their pull requests. The
 request's status is also a label `shepherd:<status>`: `queued` (waits for an agent), `running` (a batch is queued
 or running), `idle` (nothing to do until you label again), `needs-doctor` (a script stopped it; the doctor
 looks), `needs-owner` (waits for you) or `done`.
@@ -28,23 +32,45 @@ looks), `needs-owner` (waits for you) or `done`.
 
 ## How a request runs
 
-1. **Intake.** The **foreman** is the entry workflow. Its gate, a script with no model, checks that the label
+1. **Entry.** The **foreman** is the entry workflow. Its gate, a script with no model, checks that the label
    comes from a member, freezes the issue's text as the **request**, and writes the comment and label.
-2. **Choice.** The foreman's agent starts a **playbook**, a workflow for one kind of work; there is one,
-   `optimize-and-deliver-kernels`. A request no playbook covers the foreman does itself: a draft pull request
-   for what it changed, and an answer to the owner.
-3. **Plan.** The playbook's agent turns the text into targets (schemas, or some of their Points) with a goal, and
-   asks for **batches**. Its run is over in minutes; it never waits for a batch.
+2. **Choice.** The foreman's agent chooses a **playbook**, a workflow for one kind of work, by judgment from
+   the `description` each declares in its front matter, as a skill does: `optimize-and-deliver-kernels`
+   or the doctor, `diagnose-stops`. It says which on the issue, and a script, which checks only that the name
+   is a playbook's, starts it with the issue's number. Nobody confirms the choice. When no playbook fits,
+   the foreman says so and does the request itself: a draft pull request for what it changed, and an answer
+   to the owner. A playbook that finds a request is not its work hands it back, and the foreman chooses
+   again.
+3. **Gate.** The kernel playbook's agent reads the text as data and writes the request's **gate**: the targets
+   (schemas, or some of their Points), the rows a result has to reach (`{kind, metric, op, value}`, such as
+   `performance` `speedup` `at_least` 1.2) and a budget. A script checks it by hand against the rows the
+   kernel playbook allows (`KERNEL_GATE` in `scripts/shepherd.py`), that every target is on `main`, and that the budget is
+   within `RESOURCES.md`; one it refuses goes back to the agent with the reasons. The agent comments the
+   gate and asks for **batches** at once. Its run is over in minutes; it never waits for a batch. The
+   doctor has no gate.
 4. **Run.** `shepherd-spur.yml`, written by hand with no agent, takes one GPU **node** on spur for the request
    and runs its batches there one after another. A batch is a container with several **campaigns**, one per GPU:
-   a script prepares each, an agent runs its KernelForge forge-loop, and a script checks the result in a fresh
-   clone with no model access. When spur ends a node at its time limit and batches remain, the script takes the
+   a script prepares each, an agent hands its schema to KernelForge's forge-loop, which owns how it is
+   optimized, and a script checks the result in a fresh clone with no model access. A campaign is one
+   round against the gate. Its loop ends when it reaches the gate, after `limits.plateau_rounds` rounds in a
+   row without a gain, or at its hours, and `result.json` says which. When spur ends a node at its time limit and batches remain, the script takes the
    next node; an interrupted campaign goes on from the last round its loop wrote.
-5. **Judge.** When a batch ends, the foreman starts the playbook again. Its agent judges the result, opens a draft
-   pull request for each campaign that passed, and asks for the next batch. The node queues
+5. **Judge.** When a batch ends, a script starts the playbook again. Its agent judges each campaign against
+   the gate and asks for the next batch. A target that missed the gate is run again, a **rework**, at most
+   `limits.reworks` times; only a campaign whose loop ended by its own rule counts. A rework goes on from
+   the target's latest round that passed AKLR's checks, its commits included (from `main` when none did),
+   and is still measured against `main`. A rework batch counts against the request's batches only when
+   none of its loops ended by its own rule (they all crashed, say). Each target gets one kernel draft pull
+   request: when it reaches the gate, or, when it stops short, its best round that passed AKLR's checks,
+   the gap stated. A round below the gate with reworks left opens none. The node queues
    `limits.queued_batches` batches, so the next one already runs while the agent judges.
-6. **Finish.** When nothing is left, the agent closes the request or asks the owner. Each pull request gets the
-   label `ci:gpu`; its GPU CI is the independent check.
+6. **Finish.** When nothing is left, the agent closes the request or asks the owner. A target at its rework
+   limit is not a fault: no more of it is admitted, the agent says on the issue why it got no further, and
+   the request goes `idle` (label it again to go on: its rework count starts over).
+   What the rounds learned goes into the target's kernel pull request, or, with no kernel, into one draft
+   pull request of its own that changes only the kernel optimization book, once the target is over. Each kernel pull request gets the
+   label `ci:gpu`; its GPU CI is the independent check. A knowledge-only one gets no label: it has no
+   kernel to test.
 
 Nothing runs on a timer: every run starts from an issue event or from the last step of another run. The agents
 hold no key and write only through gh-aw safe outputs. The scripts own the records, comment, labels and limits,
@@ -61,8 +87,9 @@ A script marks a request `needs-doctor` when:
 - the node's job failed, or nothing looked at the queued batches for 90 minutes;
 - three runs' agents left the request unanswered.
 
-It marks it `needs-owner` when the agent asks a question or finds
-the goal out of reach, two batches in a row delivered nothing, or its nodes were held for `limits.node_hours`.
+It marks it `needs-owner` when the agent asks a question or finds the request out of reach, or its nodes
+were held for `limits.node_hours`. A request whose targets reached their rework limit goes `idle`, after one
+more pass of the agent (`why: limit`) to deliver and say why: that is the gate's answer, not a stop.
 
 The **doctor** (`workflows/diagnose-stops.md`) starts for a `needs-doctor` request, and for any shepherd run that
 fails. A cause in the shepherd's own files (`harness/automations/shepherd/`, `harness/tests/shepherd/`) gets one
@@ -75,7 +102,7 @@ fails or says nothing leaves the request to its owner, and so does a request alr
 
 | | |
 |---|---|
-| [`workflows/`](workflows) | The foreman, the playbook and the doctor, compiled to `.github/workflows/`; `shared/shepherd.md` is the engine, tools and App all three import. |
+| [`workflows/`](workflows) | The foreman and the two playbooks (the kernel one and the doctor), compiled to `.github/workflows/`; `shared/shepherd.md` is the engine, tools and App all three import. |
 | [`shepherd-spur.yml`](../../../.github/workflows/shepherd-spur.yml) | The node's workflow: holds a request's node, runs its batches. |
 | [`RESOURCES.md`](RESOURCES.md) | Every limit, what a batch's job is made of and what it returns; the scripts read its front matter. |
 | [`scripts/`](scripts) | `shepherd.py` does everything deterministic; `spur.py` and `spur_gate.py` reach spur; `targets.py` lists targets; `campaign-runner/` is what a batch runs. |
@@ -173,8 +200,12 @@ harness/automations/shepherd/scripts/compile_workflows.sh --check  # fails when 
 the `gh aw lint` rules listed in `.pre-commit-config.yaml` on a changed source. `action-pin` is not among them:
 a step written by hand names its action by version tag, and the compiler writes the tag's commit into the lock.
 
-A new kind of work is a new playbook: a workflow under `workflows/` that a dispatch starts with the input
-`issue` and that lets the App start it (`on.bots`). List it in the foreman's `safe-outputs.dispatch-workflow`
-and its prompt's table, give it a gate that runs `shepherd.py observe --issue`, and a step that runs
-`shepherd.py handover --playbook <its name>`. Its `run-name` ends with ` #<issue>`: that is how the foreman's
-last step sees that a run was started for a request, and gives the request another pass when none was.
+A new kind of work is a new playbook: every workflow source lying flat in `workflows/` other than the entry,
+`foreman.md`, is one (`shared/` holds fragments). A dispatch starts it with the input `issue`, and it lets
+the App start it (`on.bots`). It declares itself as an agent skill does, with the front matter's `name` (its
+file's name, by which the scripts start it) and `description`: in the third person, what it does, then
+"Use when ..." with the requests it is for, concrete enough to route on. The foreman reads those two fields
+and nothing else of it. A playbook that holds its result to a gate checks it in code of its own
+(for the kernel playbook, `KERNEL_GATE` and `gate()` in `scripts/shepherd.py`) and describes it in its prompt;
+nothing about a gate goes in front matter. Give it a gate job that runs `shepherd.py observe --issue`, and a step that runs
+`shepherd.py handover --playbook <its name>`.

@@ -17,7 +17,15 @@ THIRD = "aklr/plugins/aiter/provider/gemm/impls/flydsl/gemm_c/89ab.json"
 MAIN = "a" * 40
 IMAGE = "registry.example/aiter@sha256:" + "d" * 64
 PLAYBOOK = "optimize-and-deliver-kernels"
+ROW = {"kind": "performance", "metric": "speedup", "op": "at_least"}
+GATED = "I'll hold these kernels to 1.05x on every Point."
 OURS = {"author": {"login": "app/aklr-shepherd", "is_bot": True}, "isCrossRepository": False}
+
+
+def gate(*schemas, value=1.05, **budget):
+    rows = [{**ROW, "value": value}]
+    targets = [{"schema": schema, "points": None} for schema in schemas]
+    return {"targets": targets, "rows": rows, **({"budget": budget} if budget else {})}
 
 
 def pod_log(files, code=0):
@@ -98,18 +106,12 @@ def shepherd(tmp_path, monkeypatch, capsys):
     config = yaml.safe_load((ROOT / "RESOURCES.md").read_text().split("\n---\n")[0])
     config["execution"].update(state_dir=str(tmp_path / "state"), work_dir=str(tmp_path / "work"))
     (tmp_path / "RESOURCES.md").write_text("---\n" + yaml.safe_dump(config) + "---\n\n# Body\n\n|---|---|\n")
-    calls, pulls, missing, issues, spur, runs, began = [], [], set(), {}, FakeSpur(), [], [None]
+    calls, pulls, missing, issues, spur = [], [], set(), {}, FakeSpur()
 
     def gh(*command):
         calls.append(command)
         if command[:2] == ("pr", "list"):
             return json.dumps(pulls)
-        if command[0] == "api" and command[1].startswith("repos/o/r/actions/runs/"):
-            return json.dumps({"created_at": "2000-01-01T00:00:00Z", "run_started_at": began[0]})
-        if command[:2] == ("run", "list"):
-            if runs == [None]:
-                raise module.subprocess.CalledProcessError(1, "gh")
-            return json.dumps(runs)
         if command[0] == "api" and "/contents/stack.json" in command[-1]:
             return json.dumps({"aiter_image": IMAGE})
         if command[0] == "api" and "/contents/" in command[1] and any(path in command[1] for path in missing):
@@ -199,9 +201,14 @@ def shepherd(tmp_path, monkeypatch, capsys):
         def answer(self, **fields):
             self.run("observe", "--issue", "5")
             (request,) = self.handed()
+            budget = fields.pop("limits", None)
+            if ("batch" in fields or budget) and "gate" not in fields and not self.record().get("gate"):
+                fields["gate"] = gate(SCHEMA, OTHER, THIRD, **(budget or {}))
+            if "gate" in fields:
+                fields.setdefault("comment", GATED)
             item = {"type": "answer_request", "issue": "5", "rev": str(request["rev"]), "message": "m"}
             for name, value in fields.items():
-                item[name] = value if name in ("status", "message") else json.dumps(value)
+                item[name] = value if name in ("status", "message", "comment") else json.dumps(value)
             self.answers(item)
             return request
 
@@ -211,10 +218,11 @@ def shepherd(tmp_path, monkeypatch, capsys):
             ]
             return self.answer(plan={"items": []}, batch={"campaigns": campaigns})
 
-        def returns(self, stages, batch="5-b1", stage="campaigns", changed=(SCHEMA,)):
+        def returns(self, stages, batch="5-b1", stage="campaigns", changed=(SCHEMA,), ended="hours"):
             files = {"batch.json": {"stage": stage}}
             for card, reached in enumerate(stages):
-                files[f"{batch}-c{card}/result.json"] = {"stage": reached, "changed_files": list(changed)}
+                result = {"stage": reached, "changed_files": list(changed), "ended": ended}
+                files[f"{batch}-c{card}/result.json"] = result
             spur.node_phase = "Running"
             spur.logs[self.job(batch)] = pod_log(files)
 
@@ -229,8 +237,7 @@ def shepherd(tmp_path, monkeypatch, capsys):
 
     harness = Harness()
     harness.calls, harness.pulls, harness.missing, harness.issues = calls, pulls, missing, issues
-    harness.spur, harness.members, harness.runs = spur, json.dumps(["alice", "bob"]), runs
-    harness.began = began
+    harness.spur, harness.members = spur, json.dumps(["alice", "bob"])
     harness.module = module
     return harness
 
@@ -325,7 +332,7 @@ def test_the_foreman_is_handed_a_request_once_and_the_playbook_it_starts_takes_i
     shepherd.run("progress")
     monkeypatch.setenv("GITHUB_RUN_ID", "904")
     shepherd.run("enter", "--event-name", "workflow_dispatch", "--actor", "aklr-shepherd[bot]")
-    assert [request["playbook"] for request in shepherd.handed(playbook=None)] == [PLAYBOOK]
+    assert shepherd.handed(playbook=None) == []
 
 
 def test_the_agent_is_handed_the_request_as_it_is_when_its_job_starts(shepherd):
@@ -342,7 +349,7 @@ def test_the_agent_is_handed_the_request_as_it_is_when_its_job_starts(shepherd):
 
 def test_the_specs_the_agent_asks_for_become_the_runs_batch_with_the_scripts_time_limit(shepherd):
     shepherd.label(f"optimize {SCHEMA} and {OTHER}")
-    shepherd.asks(SCHEMA, OTHER, loop_hours=1.5, goal={"kind": "speedup", "value": 1.1}, brief="try split-K")
+    shepherd.asks(SCHEMA, OTHER, loop_hours=1.5)
     record = shepherd.record()
     assert not record["batches"] and not shepherd.spur.jobs and record["status"] == "running"
     assert [ended["batch"] for ended in shepherd.batch(["validated", "loop"])["batches"]] == ["5-b1"]
@@ -360,7 +367,7 @@ def test_the_specs_the_agent_asks_for_become_the_runs_batch_with_the_scripts_tim
 def test_the_batch_and_its_node_are_made_from_the_manual_and_carry_no_key(shepherd, monkeypatch):
     monkeypatch.setenv("SHEPHERD_SPUR_SSH_KEY", "spur-key-0123456789")
     shepherd.label("optimize")
-    shepherd.asks(SCHEMA, loop_hours=2, brief="the requester's words")
+    shepherd.asks(SCHEMA, loop_hours=2)
     shepherd.spur.script += [lambda: None]
     seen = []
     shepherd.spur.script[0] = lambda: (
@@ -382,7 +389,7 @@ def test_the_batch_and_its_node_are_made_from_the_manual_and_carry_no_key(shephe
         "TIMEOUT_MINUTES", "HYPERLOOM_SHA", "CLAUDE_VERSION", "EFFORT",
     }  # fmt: skip
     (spec,) = json.loads(base64.b64decode(env["SHEPHERD_SPECS"]))
-    assert spec["brief"] == "the requester's words" and "id" not in spec
+    assert spec["gate"] == [{**ROW, "value": 1.05}] and "id" not in spec
     assert "c" * 40 in payload["entry"]
     (node,) = shepherd.spur.nodes
     assert (node["request"], node["account"], node["qos"], node["partition"]) == (
@@ -442,8 +449,8 @@ def test_a_spec_may_end_its_loop_after_a_number_of_rounds_and_says_nothing_of_it
         ({"model": "gpt-9"}, "model"),
         ({"backend": "cuda"}, "backend"),
         ({"mode": "anything"}, "mode"),
-        ({"goal": {"kind": "speedup"}}, "value"),
-        ({"goal": {"kind": "roofline", "value": 0.8}}, "kind"),
+        ({"goal": {"kind": "speedup", "value": 1.2}}, "holds only"),
+        ({"brief": "try split-K"}, "holds only"),
     ],
 )
 def test_specs_outside_the_limits_are_refused_and_no_batch_is_created(shepherd, spec, why):
@@ -482,6 +489,7 @@ def test_record_refuses_a_stale_answer_a_missing_schema_and_a_third_batch(shephe
     shepherd.missing.add(OTHER)
     shepherd.asks(OTHER)
     assert "asked" not in shepherd.record() and "not on main" in shepherd.record()["refused"][0]
+    shepherd.missing.discard(OTHER)
 
     def ask(schema):
         shepherd.answer(
@@ -580,7 +588,10 @@ def test_the_doctors_verdict_does_not_void_the_answer_of_an_agent_that_reviews_a
     record = shepherd.record()
     assert record["batches"][0]["campaigns"][0]["outcome"] == "no-gain" and "pass" not in record
     assert record["refused"] == (["status 'queued': the request is stopped"] if verdict != "retry" else [])
-    assert record["status"] == "needs-owner" and record["doctored"] == (verdict == "retry")
+    assert record["status"] == ("queued" if verdict == "retry" else "needs-owner")
+    assert record["doctored"] == (verdict == "retry") and record["todo"] == (
+        ["resumed"] if verdict == "retry" else []
+    )
 
 
 def test_a_request_closed_while_it_waited_for_someone_has_its_folder_on_the_cluster_dropped(shepherd):
@@ -589,50 +600,51 @@ def test_a_request_closed_while_it_waited_for_someone_has_its_folder_on_the_clus
     shepherd.batch([], stage="bootstrap")
     assert shepherd.spur.released == ["shp-r5"] and not shepherd.spur.dropped
     assert shepherd.run("after", "--issue", "5", "--node")["node"] is False
-    assert shepherd.run("leftovers") == {"nodes": [], "foreman": False}
+    assert shepherd.run("leftovers") == {"nodes": [], "foreman": False, "doctors": [], "playbooks": []}
     assert shepherd.label("optimize", action="closed")["left"] is True
-    assert shepherd.run("leftovers") == {"nodes": [5], "foreman": False}
-    assert shepherd.run("leftovers") == {"nodes": [], "foreman": False}
+    assert shepherd.run("leftovers") == {"nodes": [5], "foreman": False, "doctors": [], "playbooks": [5]}
+    assert shepherd.run("leftovers") == {"nodes": [], "foreman": False, "doctors": [], "playbooks": []}
     assert shepherd.run("after", "--issue", "5")["node"] is False
     shepherd.later(minutes=6)
-    assert shepherd.run("leftovers") == {"nodes": [5], "foreman": False}
+    assert shepherd.run("leftovers") == {"nodes": [5], "foreman": False, "doctors": [], "playbooks": []}
     shepherd.run("node", "--issue", "5")
     assert shepherd.spur.dropped == ["shp-r5"] and "node" not in shepherd.record()
     assert shepherd.run("after", "--issue", "5", "--node")["node"] is False
-    assert shepherd.run("leftovers") == {"nodes": [], "foreman": False}
+    assert shepherd.run("leftovers") == {"nodes": [], "foreman": False, "doctors": [], "playbooks": []}
 
 
-def test_a_foreman_that_only_started_the_doctor_does_not_hold_the_request(shepherd, monkeypatch):
+def test_the_script_starts_the_doctor_for_a_stop_and_the_playbook_for_a_request_it_has(shepherd, monkeypatch):
     shepherd.label("optimize")
     shepherd.asks(SCHEMA)
     shepherd.batch([], stage="bootstrap")
     shepherd.run("enter", "--event-name", "workflow_dispatch", "--actor", "aklr-shepherd[bot]")
-    assert [request["why"] for request in shepherd.handed(playbook=None)] == [["stopped"]]
+    assert shepherd.handed(playbook=None) == []
+    assert shepherd.run("leftovers") == {"nodes": [], "foreman": False, "doctors": [5], "playbooks": []}
+    assert shepherd.record()["doctor_at"]
     monkeypatch.setenv("GITHUB_RUN_ID", "901")
     shepherd.label("optimize")
-    assert [request["why"] for request in shepherd.handed(playbook=None)] == [["resumed"]]
+    assert shepherd.handed(playbook=None) == []
+    assert shepherd.run("leftovers") == {"nodes": [], "foreman": False, "doctors": [], "playbooks": [5]}
 
 
 def foremans(request, **fields):
-    return {"type": "answer_request", "issue": "5", "rev": str(request["rev"]), "message": "m", **fields}
+    return {"type": "answer_request", "issue": "5", "rev": str(request["rev"]), "comment": "m", **fields}
 
 
-def test_the_foreman_answers_a_request_no_workflow_does_and_none_a_playbook_has(shepherd):
+def test_the_foreman_answers_a_request_no_playbook_does_and_none_a_playbook_has(shepherd):
     shepherd.label("explain how a batch is named")
     (request,) = shepherd.handed(playbook=None)
     shepherd.answers(foremans(request, status="done"))
     record = shepherd.record()
-    assert (record["status"], record["message"], record["todo"]) == ("done", "m", [])
+    assert (record["status"], record["say"], record["todo"]) == ("done", ["m"], [])
     assert record["closed_at"] and record["playbook"] is None and "pass" not in record
     shepherd.label("optimize")
     shepherd.answer(status="idle", plan={"items": []})
     shepherd.label("optimize")
-    (request,) = shepherd.handed(playbook=None)
-    assert (request["why"], request["playbook"]) == (["resumed"], PLAYBOOK)
-    shepherd.answers(foremans(request, message="mine", status="done"))
+    assert shepherd.handed(playbook=None) == []
+    shepherd.answers(foremans(request, status="done"))
     record = shepherd.record()
-    assert (record["status"], record["message"], record["todo"]) == ("queued", "m", ["resumed"])
-    assert f"{PLAYBOOK}'s to answer" in record["refused"][-1]
+    assert (record["status"], record["todo"], record["closed_at"]) == ("queued", ["resumed"], None)
 
 
 def test_an_answer_counts_only_for_a_request_its_runs_agent_was_handed(shepherd, monkeypatch):
@@ -873,7 +885,7 @@ def test_results_are_judged_by_the_next_runs_agent_and_a_pull_request_is_recorde
     request = shepherd.answer(
         status="done",
         outcomes=[
-            {"campaign": "5-b1-c0", "outcome": "delivered-below-goal", "summary": "1.04x, goal 1.10x"},
+            {"campaign": "5-b1-c0", "outcome": "delivered-below-gate", "summary": "1.04x, goal 1.10x"},
             {"campaign": "5-b1-c1", "outcome": "no-gain", "summary": "no round kept"},
             {"campaign": "5-b1-c2", "outcome": "delivered"},
         ],
@@ -888,7 +900,7 @@ def test_results_are_judged_by_the_next_runs_agent_and_a_pull_request_is_recorde
     first, second, third = record["batches"][0]["campaigns"]
     assert (first.get("outcome"), first["proposed"], second["outcome"]) == (
         None,
-        "delivered-below-goal",
+        "delivered-below-gate",
         "no-gain",
     )
     assert third["outcome"] == "prepare-failed" and "5-b1-c2" in record["refused"][0]
@@ -900,7 +912,7 @@ def test_results_are_judged_by_the_next_runs_agent_and_a_pull_request_is_recorde
     assert shepherd.run("enter", "--event-name", "workflow_dispatch", "--actor", "alice")["due"] is False
     record = shepherd.record()
     first = record["batches"][0]["campaigns"][0]
-    assert (first["pr"], first["outcome"], first["pr_state"]) == (451, "delivered-below-goal", "OPEN")
+    assert (first["pr"], first["outcome"], first["pr_state"]) == (451, "delivered-below-gate", "OPEN")
     assert record["status"] == "done" and record["todo"] == []
     record["closed_at"] = None
     (shepherd.state / "requests/5.json").write_text(json.dumps(record))
@@ -908,7 +920,7 @@ def test_results_are_judged_by_the_next_runs_agent_and_a_pull_request_is_recorde
     assert not [call for call in shepherd.calls if call[:2] == ("pr", "edit")]
     shepherd.pulls[0]["state"] = "MERGED"
     merged = shepherd.run("enter", "--event-name", "pull_request", "--actor", "alice")
-    assert merged == {"due": True, "left": False, "requests": {"5": ["pulls"]}}
+    assert merged == {"due": False, "left": False, "requests": {}} and shepherd.record()["todo"] == ["pulls"]
     shepherd.calls.clear()
     shepherd.run("progress")
     comment = next(call for call in shepherd.calls if call[0] == "api")
@@ -941,27 +953,6 @@ def test_a_change_outside_the_workflows_paths_and_failed_checks_are_rejected(she
     assert [c["outcome"] for c in shepherd.record()["batches"][0]["campaigns"]] == ["rejected", "rejected"]
 
 
-def test_two_batches_in_a_row_that_delivered_nothing_ask_the_owner_before_a_third(shepherd):
-    shepherd.label("keep going")
-    shepherd.asks(SCHEMA)
-    shepherd.batch(["loop"])
-    shepherd.answer(
-        limits={"max_batches": 3},
-        outcomes=[{"campaign": "5-b1-c0", "outcome": "no-gain"}],
-        batch={"campaigns": [{"target": {"schema": OTHER, "points": None}, "mode": "new"}]},
-    )
-    assert shepherd.record()["asked"]["batches"][0]["batch"] == "5-b2"
-    shepherd.spur.script += [lambda: shepherd.returns(["loop"], batch="5-b2")]
-    shepherd.run("node", "--issue", "5")
-    shepherd.answer(
-        outcomes=[{"campaign": "5-b2-c0", "outcome": "no-gain"}],
-        batch={"campaigns": [{"target": {"schema": THIRD, "points": None}, "mode": "new"}]},
-    )
-    record = shepherd.record()
-    assert record["status"] == "needs-owner" and "delivered nothing" in record["alert"]
-    assert "asked" not in record and "delivered nothing" in record["refused"][0] and record["todo"] == []
-
-
 def test_closing_the_issue_ends_its_batch_and_the_agent_writes_the_summary_once_it_is_over(shepherd):
     shepherd.label("optimize")
     shepherd.asks(SCHEMA)
@@ -971,8 +962,9 @@ def test_closing_the_issue_ends_its_batch_and_the_agent_writes_the_summary_once_
     assert shepherd.spur.dropped == ["shp-r5"] and "node" not in shepherd.record()
     assert (
         shepherd.run("enter", "--event-name", "workflow_dispatch", "--actor", "aklr-shepherd[bot]")["due"]
-        is True
+        is False
     )
+    assert shepherd.run("leftovers")["playbooks"] == [5]
     request = shepherd.answer(
         status="done", batch={"campaigns": [{"target": {"schema": OTHER, "points": None}, "mode": "new"}]}
     )
@@ -1090,16 +1082,12 @@ def test_an_answer_that_leaves_the_request_waiting_for_nothing_stops_it(shepherd
     assert record["status"] == "needs-doctor" and "loop_hours" in record["alert"] and "asked" not in record
 
 
-def test_the_request_may_choose_its_limits_within_the_manuals(shepherd):
+def test_the_gates_budget_is_the_requests_limits(shepherd):
     shepherd.label("keep going, 4 hours each")
-    shepherd.answer(limits={"max_batches": 500, "loop_hours": 4}, plan={"items": []})
+    one = {"campaigns": [{"target": {"schema": SCHEMA, "points": None}, "mode": "new"}]}
+    shepherd.answer(gate=gate(SCHEMA, max_batches=20, loop_hours=4), batch=one)
     assert shepherd.record()["limits"] == {"max_batches": 20, "loop_hours": 4}
-
-
-def test_a_request_for_loops_too_short_to_run_a_round_gets_the_shortest_that_does(shepherd):
-    shepherd.label("one hour each")
-    shepherd.answer(limits={"loop_hours": 1}, plan={"items": []})
-    assert shepherd.record()["limits"]["loop_hours"] == 1.5
+    assert shepherd.record()["asked"]["batches"][0]["campaigns"][0]["spec"]["loop_hours"] == 4
 
 
 def test_an_answer_that_cannot_be_read_is_shown_to_the_owner_and_the_others_still_count(shepherd):
@@ -1156,14 +1144,14 @@ def test_an_answer_of_the_wrong_shape_changes_nothing_of_the_request(shepherd):
     rev = str(before["rev"])
     for field, value in (
         ("outcomes", '{"campaign": "5-b1-c0"}'),
-        ("limits", "3"),
+        ("gate", "3"),
         ("plan", "[]"),
         ("batch", "3"),
     ):
         shepherd.answers(
             {
                 "type": "answer_request", "issue": "5", "rev": rev, "message": "half",
-                "plan": '{"items": [{"target": "x"}]}', "limits": '{"max_batches": 20}', field: value,
+                "plan": '{"items": [{"target": "x"}]}', field: value,
             }
         )  # fmt: skip
         record = shepherd.record()
@@ -1360,15 +1348,16 @@ def test_a_stop_stays_the_doctors_until_a_verdict_and_is_started_once_an_hour_at
     shepherd.run("progress")
     shepherd.later(hours=2)
     enter = ("enter", "--event-name", "workflow_dispatch", "--actor", "aklr-shepherd[bot]")
-    assert shepherd.run(*enter)["due"] and shepherd.record()["status"] == "needs-doctor"
-    assert shepherd.handed(playbook=None)[0]["why"] == ["stopped"]
+    assert shepherd.run(*enter)["due"] is False and shepherd.record()["status"] == "needs-doctor"
+    assert shepherd.handed(playbook=None) == [] and shepherd.run("leftovers")["doctors"] == [5]
     shepherd.run("progress")
-    assert shepherd.record()["todo"] == ["stopped"] and shepherd.run(*enter)["due"] is False
+    assert shepherd.record()["todo"] == ["stopped"] and shepherd.run("leftovers")["doctors"] == []
     assert shepherd.run("after", "--issue", "5")["doctor"] is False
     shepherd.later(hours=2)
-    assert shepherd.run(*enter)["due"] is True
     assert shepherd.run("after", "--issue", "5")["doctor"] is True
     assert shepherd.run("after", "--issue", "5")["doctor"] is False
+    shepherd.later(hours=2)
+    assert shepherd.run("leftovers")["doctors"] == [5]
     shepherd.run("verdict", "--issue", "5", "--verdict", "needs-owner", "--message", "no")
     assert shepherd.record()["todo"] == [] and "doctor_at" not in shepherd.record()
 
@@ -1412,8 +1401,8 @@ def test_node_hours_count_the_time_nodes_were_held_and_start_over_when_the_owner
     record = shepherd.record()
     assert record["status"] == "queued" and len(shepherd.spur.nodes) == 2
     assert 0 < record["node"]["used_minutes"] < 60
-    shepherd.answer(outcomes=[{"campaign": "5-b2-c0", "outcome": "no-gain", "summary": "s"}])
-    assert shepherd.record()["status"] == "needs-owner"
+    shepherd.answer(outcomes=[{"campaign": "5-b2-c0", "outcome": "no-gain", "summary": "s"}], status="idle")
+    assert shepherd.record()["status"] == "idle"
     shepherd.label("optimize")
     assert shepherd.record()["node"]["used_minutes"] == 0
 
@@ -1643,74 +1632,44 @@ def test_batches_asked_for_while_the_login_node_is_not_reached_are_all_created_o
     assert not record["batches"][1].get("ended_at") and record["status"] == "running"
 
 
-def passes(shepherd, monkeypatch, run, *titles, earlier=()):
+def passes(shepherd, monkeypatch, run):
     monkeypatch.setenv("GITHUB_RUN_ID", run)
-    before = shepherd.module.stamp().replace("+00:00", "Z")
     shepherd.later(minutes=1)
-    shepherd.began[0] = shepherd.module.stamp().replace("+00:00", "Z")
     shepherd.run("enter", "--event-name", "workflow_dispatch", "--actor", "aklr-shepherd[bot]")
     handed = shepherd.handed(playbook=None)
-    shepherd.later(minutes=1)
-    at = shepherd.module.stamp().replace("+00:00", "Z")
-    listed = [(title, at) for title in titles] + [(title, before) for title in earlier]
-    shepherd.runs[:] = [
-        {"displayTitle": title, "createdAt": made, "workflowName": title.split(" #")[0]} if title else None
-        for title, made in listed
-    ]
     left = shepherd.run("leftovers")
     shepherd.run("progress")
     return handed, left
 
 
-def test_a_request_the_foremans_agent_neither_started_nor_answered_gets_another_pass_then_the_doctor(
+NOTHING = {"nodes": [], "foreman": False, "doctors": [], "playbooks": []}
+
+
+def test_a_request_the_foremans_agent_left_unanswered_gets_another_pass_then_the_doctor(
     shepherd, monkeypatch
 ):
     shepherd.label("explain how a batch is named")
     for run, unanswered in (("901", 1), ("902", 2)):
         handed, left = passes(shepherd, monkeypatch, run)
-        assert [request["issue"] for request in handed] == [5]
-        assert left == {"nodes": [], "foreman": True}
+        assert [request["issue"] for request in handed] == [5] and left == {**NOTHING, "foreman": True}
         record = shepherd.record()
         assert (record["status"], record["unanswered"]) == ("queued", unanswered) and "pass" not in record
     handed, left = passes(shepherd, monkeypatch, "903")
     record = shepherd.record()
-    assert left == {"nodes": [], "foreman": True} and record["todo"] == ["stopped"]
+    assert left == {**NOTHING, "foreman": True, "doctors": [5]} and record["todo"] == ["stopped"]
     assert record["status"] == "needs-doctor" and "unanswered 3 times" in record["alert"]
     assert any("--add-label" in call and "shepherd:needs-doctor" in call for call in shepherd.calls)
     handed, left = passes(shepherd, monkeypatch, "904")
-    assert [request["why"] for request in handed] == [["stopped"]] and left == {"nodes": [], "foreman": False}
+    assert handed == [] and left == NOTHING
 
 
-def test_a_request_the_foreman_started_a_workflow_for_or_answered_gets_no_other_pass(shepherd, monkeypatch):
-    shepherd.label("optimize")
-    started = f"{PLAYBOOK} #5"
-    handed, left = passes(shepherd, monkeypatch, "901", started)
-    assert left == {"nodes": [], "foreman": False} and shepherd.record()["unanswered"] == 0
-    others = ("diagnose-stops", f"{PLAYBOOK} #6", f"{PLAYBOOK} #55")
-    assert passes(shepherd, monkeypatch, "902", *others)[1] == {"nodes": [], "foreman": True}
-    assert shepherd.record()["unanswered"] == 1
-    assert passes(shepherd, monkeypatch, "903", earlier=[started])[1] == {"nodes": [], "foreman": True}
-    assert shepherd.record()["unanswered"] == 2
-    assert passes(shepherd, monkeypatch, "904", None)[1] == {"nodes": [], "foreman": False}
-    assert shepherd.record()["unanswered"] == 2 and shepherd.record()["status"] == "queued"
-    monkeypatch.setenv("GITHUB_RUN_ID", "905")
+def test_a_request_the_foreman_answered_gets_no_other_pass(shepherd, monkeypatch):
     shepherd.label("explain how a batch is named")
+    monkeypatch.setenv("GITHUB_RUN_ID", "905")
+    shepherd.run("observe")
     (request,) = shepherd.handed(playbook=None)
     shepherd.answers(foremans(request, status="done"))
-    assert shepherd.run("leftovers") == {"nodes": [], "foreman": False}
-
-
-def test_a_run_another_workflow_named_after_a_commit_is_not_a_run_started_for_a_request(
-    shepherd, monkeypatch
-):
-    shepherd.label("optimize")
-    monkeypatch.setenv("GITHUB_RUN_ID", "901")
-    shepherd.run("enter", "--event-name", "workflow_dispatch", "--actor", "aklr-shepherd[bot]")
-    shepherd.handed(playbook=None)
-    shepherd.later(minutes=1)
-    at = shepherd.module.stamp().replace("+00:00", "Z")
-    shepherd.runs[:] = [{"displayTitle": "fix the gate #5", "createdAt": at, "workflowName": "shepherd-spur"}]
-    assert shepherd.run("leftovers") == {"nodes": [], "foreman": True}
+    assert shepherd.run("leftovers") == NOTHING
 
 
 def test_a_workers_line_that_names_a_marker_does_not_end_its_batch(shepherd):
@@ -1933,3 +1892,419 @@ def test_a_batch_no_job_sent_yet_is_not_sent_once_its_request_is_closed(shepherd
     shepherd.run("node", "--issue", "5")
     batch = shepherd.record()["batches"][0]
     assert not sent and batch["ended"] == "the request was stopped" and "unsent" not in batch
+
+
+def limits():
+    import yaml
+
+    return yaml.safe_load((ROOT / "RESOURCES.md").read_text().split("\n---\n")[0])["limits"]
+
+
+def foreman_says(shepherd, **fields):
+    shepherd.run("observe")
+    (request,) = shepherd.handed(playbook=None)
+    shepherd.answers({"type": "answer_request", "issue": "5", "rev": str(request["rev"]), **fields})
+    return request
+
+
+def comments(shepherd):
+    return [
+        part[5:]
+        for call in shepherd.calls
+        if call[:2] == ("api", "repos/o/r/issues/5/comments")
+        for part in call
+        if part.startswith("body=") and not part.startswith("body=**shepherd")
+    ]
+
+
+def test_the_foreman_routes_by_a_playbooks_name_and_the_script_only_checks_that_it_is_one(shepherd):
+    shepherd.label("make kimi-k3's GEMMs 20% faster")
+    foreman_says(shepherd, playbook="make-it-fast", comment="I'll hand this to make-it-fast.")
+    record = shepherd.record()
+    assert record["playbook"] is None and record["todo"] == ["new"]
+    assert "not a playbook" in record["refused"][-1] and PLAYBOOK in record["refused"][-1]
+    said = "This is kernel work, so I've handed it to optimize-and-deliver-kernels."
+    foreman_says(shepherd, playbook=PLAYBOOK, comment=said)
+    record = shepherd.record()
+    assert (record["playbook"], record["todo"], record["refused"]) == (PLAYBOOK, ["new"], [])
+    assert shepherd.run("leftovers")["playbooks"] == [5]
+    assert shepherd.run("leftovers")["playbooks"] == []
+    shepherd.run("start", "--playbook", "5")
+    run = ("workflow", "run", f"{PLAYBOOK}.lock.yml", "--repo", "o/r", "--ref", "main", "-f", "issue=5")
+    assert run in shepherd.calls
+    shepherd.run("progress")
+    assert comments(shepherd) == [said]
+    shepherd.run("progress")
+    assert comments(shepherd) == [said]
+    shepherd.run("observe")
+    assert shepherd.handed(playbook=None) == []
+    shepherd.run("observe", "--issue", "5")
+    assert [request["why"] for request in shepherd.handed()] == [["new"]]
+    assert "dispatched_at" not in shepherd.record()
+
+
+def test_with_no_playbook_for_a_request_the_foreman_says_so_and_what_it_does_instead(shepherd):
+    shepherd.label("how many GPUs does a batch take?")
+    foreman_says(shepherd, comment="No playbook does this; it's a question, so here's the answer.")
+    assert "status" in shepherd.record()["refused"][-1] and shepherd.record()["todo"] == ["new"]
+    said = "No playbook does this; it's a question, so here's the answer: eight."
+    foreman_says(shepherd, comment=said, status="done")
+    record = shepherd.record()
+    assert (record["status"], record["todo"], record["playbook"]) == ("done", [], None)
+    assert shepherd.run("leftovers")["playbooks"] == []
+    shepherd.run("progress")
+    assert comments(shepherd) == [said]
+
+
+def test_a_playbook_hands_a_request_that_is_not_its_work_back_to_the_foreman(shepherd):
+    shepherd.label("review my pull request")
+    foreman_says(shepherd, playbook=PLAYBOOK, comment="Handed to the kernel playbook.")
+    shepherd.answer(status="reroute", message="This asks for a review, not for a kernel.")
+    record = shepherd.record()
+    assert (record["playbook"], record["todo"], record["status"]) == (None, ["rerouted"], "queued")
+    assert record["returned_by"] == [
+        {"playbook": PLAYBOOK, "why": "This asks for a review, not for a kernel."}
+    ]
+    assert shepherd.run("after", "--issue", "5")["foreman"] is True
+    shepherd.run("observe")
+    (request,) = shepherd.handed(playbook=None)
+    assert request["why"] == ["rerouted"] and request["returned_by"][0]["playbook"] == PLAYBOOK
+
+
+def test_a_playbook_with_a_batch_queued_keeps_its_request(shepherd):
+    shepherd.label("optimize")
+    one = {"campaigns": [{"target": {"schema": SCHEMA, "points": None}, "mode": "new"}]}
+    shepherd.answer(limits={"max_batches": 2}, batch=[one, one])
+    shepherd.batch(["loop"])
+    shepherd.answer(status="reroute", message="not mine")
+    record = shepherd.record()
+    assert record["playbook"] == PLAYBOOK and "reroute" in record["refused"][0]
+
+
+@pytest.mark.parametrize(
+    "change, why",
+    [
+        (lambda given: given["rows"][0].update(metric="latency"), "performance latency"),
+        (lambda given: given["rows"][0].update(op="exceeds"), "exceeds"),
+        (lambda given: given["rows"][0].update(value="fast"), "value"),
+        (lambda given: given["rows"][0].update(value=True), "value"),
+        (lambda given: given["rows"].clear(), "rows"),
+        (lambda given: given["rows"][0].update(note="x"), "kind, metric, op, value"),
+        (lambda given: given.update(budget={"max_batches": 50}), "max_batches"),
+        (lambda given: given.update(budget={"loop_hours": 1}), "loop_hours"),
+        (lambda given: given["targets"].append({"schema": "aklr/x.json", "points": None}), "schema path"),
+        (lambda given: given["targets"].clear(), "targets"),
+        (lambda given: given.update(goal="fast"), "holds only"),
+    ],
+)
+def test_a_gate_off_the_playbooks_declaration_or_over_the_policy_is_returned_with_its_reasons(
+    shepherd, change, why
+):
+    shepherd.label(f"make {SCHEMA} 20% faster")
+    given = gate(SCHEMA, value=1.2)
+    change(given)
+    campaigns = [{"target": {"schema": SCHEMA, "points": None}, "mode": "new"}]
+    shepherd.answer(plan={"items": []}, gate=given, batch={"campaigns": campaigns})
+    record = shepherd.record()
+    assert record["gate"] is None and "asked" not in record and record["refused"][0].startswith("gate: ")
+    assert any(why in refused for refused in record["refused"]), record["refused"]
+    assert (record["status"], record["todo"]) == ("queued", ["gate"])
+    assert shepherd.run("observe", "--issue", "5")["due"] is True
+    (request,) = shepherd.handed()
+    assert request["why"] == ["gate"] and request["refused"] == record["refused"]
+
+
+def test_a_gate_names_targets_that_are_on_main(shepherd):
+    shepherd.label("optimize")
+    shepherd.missing.add(OTHER)
+    shepherd.answer(gate=gate(SCHEMA, OTHER))
+    assert shepherd.record()["gate"] is None and "not on main" in shepherd.record()["refused"][0]
+
+
+def test_an_agent_whose_gate_is_refused_three_times_is_the_doctors(shepherd):
+    shepherd.label("optimize")
+    for _ in range(3):
+        shepherd.answer(gate={"targets": [], "rows": []})
+    record = shepherd.record()
+    assert record["status"] == "needs-doctor" and "gate" in record["alert"]
+
+
+def test_the_kernel_playbooks_gate_holds_its_targets_rows_and_budget_and_every_spec_runs_against_it(shepherd):
+    shepherd.label(f"make {SCHEMA} 20% faster, two batches of three hours at most")
+    said = "I'll call this done when every Point of gemm_a is at least 1.2x faster."
+    one = {"campaigns": [{"target": {"schema": SCHEMA, "points": None}, "mode": "new"}]}
+    shepherd.answer(gate=gate(SCHEMA, value=1.2, max_batches=2, loop_hours=3), comment=said, batch=one)
+    record = shepherd.record()
+    assert record["gate"]["rows"] == [{**ROW, "value": 1.2}] and record["refused"] == []
+    assert record["limits"] == {"max_batches": 2, "loop_hours": 3}
+    shepherd.run("progress")
+    assert comments(shepherd) == [said]
+    (campaign,) = record["asked"]["batches"][0]["campaigns"]
+    spec = campaign["spec"]
+    assert spec["gate"] == [{**ROW, "value": 1.2}] and spec["loop_hours"] == 3
+    assert spec["plateau_rounds"] == limits()["plateau_rounds"]
+    assert "goal" not in spec and "brief" not in spec
+    shepherd.batch(["loop"])
+    shepherd.answer(
+        gate=gate(OTHER), outcomes=[{"campaign": "5-b1-c0", "outcome": "no-gain", "summary": "-"}]
+    )
+    record = shepherd.record()
+    assert "has its gate" in record["refused"][0] and record["gate"]["targets"][0]["schema"] == SCHEMA
+    (request,) = shepherd.inbox()["requests"]
+    assert request["gate"]["targets"] == [{"schema": SCHEMA, "points": None}]
+    assert request["missed"] == [{"target": {"schema": SCHEMA, "points": None}, "missed": 0}]
+
+
+def test_a_spec_runs_a_target_of_the_gate(shepherd):
+    shepherd.label("optimize")
+    other = {"campaigns": [{"target": {"schema": OTHER, "points": None}, "mode": "new"}]}
+    shepherd.answer(gate=gate(SCHEMA), batch=other)
+    assert "asked" not in shepherd.record() and "not a target of the gate" in shepherd.record()["refused"][0]
+
+
+def test_a_target_that_missed_its_gate_is_reworked_up_to_the_limit_and_then_stops_without_the_doctor(
+    shepherd,
+):
+    shepherd.label(f"make {SCHEMA} 20% faster")
+    reworks = limits()["reworks"]
+    one = {"campaigns": [{"target": {"schema": SCHEMA, "points": None}, "mode": "new"}]}
+    shepherd.answer(gate=gate(SCHEMA, value=1.2, max_batches=20), batch=one)
+    for n in range(1, reworks + 3):
+        shepherd.batch(["loop"], batch=f"5-b{n}", ended="crashed" if n == 1 else "plateau")
+        missed = [{"campaign": f"5-b{n}-c0", "outcome": "no-gain", "summary": "1.08x at best"}]
+        shepherd.answer(outcomes=missed, batch=one)
+        record = shepherd.record()
+        if n < reworks + 2:
+            assert record["refused"] == [] and len(record["asked"]["batches"]) == 1, n
+    assert "asked" not in record and f"missed its gate {reworks + 1} times" in record["refused"][0]
+    assert (record["status"], record["todo"]) == ("queued", ["limit"]) and not record.get("alert")
+
+
+def test_a_request_routed_to_the_doctor_is_settled_by_the_doctors_verdict(shepherd):
+    shepherd.label("why did the request of #4 stop?")
+    foreman_says(
+        shepherd, playbook="diagnose-stops", comment="That's a stop to diagnose: I've asked the doctor."
+    )
+    assert shepherd.run("leftovers")["playbooks"] == [5]
+    shepherd.run("start", "--playbook", "5")
+    run = ("workflow", "run", "diagnose-stops.lock.yml", "--repo", "o/r", "--ref", "main", "-f", "issue=5")
+    assert run in shepherd.calls
+    said = shepherd.run("verdict", "--issue", "5", "--verdict", "done", "--message", "Its node was lost.")
+    record = shepherd.record()
+    assert (said["verdict"], record["status"], record["todo"]) == ("done", "done", [])
+
+
+def just(target=None):
+    return {"campaigns": [{"target": target or {"schema": SCHEMA, "points": None}, "mode": "new"}]}
+
+
+def test_at_the_default_budget_a_missed_target_is_reworked_up_to_the_limit_and_the_request_goes_idle(
+    shepherd,
+):
+    shepherd.label(f"make {SCHEMA} 20% faster")
+    reworks = limits()["reworks"]
+    shepherd.answer(gate=gate(SCHEMA, value=1.2), batch=just())
+    for n in range(1, reworks + 2):
+        shepherd.batch(["loop"], batch=f"5-b{n}", ended="plateau")
+        shepherd.answer(
+            outcomes=[{"campaign": f"5-b{n}-c0", "outcome": "no-gain", "summary": "1.1x"}], batch=just()
+        )
+        record = shepherd.record()
+        if n <= reworks:
+            assert record["refused"] == [] and len(record["asked"]["batches"]) == 1, (n, record["refused"])
+    assert "asked" not in record and f"missed its gate {reworks + 1} times" in record["refused"][0]
+    assert (record["status"], record["todo"]) == ("queued", ["limit"]) and not record.get("alert")
+
+
+def test_a_comment_is_posted_once_whichever_job_publishes_it(shepherd):
+    shepherd.label("optimize")
+    shepherd.asks(SCHEMA)
+    shepherd.run("after", "--issue", "5", "--node")
+    shepherd.run("progress")
+    assert comments(shepherd) == [GATED]
+
+
+def test_a_round_delivered_below_the_gate_is_a_miss_before_its_pull_request_appears(shepherd):
+    shepherd.label(f"make {SCHEMA} 20% faster")
+    shepherd.answer(gate=gate(SCHEMA, value=1.2), batch=just())
+    shepherd.batch(["validated"], ended="plateau")
+    below = {"campaign": "5-b1-c0", "outcome": "delivered-below-gate", "summary": "1.1x"}
+    shepherd.answer(outcomes=[below], batch=just())
+    shepherd.batch(["loop"], batch="5-b2", ended="plateau")
+    request = shepherd.answer(outcomes=[{"campaign": "5-b2-c0", "outcome": "no-gain", "summary": "-"}])
+    assert request["missed"] == [{"target": {"schema": SCHEMA, "points": None}, "missed": 1}]
+
+
+def test_reworks_are_counted_per_target_with_its_points(shepherd):
+    shepherd.label(f"make {SCHEMA} 20% faster, small and large M apart")
+    small, large = ({"schema": SCHEMA, "points": [{"m": m}]} for m in (1, 512))
+    both = {"campaigns": [{"target": small, "mode": "new"}, {"target": large, "mode": "new"}]}
+    shepherd.answer(gate=gate(SCHEMA, value=1.2), batch=both)
+    for n in (1, 2):
+        shepherd.batch(["loop", "loop"], batch=f"5-b{n}", ended="plateau")
+        missed = [{"campaign": f"5-b{n}-c{c}", "outcome": "no-gain", "summary": "-"} for c in (0, 1)]
+        shepherd.answer(outcomes=missed, batch=both)
+        assert shepherd.record()["refused"] == [], n
+
+
+def test_an_answer_that_hands_the_request_back_asks_for_no_batch(shepherd):
+    shepherd.label("optimize")
+    shepherd.run("observe", "--issue", "5")
+    shepherd.answer(gate=gate(SCHEMA), batch=just(), status="reroute", message="not mine")
+    record = shepherd.record()
+    assert "asked" not in record and record["gate"] is None and record["playbook"] == PLAYBOOK
+    assert "reroute" in record["refused"][-1] and record["todo"] == ["new"]
+
+
+def test_a_request_routed_to_the_doctor_whose_verdict_is_retry_goes_to_its_owner(shepherd):
+    shepherd.label("why did the request of #4 stop?")
+    foreman_says(shepherd, playbook="diagnose-stops", comment="I've asked the doctor.")
+    said = shepherd.run("verdict", "--issue", "5", "--verdict", "retry", "--message", "a flake")
+    record = shepherd.record()
+    assert (said["verdict"], record["status"], record["todo"]) == ("retry", "needs-owner", [])
+    assert "retry" in record["alert"]
+
+
+def test_an_accepted_gate_comes_with_its_comment(shepherd):
+    shepherd.label("optimize")
+    shepherd.answer(gate=gate(SCHEMA), comment="", batch=just())
+    record = shepherd.record()
+    assert record["gate"] is None and "comment" in record["refused"][0] and record["todo"] == ["gate"]
+
+
+def test_a_knowledge_pull_request_is_in_the_table_and_counts_as_open_without_a_label(shepherd):
+    shepherd.label("optimize")
+    shepherd.asks(SCHEMA)
+    shepherd.batch(["loop"])
+    shepherd.answer(outcomes=[{"campaign": "5-b1-c0", "outcome": "no-gain", "summary": "-"}], status="idle")
+    pull = {"number": 77, "state": "OPEN", "isDraft": True, "url": "u", "statusCheckRollup": []}
+    shepherd.pulls.append(pull | {"body": "learned\nshepherd-knowledge: 5-b1-c0\nRefs #5"} | OURS)
+    shepherd.run("observe")
+    campaign = shepherd.record()["batches"][0]["campaigns"][0]
+    assert (campaign["outcome"], campaign["knowledge_pr"], campaign["knowledge_pr_state"]) == (
+        "no-gain",
+        77,
+        "OPEN",
+    )
+    assert not [call for call in shepherd.calls if call[1:2] == ("repos/o/r/issues/77/labels",)]
+    shepherd.calls.clear()
+    shepherd.run("progress")
+    bodies = [part for call in shepherd.calls for part in call if part.startswith("body=**shepherd")]
+    assert any("#77 (knowledge, open" in body for body in bodies)
+    assert shepherd.module.Shepherd.opened(shepherd.record()) == 1
+
+
+def test_a_rework_batch_whose_loops_all_crashed_counts_against_the_requests_batches(shepherd):
+    shepherd.label(f"make {SCHEMA} 20% faster")
+    shepherd.answer(gate=gate(SCHEMA, value=1.2), batch=just())
+    shepherd.batch(["loop"], ended="plateau")
+    shepherd.answer(outcomes=[{"campaign": "5-b1-c0", "outcome": "no-gain", "summary": "-"}], batch=just())
+    assert shepherd.record()["refused"] == []
+    shepherd.batch(["loop"], batch="5-b2", ended="crashed")
+    shepherd.answer(outcomes=[{"campaign": "5-b2-c0", "outcome": "no-gain", "summary": "-"}], batch=just())
+    record = shepherd.record()
+    assert (
+        "asked" not in record
+        and "crashed" in record["refused"][0]
+        and "no batch left" in record["refused"][0]
+    )
+
+
+def test_at_the_rework_limit_the_agent_gets_one_more_pass_to_say_why_it_stopped(shepherd):
+    shepherd.label(f"make {SCHEMA} 20% faster")
+    reworks = limits()["reworks"]
+    shepherd.answer(gate=gate(SCHEMA, value=1.2), batch=just())
+    for n in range(1, reworks + 2):
+        shepherd.batch(["loop"], batch=f"5-b{n}", ended="plateau")
+        missed = [{"campaign": f"5-b{n}-c0", "outcome": "no-gain", "summary": "-"}]
+        shepherd.answer(outcomes=missed, batch=just(), comment=f"running it again ({n})")
+    shepherd.run("progress")
+    record = shepherd.record()
+    assert record["todo"] == ["limit"] and record["status"] == "queued"
+    assert f"running it again ({reworks + 1})" not in comments(shepherd)
+    request = shepherd.answer(batch=just(), status="idle", comment="It stopped at 1.1x: the loop plateaued.")
+    assert request["why"] == ["limit"]
+    shepherd.run("progress")
+    record = shepherd.record()
+    assert (record["status"], record["todo"]) == ("idle", [])
+    assert comments(shepherd)[-1] == "It stopped at 1.1x: the loop plateaued."
+
+
+def test_a_returned_gate_posts_no_comment_and_the_accepted_one_posts_it_once(shepherd):
+    shepherd.label("optimize")
+    shepherd.answer(gate=gate(SCHEMA, value=0), batch=just())
+    shepherd.run("progress")
+    assert shepherd.record()["todo"] == ["gate"] and comments(shepherd) == []
+    shepherd.answer(gate=gate(SCHEMA), batch=just())
+    shepherd.run("progress")
+    assert comments(shepherd) == [GATED]
+
+
+def test_a_targets_points_in_another_order_are_the_same_target(shepherd):
+    shepherd.label(f"make {SCHEMA} 20% faster at m 1 and 2")
+    one, two = {"m": 1}, {"m": 2}
+    shepherd.answer(gate=gate(SCHEMA, value=1.2), batch=just({"schema": SCHEMA, "points": [one, two]}))
+    shepherd.batch(["loop"], ended="plateau")
+    missed = [{"campaign": "5-b1-c0", "outcome": "no-gain", "summary": "-"}]
+    shepherd.answer(outcomes=missed, batch=just({"schema": SCHEMA, "points": [two, one]}))
+    assert shepherd.record()["refused"] == []
+
+
+def test_a_round_below_the_gate_is_held_without_a_pull_request_and_delivered_later_from_its_files(shepherd):
+    shepherd.label(f"make {SCHEMA} 20% faster")
+    shepherd.answer(gate=gate(SCHEMA, value=1.2), batch=just())
+    shepherd.batch(["validated"], ended="plateau")
+    held = {"campaign": "5-b1-c0", "outcome": "below-gate", "summary": "1.1x"}
+    shepherd.answer(outcomes=[held], batch=just())
+    campaign = shepherd.record()["batches"][0]["campaigns"][0]
+    assert (campaign["outcome"], campaign.get("proposed"), campaign.get("proposed_at")) == (
+        "below-gate",
+        None,
+        None,
+    )
+    shepherd.batch(["loop"], batch="5-b2", ended="crashed")
+    request = shepherd.answer(
+        outcomes=[
+            {"campaign": "5-b2-c0", "outcome": "no-gain", "summary": "-"},
+            {"campaign": "5-b1-c0", "outcome": "delivered-below-gate", "summary": "1.1x"},
+        ]
+    )
+    assert [batch["files"] for batch in request["batches"]] == ["5-b1", "5-b2"]
+    record = shepherd.record()
+    assert (
+        record["refused"] == [] and record["batches"][0]["campaigns"][0]["proposed"] == "delivered-below-gate"
+    )
+    assert request["missed"] == [{"target": {"schema": SCHEMA, "points": None}, "missed": 1}]
+
+
+def test_a_rework_starts_from_the_targets_latest_validated_round(shepherd):
+    shepherd.label(f"make {SCHEMA} 20% faster")
+    shepherd.answer(gate=gate(SCHEMA, value=1.2), batch=just())
+    assert shepherd.record()["asked"]["batches"][0]["campaigns"][0]["spec"]["start_from"] is None
+    shepherd.batch(["validated"], ended="plateau")
+    held = {"campaign": "5-b1-c0", "outcome": "below-gate", "summary": "1.1x"}
+    shepherd.answer(outcomes=[held], batch=just())
+    spec = shepherd.record()["asked"]["batches"][0]["campaigns"][0]["spec"]
+    assert spec["start_from"] == {"id": "5-b1-c0", "main_sha": MAIN}
+    shepherd.batch(["loop"], batch="5-b2", ended="plateau")
+    shepherd.answer(outcomes=[{"campaign": "5-b2-c0", "outcome": "no-gain", "summary": "-"}], batch=just())
+    spec = shepherd.record()["asked"]["batches"][0]["campaigns"][0]["spec"]
+    assert spec["start_from"] == {"id": "5-b1-c0", "main_sha": MAIN}
+
+
+def test_a_comment_whose_answer_hit_the_rework_limit_is_handed_to_the_limit_pass(shepherd):
+    shepherd.label(f"make {SCHEMA} and {OTHER} 20% faster")
+    reworks = limits()["reworks"]
+    first, second = ({"schema": schema, "points": None} for schema in (SCHEMA, OTHER))
+    shepherd.answer(gate=gate(SCHEMA, OTHER, value=1.2, max_batches=2), batch=[just(first), just(second)])
+    for n in range(1, reworks + 2):
+        missed = []
+        for batch in (2 * n - 1, 2 * n):
+            shepherd.batch(["loop"], batch=f"5-b{batch}", ended="plateau")
+            missed.append({"campaign": f"5-b{batch}-c0", "outcome": "no-gain", "summary": "-"})
+        shepherd.answer(outcomes=missed, batch=[just(first), just(second)], comment=f"round {n}")
+    record = shepherd.record()
+    assert record["todo"] == ["limit"] and record["unposted"] == f"round {reworks + 1}"
+    request = shepherd.answer(status="idle", comment="both stopped")
+    assert request["unposted"] == f"round {reworks + 1}"
+    assert shepherd.record().get("unposted") is None

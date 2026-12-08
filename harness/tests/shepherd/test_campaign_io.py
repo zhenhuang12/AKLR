@@ -24,7 +24,8 @@ def spec(tmp_path, **more):
         "backend": "flydsl",
         "loop_hours": 1.5,
         "model": "claude-opus-5-5",
-        "goal": {"kind": "speedup", "value": 1.2},
+        "gate": [{"kind": "performance", "metric": "speedup", "op": "at_least", "value": 1.2}],
+        "plateau_rounds": 3,
         **more,
     }
     (tmp_path / "spec.json").write_text(json.dumps(value))
@@ -123,6 +124,54 @@ def test_the_result_is_the_stage_the_files_show(tmp_path):
     assert result()["stage"] == "validated"
     steps(("prepare", 0), ("agent", 0), ("export-check", 0), ("validate", 1), ("stress", 0))
     assert (result()["stage"], result()["checks"]["validate"]) == ("finalize", 1)
+
+
+def test_the_result_says_why_the_loop_ended_and_a_commit_of_knowledge_alone_delivers_no_kernel(tmp_path):
+    root, git = clone(tmp_path)
+    base = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    run_dir = tmp_path / "run"
+    (run_dir / "task").mkdir(parents=True)
+    (run_dir / "stages.jsonl").write_text(json.dumps({"stage": "prepare", "exit_code": 0}))
+    (run_dir / "task/forge_loop.log").write_text("round 4: no gain\n")
+
+    def result():
+        return json.loads(run("result", spec(tmp_path), run_dir, root, base))
+
+    assert result()["ended"] is None
+    (run_dir / "ended").write_text("plateau\n")
+    assert result()["ended"] == "plateau"
+    (run_dir / "ended").write_text("tired")
+    assert result()["ended"] is None
+    page = root / "harness/skills/kernel-optimization-book/flydsl/split_k.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("split-K pays below m=64\n")
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "knowledge"], check=True)
+    learned = result()
+    head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    assert (learned["stage"], learned["knowledge_commit"]) == ("loop", head)
+    assert learned["changed_files"] == ["harness/skills/kernel-optimization-book/flydsl/split_k.md"]
+    assert learned["gate"] == [{"kind": "performance", "metric": "speedup", "op": "at_least", "value": 1.2}]
+    assert "goal" not in learned
+    (root / SCHEMA).with_name("kernel.py").write_text("# new\n")
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "kernel"], check=True)
+    rejected = result()
+    assert (rejected["stage"], rejected["knowledge_commit"]) == ("finalize", head)
+
+
+def test_a_loop_that_ended_without_saying_why_used_its_hours(tmp_path):
+    root, git = clone(tmp_path)
+    base = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    run_dir = tmp_path / "run"
+    (run_dir / "task").mkdir(parents=True)
+    (run_dir / "task/forge_loop.log").write_text("round 3\n")
+    steps = [{"stage": "prepare", "exit_code": 0}, {"stage": "agent", "exit_code": 124}]
+    (run_dir / "stages.jsonl").write_text("\n".join(map(json.dumps, steps)))
+    assert json.loads(run("result", spec(tmp_path), run_dir, root, base))["ended"] is None
+    steps[1]["exit_code"] = 0
+    (run_dir / "stages.jsonl").write_text("\n".join(map(json.dumps, steps)))
+    assert json.loads(run("result", spec(tmp_path), run_dir, root, base))["ended"] == "hours"
 
 
 def test_a_campaign_goes_on_from_the_step_its_last_node_left_it_in(tmp_path):
@@ -288,3 +337,39 @@ def test_unpack_reads_the_markers_of_whole_lines_and_not_what_a_worker_printed_o
     assert json.loads(run("unpack", tmp_path / "log.txt", tmp_path / "got"))["files"] == ["file"]
     (tmp_path / "log.json").write_text(json.dumps({"logs": lines}))
     assert json.loads(run("unpack", tmp_path / "log.json", tmp_path / "again"))["files"] == ["file"]
+
+
+def test_a_rework_goes_on_from_the_earlier_rounds_commits_and_starts_from_its_kernel(tmp_path):
+    root, git = clone(tmp_path)
+    base = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    earlier, new = tmp_path / "earlier", tmp_path / "new"
+    for path in (earlier, new):
+        subprocess.run(["git", "clone", "-q", str(root), str(path)], check=True)
+    book = earlier / "harness/skills/kernel-optimization-book/learned.md"
+    book.parent.mkdir(parents=True)
+    book.write_text("learned\n")
+    kept = [*git[:2], str(earlier), *git[3:]]
+    subprocess.run([*kept, "add", "."], check=True)
+    subprocess.run([*kept, "commit", "-qm", "docs"], check=True)
+    schema = json.loads((earlier / SCHEMA).read_text()) | {"kernel": {"sources": ["kernel.py"]}}
+    (earlier / SCHEMA).write_text(json.dumps(schema))
+    (earlier / SCHEMA).with_name("kernel.py").write_text("# round one\n")
+    subprocess.run([*kept, "add", "."], check=True)
+    subprocess.run([*kept, "commit", "-qm", "feat"], check=True)
+
+    assert run("carry", new, earlier, base).strip() == "carried 2 commits"
+    log = subprocess.run(
+        ["git", "-C", str(new), "log", "--format=%s", f"{base}..HEAD"], capture_output=True, text=True
+    )
+    assert log.stdout.split() == ["feat", "docs"]
+    rework = spec(tmp_path, start_from={"id": "5-b1-c0", "main_sha": base})
+    path = Path(run("schema", rework, new, tmp_path / "t").strip())
+    assert json.loads(path.read_text())["kernel"]["sources"] == []
+    assert (tmp_path / "t/starting_kernel/kernel.py").read_text() == "# round one\n"
+    assert run("env", rework).splitlines()[-2:] == ["START_FROM=5-b1-c0", f"START_BASE={base}"]
+
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(root), str(other)], check=True)
+    assert run("carry", other, tmp_path / "gone", base).strip().startswith("from main:")
+    head = subprocess.run(["git", "-C", str(other), "rev-parse", "HEAD"], capture_output=True, text=True)
+    assert head.stdout.strip() == base

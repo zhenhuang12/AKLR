@@ -20,8 +20,9 @@ def source(name):
     front, prompt = (SHEPHERD / f"workflows/{name}.md").read_text().removeprefix("---\n").split("\n---\n", 1)
     front = yaml.safe_load(front)
     for path in front.get("imports", []):
-        shared = (SHEPHERD / "workflows" / path).read_text().removeprefix("---\n").split("\n---", 1)[0]
-        for key, value in yaml.safe_load(shared).items():
+        text = (SHEPHERD / "workflows" / path).read_text()
+        shared = text.removeprefix("---\n").split("\n---", 1)[0] if text.startswith("---\n") else ""
+        for key, value in (yaml.safe_load(shared) or {}).items():
             front[key] = (
                 {**value, **front[key]} if isinstance(front.get(key), dict) else front.get(key, value)
             )
@@ -129,11 +130,52 @@ def test_spurs_key_is_the_nodes_job_alone_and_no_script_is_handed_the_models():
     assert "SHEPHERD_LLM_API_KEY" not in json.dumps(scripted)
 
 
-def test_the_foreman_starts_the_workflows_it_lists_and_does_an_ordinary_task_itself():
+def test_a_playbook_is_a_flat_workflow_other_than_the_foreman_and_declares_itself_as_a_skill_does():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("shepherd_script", SHEPHERD / "scripts/shepherd.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    found = module.playbooks()
+    assert sorted(found) == sorted([PLAYBOOK, DOCTOR])
+    for name in (FOREMAN, PLAYBOOK, DOCTOR):
+        front = source(name)[0]
+        assert "shepherd-work" not in json.dumps(front)
+        assert front["name"] == name
+    for name in (PLAYBOOK, DOCTOR):
+        description = found[name]["description"]
+        assert description == source(name)[0]["description"] and "Use when" in description
+        assert not description.startswith(("A ", "The ")), "says what it does, in the third person"
+    for name in (FOREMAN, PLAYBOOK, DOCTOR):
+        assert "gate" not in json.dumps(source(name)[0].get("metadata") or {})
+    assert module.KERNEL_GATE == {
+        "playbook": PLAYBOOK,
+        "rows": {"performance": {"speedup": ["at_least"], "geomean_speedup": ["at_least"]}},
+        "default": {"kind": "performance", "metric": "speedup", "op": "at_least", "value": 1.05},
+    }
+
+
+def test_the_issue_comments_are_one_shared_fragment_the_commenting_agents_import_and_not_the_readme():
+    fragment = SHEPHERD / "workflows/shared/issue-comments.md"
+    text = fragment.read_text()
+    for kind in ("Chosen", "None fits", "Gate", "Rework", "Stopped"):
+        assert f"**{kind}.**" in text
+    for name in (FOREMAN, PLAYBOOK):
+        front, prompt = source(name)
+        assert "shared/issue-comments.md" in front["imports"]
+        assert "README.md` §" not in prompt and "colleague" not in prompt
+        assert "shared/issue-comments.md" in json.dumps(compiled(name)) or "**Stopped.**" in json.dumps(
+            compiled(name)
+        )
+    assert "shared/issue-comments.md" not in source(DOCTOR)[0]["imports"]
+    readme = (SHEPHERD / "README.md").read_text()
+    assert "Comments on the issue" not in readme and "comments-on-the-issue" not in readme
+
+
+def test_the_foreman_chooses_a_playbook_a_script_starts_and_does_an_ordinary_task_itself():
     front, prompt = source(FOREMAN)
     outputs = front["safe-outputs"]
     assert set(outputs) - {"github-app", "threat-detection", "report-failure-as-issue"} == {
-        "dispatch-workflow",
         "create-pull-request",
         "jobs",
     }
@@ -146,23 +188,20 @@ def test_the_foreman_starts_the_workflows_it_lists_and_does_an_ordinary_task_its
     assert not {"allowed-files", "protected-files", "allow-workflows", "auto-merge"} & set(pull)
     assert list(outputs["jobs"]) == ["answer-request"]
     answer = outputs["jobs"]["answer-request"]
-    assert set(answer["inputs"]) == {"issue", "rev", "message", "status"}
-    assert all(field["required"] for field in answer["inputs"].values())
+    assert set(answer["inputs"]) == {"issue", "rev", "playbook", "comment", "status"}
+    required = {name for name, field in answer["inputs"].items() if field.get("required")}
+    assert required == {"issue", "rev", "comment"}
     assert answer["inputs"]["status"]["options"] == ["done", "needs-owner", "idle"]
-    assert answer["max"] == outputs["dispatch-workflow"]["max"] == pull["max"]
+    assert answer["max"] == pull["max"]
     assert "needs.agent.result == 'success'" in answer["if"] and "detection_success == 'true'" in answer["if"]
-    assert "`answer_request`" in prompt and "An ordinary task" in prompt
-    started = outputs["dispatch-workflow"]["workflows"]
-    assert sorted(started) == sorted(path.stem for path in SOURCES if path.stem != FOREMAN)
-    lock = (LOCKS / f"{FOREMAN}.lock.yml").read_text()
-    for name in started:
+    assert "`answer_request`" in prompt and "An ordinary task" in prompt and "`description`" in prompt
+    for name in (PLAYBOOK, DOCTOR):
         on = source(name)[0][True]
         issue = on["workflow_dispatch"]["inputs"]["issue"]
         assert issue["type"] == "string" and issue.get("required", False) is (name == PLAYBOOK)
         assert set(on["workflow_dispatch"]["inputs"]) - {"issue"} == ({"run"} if name == DOCTOR else set())
         assert on["bots"] == [APP]
-        tool = name.replace("-", "_")
-        assert f'"name": "{tool}"' in lock and f"`{tool}`" in prompt and f"`{name}`" in prompt
+        assert f"`{name}`" not in prompt
     on = front[True]
     assert on["issues"] == {"types": ["labeled", "closed"], "names": ["shepherd"]}
     assert set(on) == {"issues", "workflow_dispatch", "bots", "stale-check"} and on["bots"] == [APP]
@@ -189,9 +228,16 @@ def test_the_foreman_starts_the_workflows_it_lists_and_does_an_ordinary_task_its
     assert starts(FOREMAN, ran="needs.gate.result == 'success'") == [
         "start=()",
         '[[ "$FAILED" != true ]] || start+=(--doctor-run "$GITHUB_RUN_ID")',
-        """left=$(jq -ce . "$RUNNER_TEMP/shepherd-left.json" 2> /dev/null) || left='{"nodes":[],"foreman":false}'""",
+        'left=$(jq -ce . "$RUNNER_TEMP/shepherd-left.json" 2> /dev/null) ||',
+        """  left='{"nodes":[],"foreman":false,"doctors":[],"playbooks":[]}'""",
         'for issue in $(jq -r ".nodes[]" <<< "$left"); do',
         '  start+=(--node "$issue")',
+        "done",
+        'for issue in $(jq -r ".doctors[]" <<< "$left"); do',
+        '  start+=(--doctor "$issue")',
+        "done",
+        'for issue in $(jq -r ".playbooks[]" <<< "$left"); do',
+        '  start+=(--playbook "$issue")',
         "done",
         '! jq -e ".foreman" <<< "$left" > /dev/null || start+=(--foreman)',
         START,
@@ -248,7 +294,9 @@ def test_the_playbooks_agent_answers_through_a_safe_output_and_no_job_of_its_run
         "rev",
         "message",
     }
-    assert {"batch", "outcomes"} <= set(answer["inputs"]) and "batches" not in answer["inputs"]
+    assert {"batch", "outcomes", "gate", "comment"} <= set(answer["inputs"])
+    assert "batches" not in answer["inputs"]
+    assert "limits" not in answer["inputs"] and "reroute" in answer["inputs"]["status"]["options"]
     assert "max" not in answer and "detection_success == 'true'" in answer["if"]
     assert "needs.agent.result == 'success'" in answer["if"]
     jobs = compiled(PLAYBOOK)["jobs"]
@@ -328,7 +376,7 @@ def test_the_doctors_verdict_is_recorded_by_a_script_and_a_doctor_that_says_noth
     front, prompt = source(DOCTOR)
     verdict = front["safe-outputs"]["jobs"]["doctor-verdict"]
     assert set(verdict["inputs"]) == {"verdict", "message"}
-    assert verdict["inputs"]["verdict"]["options"] == ["retry", "needs-owner"]
+    assert verdict["inputs"]["verdict"]["options"] == ["retry", "needs-owner", "done", "reroute"]
     assert (
         "needs.agent.result == 'success'" in verdict["if"] and "detection_success == 'true'" in verdict["if"]
     )
@@ -380,3 +428,23 @@ def test_a_job_names_only_steps_and_jobs_it_has():
             where = f"{path.name}: {name}"
             assert set(re.findall(r"steps\.([A-Za-z0-9_-]+)\.", text)) <= steps, where
             assert set(re.findall(r"needs\.([A-Za-z0-9_-]+)\.", text)) <= needs, where
+
+
+def test_the_kernel_playbooks_row_table_lists_exactly_the_rows_its_gate_code_allows():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("shepherd_script", SHEPHERD / "scripts/shepherd.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    prompt = source(PLAYBOOK)[1]
+    listed = re.findall(r"^  \| `(\w+)`, `(\w+)` \| `(\w+)` \|", prompt, re.MULTILINE)
+    allowed = [
+        (kind, metric, op)
+        for kind, metrics in module.KERNEL_GATE["rows"].items()
+        for metric, ops in metrics.items()
+        for op in ops
+    ]
+    assert sorted(listed) == sorted(allowed)
+    default = module.KERNEL_GATE["default"]
+    assert f"`{default['metric']}` `{default['op']}` {default['value']}, AKLR's entry bar" in prompt
+    assert "declaration" not in prompt

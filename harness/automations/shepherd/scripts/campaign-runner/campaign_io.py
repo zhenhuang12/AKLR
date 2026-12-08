@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 
 STAGES = ("prepare", "loop", "finalize", "validated")
+ENDINGS = ("gate", "plateau", "rounds", "hours", "crashed")
+BOOK = "harness/skills/kernel-optimization-book/"
 TAIL = 6000
 
 
@@ -32,7 +34,7 @@ def schema_file(spec, clone, out):
         if len(kept) != len(points):
             raise ValueError("target.points names axes the schema has no workload for")
         schema["workloads"] = kept
-    if spec["mode"] == "reoptimize":
+    if spec["mode"] == "reoptimize" or (spec.get("start_from") and schema["kernel"]["sources"]):
         sources = schema["kernel"]["sources"]
         if not sources:
             raise ValueError("mode reoptimize needs a schema that has a kernel")
@@ -48,6 +50,33 @@ def schema_file(spec, clone, out):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(schema, indent=2) + "\n")
     return path
+
+
+def carry(clone, earlier, base):
+    git = [
+        "git",
+        "-C",
+        str(clone),
+        "-c",
+        "user.name=AKLR shepherd",
+        "-c",
+        "user.email=shepherd@users.noreply.github.com",
+    ]
+    if not (Path(earlier) / ".git").exists():
+        return f"from main: the earlier round's clone {earlier} is gone"
+    fetched = subprocess.run([*git, "fetch", "-q", str(earlier), "HEAD"], capture_output=True, text=True)
+    count = subprocess.run(
+        [*git, "rev-list", "--count", f"{base}..FETCH_HEAD"], capture_output=True, text=True
+    )
+    if fetched.returncode or count.returncode:
+        return f"from main: the earlier round's commits could not be read: {(fetched.stderr + count.stderr).strip()[-300:]}"
+    if int(count.stdout) == 0:
+        return "from main: the earlier round left no commit"
+    picked = subprocess.run([*git, "cherry-pick", f"{base}..FETCH_HEAD"], capture_output=True, text=True)
+    if picked.returncode:
+        subprocess.run([*git, "cherry-pick", "--abort"], capture_output=True)
+        return f"from main: the earlier round's commits do not apply: {picked.stderr.strip()[-300:]}"
+    return f"carried {int(count.stdout)} commits"
 
 
 def stages(run):
@@ -96,11 +125,25 @@ def result(spec, run, clone, base):
     ).stdout.split()
     checks = {name: ended.get(name) for name in ("export-check", "validate", "stress")}
     stress = tail(run / "stress.log", 2000)
+    kernel = [file for file in files if not file.startswith(BOOK)]
+    why = tail(run / "ended", 40)
+    if why is None and loop_log is not None and ended.get("agent") == 0:
+        why = "hours"
+    why = (why or "").strip()
+    first = subprocess.run(
+        ["git", "-C", str(clone), "rev-list", "--reverse", f"{base}..HEAD"], capture_output=True, text=True
+    ).stdout.split()[:1]
+    learned = (
+        first
+        and subprocess.run(
+            ["git", "-C", str(clone), "diff", "--name-only", base, first[0]], capture_output=True, text=True
+        ).stdout.split()
+    )
     passed = {
         "prepare": ended.get("prepare") == 0,
         "loop": loop_log is not None,
-        "finalize": bool(files),
-        "validated": bool(files)
+        "finalize": bool(kernel),
+        "validated": bool(kernel)
         and all(code == 0 for code in checks.values())
         and "stress: PASS" in (stress or ""),
     }
@@ -113,8 +156,10 @@ def result(spec, run, clone, base):
     return {
         "id": spec["id"],
         "target": spec["target"],
-        "goal": spec.get("goal"),
+        "gate": spec.get("gate"),
         "stage": stage,
+        "ended": why if why in ENDINGS else None,
+        "knowledge_commit": first[0] if learned and all(file.startswith(BOOK) for file in learned) else None,
         "steps": steps,
         "commits": int(commits or 0),
         "changed_files": files,
@@ -199,6 +244,9 @@ def main(argv):
         state = begin(args[0], args[1], int(time.time()))
         print("\n".join(f"{name}={value}" for name, value in state.items()))
         return 0
+    if command == "carry":
+        print(carry(*args[:3]))
+        return 0
     if command == "specs":
         specs, out = json.loads(Path(args[0]).read_text()), Path(args[1])
         for spec in specs:
@@ -217,6 +265,8 @@ def main(argv):
             "SCHEMA_PATH": target,
             "NAME": target.parts[-2],
         }
+        if spec.get("start_from"):
+            values |= {"START_FROM": spec["start_from"]["id"], "START_BASE": spec["start_from"]["main_sha"]}
         print("\n".join(f"{name}={shlex.quote(str(value))}" for name, value in values.items()))
     elif command == "schema":
         print(schema_file(spec, args[1], args[2]))

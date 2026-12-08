@@ -43,7 +43,7 @@ campaign() {
   export R=$B/runs/$c A=$B/clones/$c
   eval "$(python3 "$INPUT/campaign_io.py" env "$spec")"
   # shellcheck disable=SC2153
-  export HIP_VISIBLE_DEVICES=$CARD HOME=$B/homes/$c RUN=$R/task REPORT=$R/report.md
+  export HIP_VISIBLE_DEVICES=$CARD HOME=$B/homes/$c RUN=$R/task REPORT=$R/report.md ENDED=$R/ended
   mkdir -p "$HOME" "$R" "$B/clones"
   cp -r "$B/home/.local" "$B/home/.claude" "$B/home/.claude.json" "$HOME/" 2> /dev/null || true
   export FLYDSL_RUNTIME_CACHE_DIR=$L/$c/flydsl TRITON_CACHE_DIR=$L/$c/triton AKLR_KERNEL_CACHE_DIR=$L/$c/aklr-kernels
@@ -55,10 +55,12 @@ campaign() {
     rm -rf "$A" "$R/task" "$R/stages.jsonl" "$B/targets/$c"
     git clone -q "$B/aklr" "$A" && cd "$A" || return
     git config user.name "AKLR shepherd"; git config user.email "shepherd@users.noreply.github.com"
+    [[ -n ${START_FROM:-} ]] && echo "rework: $(python3 "$INPUT/campaign_io.py" carry "$A" "$B/clones/$START_FROM" "$START_BASE")"
     local prepared; prepared=$(python3 "$INPUT/campaign_io.py" schema "$spec" "$A" "$B/targets/$c") || return
     local -a start=()
+    [[ -d $B/targets/$c/starting_kernel ]] && start=(--starting-kernel "$B/targets/$c/starting_kernel")
     # shellcheck disable=SC2153
-    [[ $MODE == reoptimize ]] && start=(--starting-kernel "$B/targets/$c/starting_kernel" --anchor start)
+    [[ $MODE == reoptimize ]] && start+=(--anchor start)
     stage prepare timeout 30m python harness/scripts/forge_task prepare --aklr-root "$A" --schema-file "$prepared" \
       --kernel-backend "$BACKEND" --run-dir "$R/task" "${start[@]}" || return
   fi
@@ -78,6 +80,9 @@ campaign() {
     pkill -KILL -f "$R/task" 2> /dev/null
   fi
   if git -C "$A" diff --quiet "$MAIN_SHA" HEAD; then touch "$R/done"; return; fi
+  if git -C "$A" diff --quiet "$MAIN_SHA" HEAD -- . ':(exclude)harness/skills/kernel-optimization-book'; then
+    deliver "$c"; touch "$R/done"; return
+  fi
   (
     unset "${!ANTHROPIC_@}"
     local V=$B/verify/$c
