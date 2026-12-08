@@ -57,7 +57,8 @@ looks), `needs-owner` (waits for you) or `done`.
    next node; an interrupted campaign goes on from the last round its loop wrote.
 5. **Judge.** When a batch ends, a script starts the playbook again. Its agent judges each campaign against
    the gate and asks for the next batch. A target that missed the gate is run again, a **rework**, at most
-   `limits.reworks` times; only a campaign whose loop ended by its own rule counts. A rework goes on from
+   `limits.reworks` times; every rework counts from when it is admitted, whatever it is judged, unless its
+   loop did not end by its own rule (it crashed, say). A rework goes on from
    the target's latest round that passed AKLR's checks, its commits included (from `main` when none did),
    and is still measured against `main`. A rework batch counts against the request's batches only when
    none of its loops ended by its own rule (they all crashed, say). Each target gets one kernel draft pull

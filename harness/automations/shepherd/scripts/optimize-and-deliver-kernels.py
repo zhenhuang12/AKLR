@@ -218,7 +218,9 @@ class Playbook(Node, Batches, Gate):
             "limits": record["limits"],
             "plan": record["plan"],
             "gate": record.get("gate"),
-            "missed": [{"target": target, "missed": self.misses(record, target)} for target in run],
+            "missed": [
+                {"target": target, "missed": self.rounds(record, target, judging=True)} for target in run
+            ],
             "unposted": record.get("unposted"),
             "batches": batches,
             "batches_left": self.can_queue(record),
@@ -253,6 +255,20 @@ class Playbook(Node, Batches, Gate):
                     )
                     raise ValueError(f"`{name}` is {what}")
         return self.answer(record, given, main_sha)
+
+    @staticmethod
+    def reworking(record, campaign):
+        """The batches with a run of the campaign's target still queued or running, other than its own."""
+        if campaign is None:
+            return None
+        target = campaign["spec"]["target"]
+        waiting = (record.get("asked") or {}).get("batches") or []
+        return ", ".join(
+            batch["batch"]
+            for batch in [*(b for b in record["batches"] if not b.get("ended_at")), *waiting]
+            if campaign not in batch["campaigns"]
+            and any(c["spec"]["target"] == target for c in batch["campaigns"])
+        )
 
     def answer(self, record, given, main_sha):
         if given.get("rev") != record["rev"]:
@@ -291,7 +307,17 @@ class Playbook(Node, Batches, Gate):
             campaign = campaigns.get(outcome.get("campaign"))
             verdict = outcome.get("outcome")
             held = campaign is not None and campaign.get("outcome") == "below-gate"
-            if held and verdict == "delivered-below-gate":
+            waits = self.reworking(record, campaign) if verdict == "delivered-below-gate" else None
+            if waits and (held or campaign.get("stage") == "validated" and not campaign.get("outcome")):
+                if not held:
+                    campaign.update(
+                        outcome="below-gate", summary=request.clipped(outcome.get("summary"), 300)
+                    )
+                refused.append(
+                    f"outcome for {campaign['id']}: held as below-gate, as another run of its target ({waits}) is "
+                    "queued or running; the target is not ending: deliver its best round when that rework is judged"
+                )
+            elif held and verdict == "delivered-below-gate":
                 campaign.pop("outcome")
                 campaign.update(
                     proposed=verdict,

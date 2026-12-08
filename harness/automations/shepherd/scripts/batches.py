@@ -177,7 +177,8 @@ class Batches:
                     continue
                 if campaign.get("pr") != pull["number"]:
                     campaign.update(pr=pull["number"], pr_url=pull["url"])
-                    campaign["outcome"] = campaign.get("proposed") or "delivered"
+                    below = campaign.get("outcome") == "below-gate" and "delivered-below-gate"
+                    campaign["outcome"] = campaign.get("proposed") or below or "delivered"
                     if label:
                         dispatch.gh(
                             "api",
@@ -233,7 +234,7 @@ class Batches:
         if not isinstance(campaigns, list) or not 0 < len(campaigns) <= self.limits["campaigns_per_batch"]:
             raise ValueError(f"a batch holds 1 to {self.limits['campaigns_per_batch']} campaigns")
         rework = all(
-            isinstance(given, dict) and self.misses(record, given.get("target")) for given in campaigns
+            isinstance(given, dict) and self.rounds(record, given.get("target")) for given in campaigns
         )
         why = self.held(record, rework)
         if why:
@@ -259,7 +260,11 @@ class Batches:
                 "timeout_minutes": int(min(minutes, self.limits["batch_hours"] * 60)),
                 "rework": rework,
                 "campaigns": [
-                    {"id": f"{name}-c{card}", "spec": {"id": f"{name}-c{card}", "card": card, **spec}}
+                    {
+                        "id": f"{name}-c{card}",
+                        "rework": bool(self.rounds(record, spec["target"])),
+                        "spec": {"id": f"{name}-c{card}", "card": card, **spec},
+                    }
                     for card, spec in enumerate(specs)
                 ],
             }

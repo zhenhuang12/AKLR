@@ -1,5 +1,5 @@
 """The kernel playbook's gate: the rows it allows, the targets it is held to on main, the specs of a target's
-campaigns, and how often a target missed its gate (its reworks)."""
+campaigns, and how many of a target's rounds count toward its reworks."""
 
 import json
 import re
@@ -51,17 +51,29 @@ class Gate:
         return {"schema": target.get("schema"), "points": points}
 
     @staticmethod
-    def misses(record, target):
+    def rounds(record, target, judging=False):
+        """How many of the target's rounds count toward its reworks: its first miss and every rework after it.
+        A first campaign of it counts when its loop ended by its own rule and it was judged a miss. A rework (a
+        campaign admitted when the target had a counted round, in whatever batch) counts whatever it is judged:
+        while it is queued or running, and after its loop ended by its own rule; only a crash does not. So the
+        script, not the agent's outcome, bounds the reworks. judging (the inbox) leaves a returned batch to its
+        outcomes, which the pass is to give."""
         if not isinstance(target, dict):
             return 0
         target = Gate.normal(target)
-        return sum(
-            campaign["spec"]["target"] == target
-            and (campaign.get("outcome") or campaign.get("proposed")) in MISSED
-            and campaign.get("ended_by") in SUFFICIENT
-            for batch in record["batches"][record["batches_base"] :]
-            for campaign in batch["campaigns"]
-        )
+        waiting = (record.get("asked") or {}).get("batches") or []
+        count = 0
+        for batch in [*record["batches"][record["batches_base"] :], *waiting]:
+            returned = judging and batch.get("ended_at") and not batch.get("harvested_at")
+            for campaign in batch["campaigns"]:
+                if campaign["spec"]["target"] != target:
+                    continue
+                if campaign.get("rework", batch.get("rework")) and not returned:
+                    count += not batch.get("ended_at") or campaign.get("ended_by") in SUFFICIENT
+                else:
+                    missed = (campaign.get("outcome") or campaign.get("proposed")) in MISSED
+                    count += missed and campaign.get("ended_by") in SUFFICIENT
+        return count
 
     def gate(self, record, gate, main_sha):
         if gate.keys() - {"targets", "rows", "budget"}:
@@ -118,12 +130,12 @@ class Gate:
         schema, points = target["schema"], target["points"]
         if not any(kept["schema"] == schema for kept in record["gate"]["targets"]):
             raise ValueError(f"{schema} is not a target of the gate")
-        missed, reworks = self.misses(record, target), self.limits["reworks"]
-        if missed > reworks:
+        counted, reworks = self.rounds(record, target), self.limits["reworks"]
+        if counted > reworks:
             where = f" (Points {json.dumps(points)})" if points else ""
             raise Spent(
-                f"{schema}{where} missed its gate {missed} times, and a target is reworked at most {reworks} "
-                "times (RESOURCES.md limits.reworks)"
+                f"{schema}{where} has used {counted - 1} of its {reworks} reworks: a target is run again at "
+                f"most {reworks} times after it missed its gate (RESOURCES.md limits.reworks)"
             )
         mode = given.get("mode")
         if mode not in ("new", "reoptimize"):

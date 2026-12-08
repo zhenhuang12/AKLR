@@ -354,8 +354,9 @@ One with none of these stops the request.
 
 `attempts` covers every request; `worker` hashes the files a batch ran, so a failure under another one may
 be fixed since. `refused` is what the script refused of the last answer, and why. `missed`, per target run
-since the last label, counts its campaigns whose loop ended by its own rule (`ended_by` `gate`, `plateau`,
-`rounds` or `hours`) and missed the gate.
+since the last label, counts its rounds toward `limits.reworks`: a first whose loop ended by its own rule
+(`ended_by` `gate`, `plateau`, `rounds` or `hours`) and missed the gate, then every rework however judged,
+queued or running too, unless its loop crashed; not this pass's returned batches.
 
 ## What the inbox says of the request's node
 
@@ -448,9 +449,8 @@ again to go on.
 
 1. List the gate's targets again on `main_sha`, in the plan's order.
 2. Drop a target that is done: it reached the gate (`delivered`, by any request, its pull request open or
-   merged), or its `missed` plus this pass's misses of it is above `limits.reworks`: the script admits no more of it. A target that missed
-   the gate and is under the limit is run again: that is its rework. `prepare-failed` and `infra-failed`
-   count nothing.
+   merged), or its `missed` plus this pass's misses of it is above `limits.reworks`: the script admits no more. A target that missed
+   the gate and is under the limit is run again: that is its rework.
 3. A schema whose Points mix small-M and large-M regimes is two targets, as forge-loop-campaign splits them.
    A kernel-less schema that is not plain GEMM needs a starting kernel forge_task cannot make: leave
    it out and say so.
@@ -489,7 +489,8 @@ batch is judged in this pass or never; an earlier batch keeps its `files` while 
 For each campaign that returned a `result.json` (the script's facts; `report` in it is the in-batch
 agent's claim, checked against the other fields; `ended` is why its loop ended), judge it against every
 row of the gate from `validate_tail`. Its target is **ending** when it reached the gate, when its `missed`
-plus this pass's misses of it is above `limits.reworks`, or when this pass goes on to Close.
+plus this pass's misses of it is above `limits.reworks`, or when this pass goes on to Close; not while
+a run of it is queued or running.
 
 - `stage: validated` (export check, validate and stress passed in a clone without model access), every
   one of its `changed_files` under `aklr/plugins/aiter/provider/**` or
@@ -519,10 +520,8 @@ plus this pass's misses of it is above `limits.reworks`, or when this pass goes 
    was missed, end it with `(below the gate: <the row it missed>)`. `summary`: the lowest and highest
    measured speedup.
 
-A campaign whose loop ended by its own rule and missed the gate is a miss of its target. A target not
-ending is run again in this pass's Launch (a rework), with a comment; the script starts it from the
-target's latest validated round, its commits included, and measures it against `main` as before. A
-campaign whose loop crashed or was cut short counts nothing: run it again without a comment, in a batch of
+A target not ending is run again in this pass's Launch (a rework), with a comment; the script starts it
+from the target's latest validated round, its commits included. A campaign whose loop crashed or was cut short counts nothing: run it again without a comment, in a batch of
 its own (it uses `batches_left`; never put it in a batch with reworks).
 
 A campaign's pull request that merged or closed (`pr_state`): as in Pull requests.

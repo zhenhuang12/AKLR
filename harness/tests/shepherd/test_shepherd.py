@@ -2083,7 +2083,7 @@ def test_a_target_that_missed_its_gate_is_reworked_up_to_the_limit_and_then_stop
         record = shepherd.record()
         if n < reworks + 2:
             assert record["refused"] == [] and len(record["asked"]["batches"]) == 1, n
-    assert "asked" not in record and f"missed its gate {reworks + 1} times" in record["refused"][0]
+    assert "asked" not in record and f"has used {reworks} of its {reworks} reworks" in record["refused"][0]
     assert (record["status"], record["todo"]) == ("queued", ["limit"]) and not record.get("alert")
 
 
@@ -2119,8 +2119,84 @@ def test_at_the_default_budget_a_missed_target_is_reworked_up_to_the_limit_and_t
         record = shepherd.record()
         if n <= reworks:
             assert record["refused"] == [] and len(record["asked"]["batches"]) == 1, (n, record["refused"])
-    assert "asked" not in record and f"missed its gate {reworks + 1} times" in record["refused"][0]
+    assert "asked" not in record and f"has used {reworks} of its {reworks} reworks" in record["refused"][0]
     assert (record["status"], record["todo"]) == ("queued", ["limit"]) and not record.get("alert")
+
+
+@pytest.mark.parametrize("judged", [{"outcome": "infra-failed", "summary": "-"}, None])
+def test_a_rework_whose_loop_ended_by_its_own_rule_uses_a_rework_whatever_the_agent_judges_it(
+    shepherd, judged
+):
+    shepherd.label(f"make {SCHEMA} 20% faster")
+    reworks = limits()["reworks"]
+    shepherd.answer(gate=gate(SCHEMA, value=1.2), batch=just())
+    shepherd.batch(["loop"], ended="plateau")
+    shepherd.answer(outcomes=[{"campaign": "5-b1-c0", "outcome": "no-gain", "summary": "-"}], batch=just())
+    for n in range(2, reworks + 2):
+        shepherd.batch(["loop"], batch=f"5-b{n}", ended="hours")
+        outcomes = {"outcomes": [{"campaign": f"5-b{n}-c0", **judged}]} if judged else {}
+        shepherd.answer(**outcomes, batch=just())
+        record = shepherd.record()
+        if n <= reworks:
+            assert len((record.get("asked") or {}).get("batches") or []) == 1, (n, record["refused"])
+    assert "asked" not in record
+    assert any(f"has used {reworks} of its {reworks} reworks" in why for why in record["refused"])
+    assert (record["status"], record["todo"]) == ("queued", ["limit"]) and not record.get("alert")
+
+
+def test_a_rework_queued_or_running_counts_against_the_limit_before_it_is_judged(shepherd):
+    shepherd.label(f"make {SCHEMA} 20% faster")
+    reworks = limits()["reworks"]
+    shepherd.answer(gate=gate(SCHEMA, value=1.2), batch=just())
+    for n in range(1, reworks):
+        shepherd.batch(["loop"], batch=f"5-b{n}", ended="plateau")
+        missed = [{"campaign": f"5-b{n}-c0", "outcome": "no-gain", "summary": "-"}]
+        shepherd.answer(outcomes=missed, batch=just())
+    shepherd.batch(["loop"], batch=f"5-b{reworks}", ended="plateau")
+    missed = [{"campaign": f"5-b{reworks}-c0", "outcome": "no-gain", "summary": "-"}]
+    shepherd.answer(outcomes=missed, batch=[just(), just()])
+    record = shepherd.record()
+    assert len(record["asked"]["batches"]) == 1
+    assert any(f"has used {reworks} of its {reworks} reworks" in why for why in record["refused"])
+
+
+def test_a_round_below_the_gate_is_held_while_a_rework_of_its_target_is_queued_or_running(shepherd):
+    shepherd.label(f"make {SCHEMA} 20% faster")
+    shepherd.answer(gate=gate(SCHEMA, value=1.2), batch=just())
+    shepherd.batch(["validated"], ended="plateau")
+    held = {"campaign": "5-b1-c0", "outcome": "below-gate", "summary": "1.1x"}
+    shepherd.answer(outcomes=[held], batch=[just(), just()])
+    assert len(shepherd.record()["asked"]["batches"]) == 2
+    shepherd.batch(["validated"], batch="5-b2", ended="plateau")
+    below = {"campaign": "5-b2-c0", "outcome": "delivered-below-gate", "summary": "1.1x"}
+    earlier = {"campaign": "5-b1-c0", "outcome": "delivered-below-gate", "summary": "1.1x"}
+    shepherd.answer(outcomes=[below, earlier])
+    record = shepherd.record()
+    for campaign in (record["batches"][0]["campaigns"][0], record["batches"][1]["campaigns"][0]):
+        assert (campaign["outcome"], campaign.get("proposed")) == ("below-gate", None)
+    assert len(record["refused"]) == 2
+    assert all("5-b3" in why and "queued or running" in why for why in record["refused"])
+    pull = {"number": 78, "state": "OPEN", "isDraft": True, "url": "u", "statusCheckRollup": []}
+    shepherd.pulls.append(pull | {"body": "kernel\nshepherd-campaign: 5-b2-c0\nRefs #5"} | OURS)
+    shepherd.run("observe")
+    assert shepherd.record()["batches"][1]["campaigns"][0]["outcome"] == "delivered-below-gate"
+
+
+def test_a_rework_in_a_batch_with_a_new_target_uses_a_rework_whatever_the_agent_judges_it(shepherd):
+    shepherd.label(f"make {SCHEMA} and {OTHER} 20% faster")
+    shepherd.answer(gate=gate(SCHEMA, OTHER, value=1.2, max_batches=3), batch=just())
+    shepherd.batch(["loop"], ended="plateau")
+    shepherd.answer(
+        outcomes=[{"campaign": "5-b1-c0", "outcome": "no-gain", "summary": "-"}],
+        batch={
+            "campaigns": [just()["campaigns"][0], just({"schema": OTHER, "points": None})["campaigns"][0]]
+        },
+    )
+    assert shepherd.record()["refused"] == []
+    shepherd.batch(["loop", "loop"], batch="5-b2", ended="hours")
+    shepherd.answer()
+    rounds, record = sys.modules["gate"].Gate.rounds, shepherd.record()
+    assert (rounds(record, {"schema": SCHEMA, "points": None}), rounds(record, {"schema": OTHER})) == (2, 0)
 
 
 def test_a_comment_is_posted_once_whichever_job_publishes_it(shepherd):
