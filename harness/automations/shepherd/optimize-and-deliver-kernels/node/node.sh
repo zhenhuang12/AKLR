@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 set -uo pipefail
-: "${REPOSITORY:?}" "${CARDS:?}" "${IDLE_MINUTES:?}" "${ACCEPT_MINUTES:?}" "${MINUTES:?}"
+: "${REPOSITORY:?}" "${CARDS:?}" "${IDLE_MINUTES:?}" "${ACCEPT_MINUTES:?}" "${MINUTES:?}" "${SLURM_JOB_ID:?}"
 RUNNER_VERSION=2.338.2
 RUNNER_SHA256=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
 LABEL=shepherd-campaign
 
 root=$(mktemp -d /tmp/shepherd-node.XXXXXX)
-node=$(hostname -s)-${SLURM_JOB_ID:-$$}
+node=$(hostname -s)-$SLURM_JOB_ID
 started=$(date +%s)
 log() { echo "[$(date -u +%FT%TZ)] $*"; }
 busy() { pgrep -u "$(id -u)" -f Runner.Worker > /dev/null; }
 accepts() { [[ ! -e $root/stop ]] && (( $(date +%s) < started + ACCEPT_MINUTES * 60 )); }
 
-draining=$HOME/.shepherd/draining-${SLURM_JOB_ID:-$$}
+draining=$HOME/.shepherd/draining-$SLURM_JOB_ID
 # GitHub refuses to remove a runner that runs a campaign, so this removes the ones that only listen.
 remove_runners() {
   gh api --paginate "repos/$REPOSITORY/actions/runners" -q ".runners[] | select(.name | startswith(\"$node-\")) | .id" |

@@ -81,7 +81,7 @@ def submit(node):
         "MINUTES": node["minutes"],
     }
     wrap = "exec env -i " + " ".join(f"{name}={shlex.quote(str(value))}" for name, value in env.items())
-    wrap += f" /usr/bin/bash {shlex.quote(str(ROOT / 'node.sh'))}"
+    wrap += f' SLURM_JOB_ID="$SLURM_JOB_ID" /usr/bin/bash {shlex.quote(str(ROOT / "node.sh"))}'
     (ROOT / "logs").mkdir(mode=0o700, exist_ok=True)
     submitted = run(
         "spur", "submit", "--parsable", "-A", node["account"], "-q", node["qos"], "-p", node["partition"],

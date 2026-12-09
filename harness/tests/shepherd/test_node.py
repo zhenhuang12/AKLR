@@ -66,7 +66,7 @@ def test_the_gate_submits_one_node_job_that_runs_the_installed_node_script(spur)
     assert "--gpus-per-node=mi355x:8" in args and args[args.index("-J") + 1] == "shepherd-node"
     wrap = args[args.index("--wrap") + 1]
     assert wrap.startswith("exec env -i PATH=") and wrap.endswith(
-        f"/usr/bin/bash {spur}/home/.shepherd/node.sh"
+        f' SLURM_JOB_ID="$SLURM_JOB_ID" /usr/bin/bash {spur}/home/.shepherd/node.sh'
     )
     for value in (
         "REPOSITORY=someone/AKLR",

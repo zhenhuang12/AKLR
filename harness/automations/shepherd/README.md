@@ -110,7 +110,7 @@ Then:
   node's host key, as a `known_hosts` line).
 - **Spur.** In the account's home on the login node, which the nodes share: `~/.shepherd/spur_gate.py` and
   `~/.shepherd/node.sh`, copies of the files in `optimize-and-deliver-kernels/node/`, copied again after a
-  change to them; the key's line in `~/.ssh/authorized_keys`, limited to the gate
+  change to them, when no node job runs (a node reads `node.sh` from this home while it runs); the key's line in `~/.ssh/authorized_keys`, limited to the gate
   (`from="<the runner's address>",command="python3 $HOME/.shepherd/spur_gate.py",restrict`); and `gh` logged
   in as an account that administers the repository, since registering a runner needs that. A node needs
   `docker`, `gh`, `curl`, `tar` and `python3`, and must reach GitHub, the image's registry and the model
