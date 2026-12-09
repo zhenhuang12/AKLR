@@ -106,7 +106,8 @@ fails or says nothing leaves the request to its owner, and so does a request alr
 | [`workflows/`](workflows) | The foreman and the two playbooks (the kernel one and the doctor), compiled to `.github/workflows/`; `shared/shepherd.md` is the engine, tools and App all three import. |
 | [`shepherd-spur.yml`](../../../.github/workflows/shepherd-spur.yml) | The node's workflow: holds a request's node, runs its batches. |
 | [`RESOURCES.md`](RESOURCES.md) | Every limit, what a batch's job is made of and what it returns; the scripts read its front matter. |
-| [`scripts/`](scripts) | `shepherd.py` is the command line of everything deterministic. Shared by every playbook: `request.py` (records and status), `dispatch.py` (starting a playbook), `report.py` (the progress comment, the comments, the labels), `policy.py` (RESOURCES.md). The kernel playbook's own: `optimize-and-deliver-kernels.py` (its object, found by its name), `gate.py`, `batches.py`, `node.py`; `spur.py` and `spur_gate.py` reach spur; `targets.py` lists targets; `campaign-runner/` is what a batch runs. |
+| [`scripts/`](scripts) | `shepherd.py` is the command line of everything deterministic. Shared by every playbook: `request.py` (records and status), `dispatch.py` (starting a playbook), `report.py` (the progress comment, the comments, the labels), `policy.py` (RESOURCES.md). The kernel playbook's own: `optimize-and-deliver-kernels.py` (its object, found by its name), `gate.py`, `batches.py`, `node.py`; `spur.py` and `spur_gate.py` reach spur; `targets.py` lists targets; `compile_workflows.sh` compiles the workflows. |
+| [`campaign/`](campaign) | What a batch runs in its container: the scripts that prepare and check a campaign, and its agent's prompt `campaign.md`. |
 
 ## Enable it
 

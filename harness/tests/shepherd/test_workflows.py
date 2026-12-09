@@ -50,7 +50,7 @@ def test_every_source_has_its_lock_and_nothing_else_is_beside_either():
 
 
 def test_every_document_a_prompt_or_a_page_names_exists():
-    pages = [*SOURCES, *SHEPHERD.glob("*.md"), SHEPHERD / "scripts/campaign-runner/campaign.md"]
+    pages = [*SOURCES, *SHEPHERD.glob("*.md"), SHEPHERD / "campaign/campaign.md"]
     named = {
         name
         for page in pages
@@ -161,21 +161,20 @@ def test_a_playbook_is_a_flat_workflow_other_than_the_foreman_and_declares_itsel
     }
 
 
-def test_the_issue_comments_are_one_shared_fragment_the_commenting_agents_import_and_not_the_readme():
-    fragment = SHEPHERD / "workflows/shared/issue-comments.md"
+def test_the_comment_style_is_one_shared_fragment_every_commenting_agent_imports_and_not_the_readme():
+    fragment = SHEPHERD / "workflows/shared/comments-style.md"
     text = fragment.read_text()
-    for kind in ("Chosen", "None fits", "Gate", "Rework", "Stopped"):
-        assert f"**{kind}.**" in text
-    for name in (FOREMAN, PLAYBOOK):
+    assert text.startswith("## Comment style\n") and "### The voice" in text
+    assert "### The kinds" not in text and "**Stopped.**" not in text
+    for name in (FOREMAN, PLAYBOOK, DOCTOR):
         front, prompt = source(name)
-        assert "shared/issue-comments.md" in front["imports"]
+        assert "shared/comments-style.md" in front["imports"]
         assert "README.md` §" not in prompt and "colleague" not in prompt
-        assert "shared/issue-comments.md" in json.dumps(compiled(name)) or "**Stopped.**" in json.dumps(
+        assert "shared/comments-style.md" in json.dumps(compiled(name)) or "### The voice" in json.dumps(
             compiled(name)
         )
-    assert "shared/issue-comments.md" not in source(DOCTOR)[0]["imports"]
     readme = (SHEPHERD / "README.md").read_text()
-    assert "Comments on the issue" not in readme and "comments-on-the-issue" not in readme
+    assert "Comment style" not in readme and "comment-style" not in readme
 
 
 def test_the_foreman_chooses_a_playbook_a_script_starts_and_does_an_ordinary_task_itself():
@@ -456,7 +455,7 @@ def test_the_shared_modules_know_no_playbook():
     scripts = SHEPHERD / "scripts"
     shared = {f"{name}.py" for name in SHARED}
     playbook_code = {path.stem for path in scripts.glob("*.py") if path.name not in shared}
-    playbook_code |= {path.stem for path in (scripts / "campaign-runner").glob("*.py")}
+    playbook_code |= {path.stem for path in (scripts.parent / "campaign").glob("*.py")}
     names = [path.stem for path in SOURCES if path.stem != FOREMAN]
     for name in SHARED:
         text = (scripts / f"{name}.py").read_text()
@@ -479,6 +478,7 @@ def test_a_third_playbook_is_routed_and_started_with_no_shared_module_edited(tmp
     copy = tmp_path / "shepherd"
     shutil.copytree(SHEPHERD / "scripts", copy / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(SHEPHERD / "workflows", copy / "workflows")
+    shutil.copytree(SHEPHERD / "campaign", copy / "campaign", ignore=shutil.ignore_patterns("__pycache__"))
     (copy / "workflows/tidy-docs.md").write_text(
         "---\nname: tidy-docs\ndescription: >-\n  Tidies documents. Use when a request asks to tidy them.\n"
         "on:\n  workflow_dispatch:\n---\n\n# Tidy docs\n"

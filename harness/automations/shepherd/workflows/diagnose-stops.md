@@ -20,7 +20,7 @@ on:
   bots: ["aklr-shepherd[bot]"]
   stale-check: false
 
-imports: [shared/shepherd.md]
+imports: [shared/shepherd.md, shared/comments-style.md]
 inlined-imports: true
 
 runs-on: aklr-shepherd
@@ -268,9 +268,9 @@ alone, and say that `scripts/compile_workflows.sh` has to follow.
 
 ## 4. Report
 
-One comment on the request's issue; for a failed run with no request, one issue. A line each: what
-stopped, the cause and its confidence, and either the pull request or the change someone else has to
-make, with the files.
+One comment on the request's issue; for a failed run with no request, one issue. Write it as
+"Comment style" says: what stopped, the cause and its confidence, and either the pull request or the change
+someone else has to make, with the files.
 
 ## 5. Say whether the request goes on
 

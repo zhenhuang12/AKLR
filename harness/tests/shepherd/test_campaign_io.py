@@ -3,7 +3,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[2] / "automations/shepherd/scripts/campaign-runner/campaign_io.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "automations/shepherd/campaign/campaign_io.py"
 SCHEMA = "aklr/plugins/aiter/provider/gemm/impls/flydsl/name/abc.json"
 
 
@@ -223,7 +223,7 @@ def pod_log(tmp_path, worker, minutes="1", secret=True):
     import os
     import shutil
 
-    folder = tmp_path / "campaign-runner"
+    folder = tmp_path / "campaign"
     folder.mkdir(exist_ok=True)
     for path in (POD, SCRIPT):
         shutil.copy(path, folder)

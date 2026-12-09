@@ -181,7 +181,7 @@ The container runs the batch's worker from this repository at the workflow's com
 main commit the campaigns start from:
 
 ```sh
-d=$(mktemp -d) && git -C "$d" init -q && git -C "$d" fetch -q --depth 1 https://github.com/<repository>.git <commit> && git -C "$d" checkout -q FETCH_HEAD && exec bash "$d/harness/automations/shepherd/scripts/campaign-runner/entrypoint.sh"
+d=$(mktemp -d) && git -C "$d" init -q && git -C "$d" fetch -q --depth 1 https://github.com/<repository>.git <commit> && git -C "$d" checkout -q FETCH_HEAD && exec bash "$d/harness/automations/shepherd/campaign/entrypoint.sh"
 ```
 
 ## Environment
@@ -201,7 +201,7 @@ No other name, and no key or token under any name.
 
 ## What a batch returns
 
-The job's entry point checks out the workflow's commit and runs `scripts/campaign-runner/entrypoint.sh`, which
+The job's entry point checks out the workflow's commit and runs `campaign/entrypoint.sh`, which
 installs nothing itself: it puts the folder at `$INPUT` with `specs.json` (from the job's
 `SHEPHERD_SPECS`), takes the model's key from the secret the cluster mounts, and runs `run_campaigns.sh`. That leaves
 `$OUTPUT/batch.json` (`{"stage": "campaigns"}` once its setup passed) and `$OUTPUT/<campaign id>/result.json`

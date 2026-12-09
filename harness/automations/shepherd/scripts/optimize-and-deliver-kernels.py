@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE / "campaign-runner")]
+sys.path[:0] = [str(HERE), str(HERE.parent / "campaign")]
 import dispatch  # noqa: E402
 import request  # noqa: E402
 from batches import RAN, Batches  # noqa: E402

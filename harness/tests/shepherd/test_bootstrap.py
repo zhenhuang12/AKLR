@@ -3,7 +3,7 @@ import re
 import subprocess
 from pathlib import Path
 
-RUNNER = Path(__file__).resolve().parents[2] / "automations/shepherd/scripts/campaign-runner"
+RUNNER = Path(__file__).resolve().parents[2] / "automations/shepherd/campaign"
 
 
 def retried(tmp_path, script):

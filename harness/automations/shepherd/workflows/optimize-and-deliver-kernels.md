@@ -25,7 +25,7 @@ concurrency:
   group: optimize-and-deliver-kernels-${{ inputs.issue }}-${{ github.run_id }}
   job-discriminator: ${{ github.run_id }}
 
-imports: [shared/shepherd.md, shared/issue-comments.md]
+imports: [shared/shepherd.md, shared/comments-style.md]
 inlined-imports: true
 
 runs-on: aklr-shepherd
@@ -373,9 +373,16 @@ queued or running too, unless its loop crashed; not this pass's returned batches
 `message` is the progress comment's text, above the campaign table the script writes: what you understood,
 what runs next, what you need from the owner (a question comes with `status: needs-owner`; the owner edits
 the issue and labels it again). `comment` is posted as a comment of its own, which notifies the owner.
-Of "Comments on the issue" you write three kinds, in these passes and no other: Gate (Gate), Rework
-(Harvest), Stopped (Close). `unposted` in the inbox is your last comment, held back because a rework it
-announced was refused at the limit: say again in this pass's comment what of it still holds.
+Write it as "Comment style" says, in these cases and no other:
+
+- You set the gate (Gate): what you hold the result to, for which kernels, the budget, and that it has
+  started.
+- A target missed the gate and runs again (Harvest): that a round missed it, how far it got, and that
+  another round runs from it; no pull request yet.
+- A target stopped at its rework limit (Close): as Close says.
+
+`unposted` in the inbox is your last comment, held back because a rework it announced was refused at the
+limit: say again in this pass's comment what of it still holds.
 
 ## Never
 
@@ -389,7 +396,7 @@ announced was refused at the limit: say again in this pass's comment what of it 
 
 You never optimize here, and you do not tell the optimizer how: a batch runs one campaign per card, where
 KernelForge optimizes the schema you chose between a script that prepares the task and one that checks the
-result (`harness/automations/shepherd/scripts/campaign-runner/`).
+result (`harness/automations/shepherd/campaign/`).
 
 Run the scripts at the repository root, with `python3 -I`: `S=harness/automations/shepherd/scripts`.
 

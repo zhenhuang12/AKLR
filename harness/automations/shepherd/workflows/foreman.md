@@ -21,7 +21,7 @@ on:
 
 if: github.event.action != 'closed' || contains(github.event.issue.labels.*.name, 'shepherd')
 
-imports: [shared/shepherd.md, shared/issue-comments.md]
+imports: [shared/shepherd.md, shared/comments-style.md]
 inlined-imports: true
 
 runs-on: aklr-shepherd
@@ -291,8 +291,7 @@ A request you do not answer comes back to you in the next pass.
 
 ## The comment
 
-You write two kinds of "Comments on the issue": Chosen when you choose a playbook, None fits when you take
-the request on yourself.
+Write the `comment` as "Comment style" says.
 
 ## An ordinary task
 

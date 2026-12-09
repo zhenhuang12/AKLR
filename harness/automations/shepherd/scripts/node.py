@@ -19,7 +19,7 @@ import request
 from spur import Spur, Unreached
 
 HERE = Path(__file__).resolve().parent
-WORKER = HERE / "campaign-runner"
+WORKER = HERE.parent / "campaign"
 WORKFLOW = "shepherd-spur.yml"
 DONE, ERROR = re.compile(r"SHEPHERD_DONE (\d+) (\d+) ([0-9a-f]{64})"), re.compile(r"SHEPHERD_ERROR (.*)")
 OVER = ("Failed", "Stopped", "Succeeded")
@@ -32,7 +32,7 @@ WAITS = "the request waits for a node"
 ENTRY = (
     'd=$(mktemp -d) && git -C "$d" init -q && git -C "$d" fetch -q --depth 1 '
     'https://github.com/{repository}.git {commit} && git -C "$d" checkout -q FETCH_HEAD && '
-    'exec bash "$d/harness/automations/shepherd/scripts/campaign-runner/entrypoint.sh"'
+    'exec bash "$d/harness/automations/shepherd/campaign/entrypoint.sh"'
 )
 
 
