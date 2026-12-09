@@ -53,6 +53,7 @@ tools:
 
 safe-outputs:
   add-comment:
+    footer: false
     max: 1
     target: "*"
   replace-label:

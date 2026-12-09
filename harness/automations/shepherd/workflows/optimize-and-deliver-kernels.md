@@ -81,6 +81,7 @@ steps:
 
 safe-outputs:
   add-comment:
+    footer: false
     max: 8
     target: "*"
   replace-label:

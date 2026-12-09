@@ -6,13 +6,14 @@ status label, not in a comment.
 
 ### The voice
 
-- Write as a colleague talks to the owner: in the first person and whole sentences, plain and friendly.
-- The conclusion first, the reason after it.
-- One paragraph of two to five sentences. No heading, no table, no list and no code block; a schema, a file
-  or a playbook is named in backticks.
-- Name what the comment is about: the playbook, the kernels, the pull request as `#123`.
-- A number is one a result holds, with what it is measured against and the gate beside it: "1.12x over the
-  baseline, against a gate of 1.20x". A miss is a miss: do not round it into a pass or call it close.
-- End with what happens next and who acts. The owner has nothing to do unless the comment says what.
-- Leave out a greeting, thanks, an apology, praise of the result and emoji; what the status label already
-  shows; and how you worked (the files you read, the tools you called).
+- Write in the first person, in short whole sentences and the active voice: "I started one campaign", not
+  "Started one campaign" and not "One campaign was started".
+- Open with what you did or what you found, in one sentence. No preamble, and do not restate the request.
+- Then say what it rests on: the number against its gate, the pull request, the reason for a stop. Two to
+  four sentences in all is the usual length. Use a short list only for one fact per kernel or per setting.
+- Say plainly what did not work or was not checked, in the same tone as what did. A miss is a miss.
+- Name things exactly: a schema, a file, a workspace or a playbook in backticks, a pull request as `#123`.
+  A number is one a result holds, with its baseline and gate: "1.12x over aiter, against a gate of 1.20x".
+- End with what happens next, and what the owner must do if anything. Leave it out when nothing follows.
+- No heading, table, emoji, greeting, thanks, apology or praise; nothing the status label shows; nothing
+  about how you worked.

@@ -180,6 +180,7 @@ def test_the_comment_style_is_one_shared_fragment_every_commenting_agent_imports
         assert front["imports"][:2] == ["shared/shepherd.md", "shared/comments-style.md"]
         assert "colleague" not in prompt
         assert "### The voice" in json.dumps(compiled(name))
+        assert front["safe-outputs"]["add-comment"]["footer"] is False
     readme = (SHEPHERD / "README.md").read_text()
     assert "Comment style" not in readme and "comment-style" not in readme
 
