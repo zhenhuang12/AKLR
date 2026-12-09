@@ -12,6 +12,7 @@ on:
     events: [issues]
   workflow_dispatch:
   stale-check: false
+  status-comment: false
 
 concurrency:
   group: foreman-${{ github.event.issue.number || inputs.item_number }}

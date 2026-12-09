@@ -220,6 +220,13 @@ def test_the_foreman_is_the_members_entry_and_starts_a_playbook_through_gh_aw():
     assert "never `shepherd:running`" in prompt and "unless the issue has it already" in prompt
 
 
+def test_the_only_comments_on_a_request_are_the_ones_the_shepherds_app_writes():
+    front, _ = source(FOREMAN)
+    assert front[True]["status-comment"] is False
+    for path in SOURCES:
+        assert "Add comment with workflow run link" not in (LOCKS / f"{path.stem}.lock.yml").read_text()
+
+
 def test_the_playbook_runs_on_a_timer_while_a_request_runs_and_starts_workloads_through_a_script():
     front, prompt = source(PLAYBOOK)
     on = front[True]
