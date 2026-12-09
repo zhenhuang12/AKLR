@@ -16,8 +16,8 @@ mcp-servers:
 
 ## Primus-SaFE
 
-The shepherd's machines are Primus-SaFE workloads, in the workspaces `hyperloom-dev` and
-`primus-turbo-dev`. The MCP server `safe` reads them and changes nothing: `workload_list` and `workload_get`
+The shepherd's machines are Primus-SaFE workloads, in the workspaces `crusoe-hyperloom-dev` and
+`crusoe-primus-turbo-dev`. The MCP server `safe` reads them and changes nothing: `workload_list` and `workload_get`
 (a workload's phase: `Pending`, `Running`, `Succeeded`, `Failed`, `Stopped`), `workload_logs`,
 `workload_events` and `workload_pod_logs` (why it ended), `workspace_get` and `flavor_avail` (which
 workspace has free machines). A request's workloads are named `shepherd-<issue>-<n>`; `workload_list`

@@ -1,7 +1,7 @@
 ---
 {
   "job": {
-    "workspaces": ["hyperloom-dev", "primus-turbo-dev"],
+    "workspaces": ["crusoe-hyperloom-dev", "crusoe-primus-turbo-dev"],
     "image": "lmsysorg/sglang:v0.5.23-rocm10-mi35x@sha256:cff45eca86da10fbe140f85df196ef241e932bbae8036afa45942e633c3ed6c5",
     "gpus": 8,
     "cpus": 64,

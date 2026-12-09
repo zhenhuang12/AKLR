@@ -128,7 +128,7 @@ safe-outputs:
           required: true
           type: string
         workspace:
-          description: The SaFE workspace to run in, hyperloom-dev or primus-turbo-dev, whichever has a free node.
+          description: The SaFE workspace to run in, crusoe-hyperloom-dev or crusoe-primus-turbo-dev, whichever has a free node.
           required: true
           type: string
         campaigns:
@@ -283,8 +283,8 @@ twice is a question for the doctor's report, not a third run.
 1. Read the issue with your GitHub tools and the request's file. **No file yet**: the foreman's write may not
    have landed (it is pushed after its run, alongside the dispatch). Start the file yourself as "The
    request's file" says, with this playbook and the issue's text quoted, and go on.
-2. Read the request's workloads with `workload_list` once per workspace, `workspace` `hyperloom-dev` and then
-   `primus-turbo-dev` (SaFE refuses a list without a workspace), `workload_id` `shepherd-<issue>-`, and
+2. Read the request's workloads with `workload_list` once per workspace, `workspace` `crusoe-hyperloom-dev` and then
+   `crusoe-primus-turbo-dev` (SaFE refuses a list without a workspace), `workload_id` `shepherd-<issue>-`, and
    `workload_get`. When the file says you asked for a workload in an earlier run and none appeared, that
    run's `start_workload` job refused or failed: read its log with the `agentic-workflows` tools (`logs` of
    that run, or `audit` of it), and record the reasons.
@@ -370,7 +370,7 @@ nobody confirms it first. "Show me the plan first": the gate and the comment, no
    that already has its pull request adds `"start_from": "shepherd/<issue>-<slug>"`, its branch: the
    campaign starts from the branch's tip, the kernel the pull request holds, and returns only what it adds.
    A target without one has no `start_from` and starts from `main`.
-4. Choose the workspace: `flavor_avail` and `workspace_get` for `hyperloom-dev` and `primus-turbo-dev`, and
+4. Choose the workspace: `flavor_avail` and `workspace_get` for `crusoe-hyperloom-dev` and `crusoe-primus-turbo-dev`, and
    take one with a free node of 8 GPUs; when neither has one, take the one whose queue is shorter.
 5. Call `start_workload` once, with the issue, the workspace and the campaigns as JSON text. Record under
    `## Workloads` that you asked, with the campaigns. The script refuses a workload for a closed issue or one

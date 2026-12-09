@@ -43,7 +43,7 @@ or `shepherd:done`.
    some of their Points), the rows a result has to reach (`performance` `speedup` `at_least` 1.2, say) and a
    budget. It comments the gate and asks for a workload at once.
 4. **Workload.** The agent reads SaFE through SaFE's MCP server, with read tools only, picks a workspace with a
-   free node (`hyperloom-dev` or `primus-turbo-dev`) and asks for a **workload** with the safe output
+   free node (`crusoe-hyperloom-dev` or `crusoe-primus-turbo-dev`) and asks for a **workload** with the safe output
    `start_workload`: the issue, the workspace and the **campaigns**, one per GPU. A job with no agent runs
    `optimize-and-deliver-kernels/workload.py start`, which checks the request against `RESOURCES.md` and the
    issue's workloads on SaFE, and creates the workload from the configured image, GPUs and entry command. In the
@@ -102,12 +102,12 @@ Then:
   `SHEPHERD_APP_PRIVATE_KEY`, and `SHEPHERD_SAFE_API_KEY`: a Primus-SaFE API key, for now the owner's personal
   one. It creates and stops workloads in `start_workload` and `stop_workload`, downloads ended workloads' logs
   in the playbook's `results` step, and reads SaFE for the agents through the MCP gateway. In both
-  `hyperloom-dev` and `primus-turbo-dev` it must be allowed to list, read, create and stop workloads and to
+  `crusoe-hyperloom-dev` and `crusoe-primus-turbo-dev` it must be allowed to list, read, create and stop workloads and to
   download their logs: every list names its workspace.
 - **Variables.** `SHEPHERD_APP_ID`, `SHEPHERD_LLM_MODEL` and `SHEPHERD_SAFE_URL`, SaFE's address without a path
   (the workflows add `/api/v1/safe-mcp/mcp` for MCP, `workload.py` adds `/api/v1`). The runner and the MCP
   gateway must reach it, and the runner the storage SaFE's log download redirects to.
-- **The SaFE secret**, in both `hyperloom-dev` and `primus-turbo-dev`, a general secret the workloads mount
+- **The SaFE secret**, in both `crusoe-hyperloom-dev` and `crusoe-primus-turbo-dev`, a general secret the workloads mount
   read-only at `/etc/secrets/<name>/`: `shepherd-model` (`job.model_secret`) with the files `ANTHROPIC_API_KEY`
   and `ANTHROPIC_BASE_URL`, the model gateway a campaign calls.
 - **The image** (`job.image`) has `git`, `tar`, `base64`, `awk` and `python3`: the pod clones, packs and

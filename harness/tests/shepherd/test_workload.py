@@ -26,7 +26,7 @@ IMAGE = "registry.example/aiter@sha256:" + "a" * 64
 NAMED = re.compile(r"shepherd-5-\d{12}")
 CONFIG = {
     "job": {
-        "workspaces": ["hyperloom-dev", "primus-turbo-dev"],
+        "workspaces": ["crusoe-hyperloom-dev", "crusoe-primus-turbo-dev"],
         "image": IMAGE,
         "gpus": 8,
         "cpus": 64,
@@ -164,7 +164,7 @@ def fake():
     server.shutdown()
 
 
-def tagged(issue, n, phase="Running", workspace="hyperloom-dev", ended=None, campaigns=()):
+def tagged(issue, n, phase="Running", workspace="crusoe-hyperloom-dev", ended=None, campaigns=()):
     env = {"SHEPHERD_ISSUE": str(issue), "SHEPHERD_CAMPAIGNS": json.dumps([{"id": c} for c in campaigns])}
     found = {
         "workloadId": f"shepherd-{issue}-{n}",
@@ -226,7 +226,7 @@ def run(fake, repo, *args, campaigns=None, key=KEY):
     )
 
 
-def start(fake, repo, campaigns, issue="5", workspace="hyperloom-dev"):
+def start(fake, repo, campaigns, issue="5", workspace="crusoe-hyperloom-dev"):
     return run(fake, repo, "start", "--issue", issue, "--workspace", workspace, campaigns=campaigns)
 
 
@@ -256,7 +256,7 @@ def test_start_creates_one_workload_made_of_the_configuration_and_the_campaigns(
     ((_, _, _, body),) = created(fake)
     sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
     sha = sha.stdout.strip()
-    assert body["workloadId"] == name and body["workspaceId"] == "hyperloom-dev"
+    assert body["workloadId"] == name and body["workspaceId"] == "crusoe-hyperloom-dev"
     assert body["groupVersionKind"] == {"group": "", "version": "v1", "kind": "PyTorchJob"}
     assert body["images"] == [IMAGE]
     assert body["resources"] == [{"replica": 1, "cpu": "64", "gpu": "8", "memory": "512Gi"}]
@@ -297,12 +297,12 @@ def test_a_new_workload_never_takes_the_name_of_one_deleted_on_safe(fake, repo):
 
 
 def test_every_list_names_one_of_the_configured_workspaces_and_both_are_read(fake, repo):
-    fake.state["workloads"]["shepherd-5-1"] = tagged(5, 1, workspace="primus-turbo-dev")
+    fake.state["workloads"]["shepherd-5-1"] = tagged(5, 1, workspace="crusoe-primus-turbo-dev")
     fake.state["workloads"]["shepherd-5-2"] = tagged(5, 2)
     assert start(fake, repo, [campaign()]).returncode != 0
     assert run(fake, repo, "stop", "--issue", "5").returncode == 0
     queried = lists(fake)
-    assert {query["workspaceId"] for query in queried} == {"hyperloom-dev", "primus-turbo-dev"}
+    assert {query["workspaceId"] for query in queried} == {"crusoe-hyperloom-dev", "crusoe-primus-turbo-dev"}
     assert all(query.get("workspaceId") for query in queried)
     assert {w["phase"] for w in fake.state["workloads"].values()} == {"Stopped"}
 
@@ -327,7 +327,7 @@ def test_a_workspace_outside_the_configured_ones_is_refused(fake, repo):
     reasons = refused(start(fake, repo, [campaign()], workspace="someone-elses"))
     assert any("someone-elses" in reason for reason in reasons)
     assert not created(fake)
-    assert start(fake, repo, [campaign()], workspace="primus-turbo-dev").returncode == 0
+    assert start(fake, repo, [campaign()], workspace="crusoe-primus-turbo-dev").returncode == 0
 
 
 def test_more_campaigns_than_a_workload_holds_are_refused(fake, repo):
@@ -339,7 +339,7 @@ def test_more_campaigns_than_a_workload_holds_are_refused(fake, repo):
 
 
 def test_the_workloads_an_issue_has_are_counted_on_safe_whatever_their_phase(fake, repo):
-    fake.state["workloads"]["shepherd-5-1"] = tagged(5, 1, "Succeeded", workspace="primus-turbo-dev")
+    fake.state["workloads"]["shepherd-5-1"] = tagged(5, 1, "Succeeded", workspace="crusoe-primus-turbo-dev")
     fake.state["workloads"]["shepherd-6-1"] = tagged(6, 1)
     fake.state["workloads"]["shepherd-6-2"] = tagged(6, 2)
     fake.state["workloads"]["other"] = {**tagged(5, 9), "workloadId": "other", "env": {}}
@@ -432,7 +432,7 @@ def test_stop_stops_the_issues_unfinished_workloads_and_nothing_else(fake, repo)
     fake.state["workloads"] |= {
         "shepherd-5-1": tagged(5, 1, "Succeeded"),
         "shepherd-5-2": tagged(5, 2, "Running"),
-        "shepherd-5-3": tagged(5, 3, "Pending", workspace="primus-turbo-dev"),
+        "shepherd-5-3": tagged(5, 3, "Pending", workspace="crusoe-primus-turbo-dev"),
         "shepherd-6-1": tagged(6, 1, "Running"),
     }
     done = run(fake, repo, "stop", "--issue", "5")
@@ -600,7 +600,9 @@ def test_results_unpack_what_each_ended_workload_returned_and_index_what_did_not
         "shepherd-5-1": tagged(
             5, 1, "Succeeded", ended=hour, campaigns=["shepherd-5-1-c0", "shepherd-5-1-c1"]
         ),
-        "shepherd-5-2": tagged(5, 2, "Failed", "primus-turbo-dev", ended=hour, campaigns=["shepherd-5-2-c0"]),
+        "shepherd-5-2": tagged(
+            5, 2, "Failed", "crusoe-primus-turbo-dev", ended=hour, campaigns=["shepherd-5-2-c0"]
+        ),
         "shepherd-6-1": tagged(6, 1, "Stopped", ended=hour, campaigns=["shepherd-6-1-c0"]),
         "shepherd-5-3": tagged(5, 3, "Succeeded", ended=100 * hour, campaigns=["shepherd-5-3-c0"]),
         "shepherd-5-4": tagged(5, 4, "Running", campaigns=["shepherd-5-4-c0"]),
@@ -632,7 +634,7 @@ def test_results_unpack_what_each_ended_workload_returned_and_index_what_did_not
     second = index["workloads"]["shepherd-5-2"]
     assert (second["issue"], second["workspace"], list(second["failed"])) == (
         "5",
-        "primus-turbo-dev",
+        "crusoe-primus-turbo-dev",
         ["log"],
     )
     third = index["workloads"]["shepherd-6-1"]
@@ -645,7 +647,7 @@ def test_results_unpack_what_each_ended_workload_returned_and_index_what_did_not
 
 def test_results_record_a_workspace_that_cannot_be_listed_and_go_on(fake, repo, tmp_path):
     fake.state["workloads"]["shepherd-5-1"] = tagged(
-        5, 1, "Succeeded", "primus-turbo-dev", ended=timedelta(0)
+        5, 1, "Succeeded", "crusoe-primus-turbo-dev", ended=timedelta(0)
     )
     done = run(fake, repo, "results", "--out", str(tmp_path / "r"), key="wrong")
     assert done.returncode == 0, done.stderr
@@ -709,6 +711,6 @@ def test_the_shepherds_configuration_has_every_key_workload_reads():
     for section in ("job", "runtime", "limits", "results"):
         assert set(CONFIG[section]) <= set(config[section]), section
     assert "push_secret" not in config["job"]
-    assert config["job"]["workspaces"] == ["hyperloom-dev", "primus-turbo-dev"]
+    assert config["job"]["workspaces"] == ["crusoe-hyperloom-dev", "crusoe-primus-turbo-dev"]
     assert "@sha256:" in config["job"]["image"] and config["job"]["gpus"] == 8
     assert set(config["limits"]["loop_hours"]) == {"min", "max", "default"}
