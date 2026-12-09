@@ -50,7 +50,7 @@ credentials here.
 | `node.account`, `node.qos`, `node.partition` | Where on Spur the node is asked for. |
 | `node.gpus`, `node.cards`, `node.cpus`, `node.memory` | One whole MI355X node, and how many runners it holds: one per card, one campaign each. |
 | `node.minutes` | Spur's time limit of the node. |
-| `node.accept_minutes` | The node registers runners for new campaigns this long, so every campaign it takes ends before the node does: `minutes` less `campaign.timeout_minutes` and ten more. |
+| `node.accept_minutes` | The node registers runners for new campaigns this long, so every campaign it takes ends before the node does: `minutes` less `campaign.timeout_minutes` and ten more. After it, the node removes its listening runners and the gate holds another node when campaigns wait. |
 | `node.idle_minutes` | The node leaves after this long without a running campaign. |
 | `campaign.image` | The image every campaign runs in, pinned by digest: AKLR's `aiter_image` in `stack.json`, which its GPU CI tests in. Change both together. |
 | `campaign.timeout_minutes` | The time a campaign has in its container, the runtime's setup and the checks after the loop included. The job's own limit in `shepherd-campaign.yml` is 20 minutes more. |

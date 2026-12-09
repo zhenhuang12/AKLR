@@ -32,13 +32,13 @@ def run(*command):
 
 
 def held():
-    """The id of the shepherd's node job that is pending or running, or None."""
+    """The id of the shepherd's node job that is pending or running and still takes campaigns, or None."""
     queued = run("squeue", "-h", "-u", getpass.getuser(), "-n", JOB, "-o", "%i|%T")
     if queued.returncode:
         raise RuntimeError(f"squeue failed: {queued.stderr.strip()[-400:]}")
     for line in queued.stdout.splitlines():
         number, _, status = line.strip().partition("|")
-        if status in HELD:
+        if status in HELD and not (ROOT / f"draining-{number}").exists():
             return number
     return None
 

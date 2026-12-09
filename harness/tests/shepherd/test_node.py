@@ -92,6 +92,12 @@ def test_a_node_that_is_leaving_does_not_count(spur):
     assert json.loads(gate(spur).stdout) == {"job": "4242", "new": True}
 
 
+def test_a_node_that_takes_no_new_campaign_does_not_count(spur):
+    (spur / "queue").write_text("901|RUNNING\n")
+    (spur / "home/.shepherd/draining-901").write_text("")
+    assert json.loads(gate(spur).stdout) == {"job": "4242", "new": True}
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -140,3 +146,4 @@ def test_the_node_registers_one_time_runners_and_keeps_its_credential_out_of_a_c
     assert re.search(r"RUNNER_SHA256=[0-9a-f]{64}\n", text) and "sha256sum -c" in text
     assert "docker run" not in text and "--privileged" not in text
     assert "trap leave EXIT" in text and "actions/runners/$id" in text
+    assert 'touch "$draining"; remove_runners' in text and 'rm -rf "$root" "$draining"' in text

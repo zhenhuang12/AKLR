@@ -91,8 +91,15 @@ jobs:
           docker cp -q "$dir/spec.json" "$NAME:/campaign/spec.json"
           code=0
           docker start -a "$NAME" || code=$?
-          mkdir -p "$dir/out"
-          docker cp -q "$NAME:/out/." "$dir/out" || echo "::warning::the container left no result"
+          mkdir -p "$dir/out" "$dir/left"
+          docker cp -q "$NAME:/out/." "$dir/left" || echo "::warning::the container left no result"
+          for name in result.json changes.patch log_tail.txt; do
+            file=$dir/left/$name
+            if [[ -f $file && ! -L $file ]] && (( $(stat -c %s "$file") <= 16 << 20 )); then
+              mv "$file" "$dir/out/$name"
+            fi
+          done
+          rm -rf "$dir/left"
           exit "$code"
       - name: Remove the container
         if: always()
@@ -130,8 +137,9 @@ jobs:
             const workflow = { ...context.repo, workflow_id: 'optimize-and-deliver-kernels.lock.yml' };
             const runs = await github.rest.actions.listWorkflowRuns({ ...workflow, per_page: 30 });
             const waits = ['queued', 'pending', 'requested', 'waiting'];
-            if (runs.data.workflow_runs.some(run => waits.includes(run.status))) {
-              core.info('a pass of the playbook already waits; it reads this campaign too');
+            const every = run => (run.display_title || '').trim() === 'optimize-and-deliver-kernels';
+            if (runs.data.workflow_runs.some(run => waits.includes(run.status) && every(run))) {
+              core.info('a pass over every request already waits; it reads this campaign too');
               return;
             }
             await github.rest.actions.createWorkflowDispatch({ ...workflow, ref: 'main' });

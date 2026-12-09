@@ -95,6 +95,7 @@ def campaign_of(inputs):
     """The campaign the run's inputs name, each input a string as workflow_dispatch gives it."""
     reasons = [f"has the input {name!r}, which is not a campaign's" for name in sorted(set(inputs) - INPUTS)]
     value = {name: (inputs.get(name) or "").strip() for name in INPUTS}
+    value["schema"] = inputs.get("schema") or ""  # as the run's title has it, which is what the limit counts
     points, hours = None, None
     if value["points"]:
         try:
@@ -199,7 +200,7 @@ def git(root, *args):
 def check(config, inputs, root, out):
     """Write the spec and the container's environment of the campaign this run was dispatched with."""
     limits, run = config["limits"], os.environ["GITHUB_RUN_ID"]
-    issue = (inputs.get("issue") or "").strip()
+    issue = inputs.get("issue") or ""
     if not re.fullmatch(r"[1-9][0-9]{0,9}", issue):
         raise Refused([f"the issue {issue!r} is not a number"])
     campaign, reasons = campaign_of(inputs)

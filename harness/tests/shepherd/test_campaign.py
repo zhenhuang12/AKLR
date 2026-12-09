@@ -276,6 +276,15 @@ def test_every_reason_is_given_at_once_and_an_issue_is_a_number(fake, repo, tmp_
     assert refused(fake, repo, tmp_path, issue="5; id") == ["the issue '5; id' is not a number"]
 
 
+@pytest.mark.parametrize(
+    "change", [{"issue": "5 "}, {"issue": " 5"}, {"schema": " " + SCHEMA}, {"schema": SCHEMA + " "}]
+)
+def test_an_issue_or_schema_with_space_around_it_is_refused_for_its_run_would_not_be_counted(
+    fake, repo, tmp_path, change
+):
+    assert refused(fake, repo, tmp_path, **change)
+
+
 def test_results_write_what_each_completed_campaign_returned_and_index_every_run(fake, repo, tmp_path):
     files = {"result.json": '{"stage": "loop"}', "changes.patch": "From 0\n", "log_tail.txt": "tail\n"}
     fake.state["runs"] = [

@@ -12,15 +12,21 @@ log() { echo "[$(date -u +%FT%TZ)] $*"; }
 busy() { pgrep -u "$(id -u)" -f Runner.Worker > /dev/null; }
 accepts() { [[ ! -e $root/stop ]] && (( $(date +%s) < started + ACCEPT_MINUTES * 60 )); }
 
+draining=$HOME/.shepherd/draining-${SLURM_JOB_ID:-$$}
+# GitHub refuses to remove a runner that runs a campaign, so this removes the ones that only listen.
+remove_runners() {
+  gh api --paginate "repos/$REPOSITORY/actions/runners" -q ".runners[] | select(.name | startswith(\"$node-\")) | .id" |
+    while read -r id; do gh api -X DELETE "repos/$REPOSITORY/actions/runners/$id" > /dev/null 2>&1; done
+}
+
 leave() {
   trap - EXIT TERM INT
-  touch "$root/stop"
+  touch "$root/stop" "$draining"
   pkill -TERM -u "$(id -u)" -f "$root/" 2> /dev/null
   kill $(jobs -p) 2> /dev/null; wait
   docker ps -aq --filter label=shepherd=campaign | xargs -r docker rm -f > /dev/null 2>&1
-  gh api --paginate "repos/$REPOSITORY/actions/runners" -q ".runners[] | select(.name | startswith(\"$node-\")) | .id" |
-    while read -r id; do gh api -X DELETE "repos/$REPOSITORY/actions/runners/$id" > /dev/null 2>&1; done
-  rm -rf "$root"
+  remove_runners
+  rm -rf "$root" "$draining"
   log "the node is released"
 }
 trap leave EXIT
@@ -51,5 +57,9 @@ while (( $(date +%s) < started + MINUTES * 60 - 300 )); do
   sleep 30
   if busy; then idle=0; else idle=$(( idle + 30 )); fi
   if (( idle >= IDLE_MINUTES * 60 )); then log "idle for $IDLE_MINUTES minutes"; break; fi
+  if ! accepts && [[ ! -e $draining ]]; then
+    log "takes no new campaign; the gate may hold another node"
+    touch "$draining"; remove_runners
+  fi
   if ! accepts && ! busy; then log "takes no new campaign and runs none"; break; fi
 done

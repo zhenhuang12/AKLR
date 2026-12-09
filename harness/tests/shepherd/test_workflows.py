@@ -298,6 +298,7 @@ def test_a_campaign_runs_in_a_container_without_privileges_and_wakes_the_playboo
         r"--privileged|docker\.sock|seccomp=unconfined|\s-v\s|--volume|--mount|--network", run
     )
     assert "-e ANTHROPIC_API_KEY " in run and "SHEPHERD_LLM_API_KEY" not in run
+    assert 'docker cp -q "$NAME:/out/." "$dir/left"' in run and "[[ -f $file && ! -L $file ]]" in run
     assert "SHEPHERD_APP" not in json.dumps(campaign) and "SPUR" not in text
     assert campaign["steps"][-1]["with"]["name"] == "campaign" and campaign["steps"][-1]["if"] == "always()"
     assert wake["needs"] == ["campaign"] and wake["if"] == "always()" and wake["runs-on"] == "aklr-shepherd"
