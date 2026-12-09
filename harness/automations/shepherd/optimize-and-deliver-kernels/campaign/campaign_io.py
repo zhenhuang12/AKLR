@@ -113,10 +113,10 @@ def result(spec, run, clone, base):
     head = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], capture_output=True, text=True)
     return {
         "id": spec["id"],
+        "issue": spec.get("issue"),
         "target": spec["target"],
         "start": base,
         "start_from": spec.get("start_from"),
-        "gate": spec.get("gate"),
         "stage": stage,
         "ended": why if why in ENDINGS else None,
         "knowledge_commit": first[0] if learned and all(file.startswith(BOOK) for file in learned) else None,
@@ -140,26 +140,13 @@ def result(spec, run, clone, base):
 
 def main(argv):
     command, *args = argv
-    if command == "carried":
-        specs = json.loads(os.environ["SHEPHERD_CAMPAIGNS"])
-        if not isinstance(specs, list) or not all({"id", "card", "model"} <= set(spec) for spec in specs):
-            raise ValueError("SHEPHERD_CAMPAIGNS is not a list of campaigns with an id, a card and a model")
-        Path(args[0]).write_text(json.dumps(specs))
-        return 0
     if command == "carry":
         print(carry(*args[:3]))
-        return 0
-    if command == "specs":
-        specs, out = json.loads(Path(args[0]).read_text()), Path(args[1])
-        for spec in specs:
-            (out / f"{spec['id']}.json").write_text(json.dumps(spec))
-            print(spec["id"])
         return 0
     spec = json.loads(Path(args[0]).read_text())
     if command == "env":
         target = Path(spec["target"]["schema"])
         values = {
-            "CARD": spec["card"],
             "BACKEND": spec["backend"],
             "MODE": spec["mode"],
             "LOOP_HOURS": spec["loop_hours"],

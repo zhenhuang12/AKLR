@@ -13,16 +13,8 @@ SOURCES = sorted((SHEPHERD / "workflows").glob("*.md"))
 LOCKS = REPOSITORY / ".github/workflows"
 FOREMAN, PLAYBOOK, DOCTOR = "foreman", "optimize-and-deliver-kernels", "diagnose-stops"
 APP = "aklr-shepherd[bot]"
-RESULTS = "Fetch what the workloads returned"
-READ_TOOLS = [
-    "workload_get",
-    "workload_list",
-    "workload_logs",
-    "workload_events",
-    "workload_pod_logs",
-    "workspace_get",
-    "flavor_avail",
-]
+CAMPAIGN = "shepherd-campaign"
+RESULTS = "Fetch what the campaigns returned"
 
 
 def source(name):
@@ -48,7 +40,7 @@ def test_every_source_has_its_lock_and_nothing_else_is_beside_either():
     assert sorted(path.name for path in LOCKS.glob("*.lock.yml")) == [
         f"{path.stem}.lock.yml" for path in SOURCES
     ]
-    assert not list(LOCKS.glob("shepherd*"))
+    assert [path.name for path in LOCKS.glob("shepherd*")] == [f"{CAMPAIGN}.yml"]
     assert not (SHEPHERD.parent / ".github").exists()
 
 
@@ -114,7 +106,7 @@ def test_no_job_on_the_shepherds_runner_runs_what_an_agent_left_in_its_checkout(
             assert names.index("Start from an empty workspace") < min(checkouts), name
 
 
-def test_the_shepherds_own_code_is_the_workload_and_the_campaign():
+def test_the_shepherds_own_code_is_the_campaign_and_its_node():
     code = sorted(
         str(path.relative_to(SHEPHERD))
         for path in SHEPHERD.rglob("*")
@@ -122,34 +114,34 @@ def test_the_shepherds_own_code_is_the_workload_and_the_campaign():
     )
     assert code == [
         "compile_workflows.sh",
+        "optimize-and-deliver-kernels/campaign.py",
         "optimize-and-deliver-kernels/campaign/bootstrap.sh",
         "optimize-and-deliver-kernels/campaign/campaign_io.py",
         "optimize-and-deliver-kernels/campaign/entrypoint.sh",
         "optimize-and-deliver-kernels/campaign/retry.sh",
-        "optimize-and-deliver-kernels/campaign/run_campaigns.sh",
-        "optimize-and-deliver-kernels/workload.py",
+        "optimize-and-deliver-kernels/campaign/run_campaign.sh",
+        "optimize-and-deliver-kernels/node/node.sh",
+        "optimize-and-deliver-kernels/node/spur_gate.py",
     ]
     assert not (SHEPHERD / "scripts").exists()
 
 
 @pytest.mark.parametrize("path", SOURCES, ids=lambda path: path.stem)
-def test_the_agent_writes_nothing_itself_and_holds_no_key_of_safe(path):
+def test_the_agent_writes_nothing_itself_and_holds_no_key_of_spur(path):
     jobs = compiled(path.stem)["jobs"]
     assert set(jobs["agent"]["permissions"].values()) == {"read"}
+    for name, job in jobs.items():
+        if "SHEPHERD_SPUR_SSH_KEY" in json.dumps(job):
+            assert (path.stem, name) == (PLAYBOOK, "node")
     for step in jobs["agent"]["steps"]:
         if step.get("name") == RESULTS:
             assert path.stem == PLAYBOOK
-            assert step["env"]["SHEPHERD_SAFE_API_KEY"] == "${{ secrets.SHEPHERD_SAFE_API_KEY }}"
-            assert "SHEPHERD_SAFE_API_KEY" not in step["run"] and "workload.py results" in step["run"]
-        elif "SHEPHERD_SAFE_API_KEY" in json.dumps(step) and step.get("name") not in (
-            "Start MCP Gateway",
-            "Redact secrets in logs",
-        ):
-            assert "--exclude-env SHEPHERD_SAFE_API_KEY" in step["run"], step.get("name")
+            assert step["env"]["GH_TOKEN"] == "${{ github.token }}" and "campaign.py results" in step["run"]
     front, _ = source(path.stem)
-    assert "SPUR" not in json.dumps(front) and "SHEPHERD_ALLOWED_USERS" not in json.dumps(front)
-    assert "scripts/" not in (LOCKS / f"{path.stem}.lock.yml").read_text()
+    assert "mcp-servers" not in front and "SAFE" not in json.dumps(front)
+    assert "SHEPHERD_ALLOWED_USERS" not in json.dumps(front)
     lock = (LOCKS / f"{path.stem}.lock.yml").read_text()
+    assert "scripts/" not in lock and "SHEPHERD_SAFE" not in lock
     assert "DEPLOY_KEY" not in lock and "GIT_SSH_COMMAND" not in lock and "shepherd-push" not in lock
 
 
@@ -157,18 +149,6 @@ def test_the_agent_writes_nothing_itself_and_holds_no_key_of_safe(path):
 def test_a_locks_workflow_dispatch_holds_its_inputs_only(path):
     dispatch = compiled(path.stem)[True]["workflow_dispatch"]
     assert dispatch is None or set(dispatch) <= {"inputs"}, dispatch
-
-
-@pytest.mark.parametrize("name", [PLAYBOOK, DOCTOR])
-def test_safes_mcp_server_has_its_read_tools_only(name):
-    front, _ = source(name)
-    assert front["mcp-servers"]["safe"]["allowed"] == READ_TOOLS
-    lock = (LOCKS / f"{name}.lock.yml").read_text()
-    (tools,) = re.findall(r'"safe": \{.*?"tools": \[(.*?)\]', lock, re.S)
-    assert json.loads(f"[{tools}]") == READ_TOOLS
-    assert not re.search(r"workload_(create|stop|delete|update|resume|batch)", lock)
-    assert "shared/safe-mcp.md" in front["imports"]
-    assert "mcp-servers" not in source(FOREMAN)[0]
 
 
 def test_the_output_style_is_one_shared_fragment_and_every_commenting_agent_has_its_own_format():
@@ -232,7 +212,7 @@ def test_the_only_comments_on_a_request_are_the_ones_the_shepherds_app_writes():
         assert "Add comment with workflow run link" not in (LOCKS / f"{path.stem}.lock.yml").read_text()
 
 
-def test_the_playbook_runs_on_a_timer_while_a_request_runs_and_starts_workloads_through_a_script():
+def test_the_playbook_runs_on_a_timer_while_a_request_runs_and_starts_campaigns_through_gh_aw():
     front, prompt = source(PLAYBOOK)
     on = front[True]
     assert on["schedule"] and set(on["workflow_dispatch"]["inputs"]) == {"issue"}
@@ -255,27 +235,77 @@ def test_the_playbook_runs_on_a_timer_while_a_request_runs_and_starts_workloads_
     assert front["checkout"]["fetch"] == ["shepherd/*"]
     assert "agentic-workflows" in front["tools"]
     assert all(t["from"] == "shepherd:running" for t in outputs["replace-label"]["allowed-transitions"])
-    assert sorted(outputs["jobs"]) == ["start-workload", "stop-workload"]
-    assert set(outputs["jobs"]["start-workload"]["inputs"]) == {"issue", "workspace", "campaigns"}
-    assert set(outputs["jobs"]["stop-workload"]["inputs"]) == {"issue"}
+    assert outputs["dispatch-workflow"] == {"workflows": [CAMPAIGN], "max": 8} and "jobs" not in outputs
     jobs = compiled(PLAYBOOK)["jobs"]
-    runs = {
-        name: "\n".join(s.get("run", "") for s in jobs[name]["steps"])
-        for name in ("start_workload", "stop_workload")
-    }
-    assert 'python3 -I "$WORKLOAD" start ' in runs["start_workload"]
-    assert 'python3 -I "$WORKLOAD" stop ' in runs["stop_workload"]
-    for name in ("start_workload", "stop_workload"):
-        assert jobs[name]["permissions"] == {"contents": "read"} and jobs[name]["runs-on"] == "aklr-shepherd"
-        checkout = next(s for s in jobs[name]["steps"] if "actions/checkout" in s.get("uses", ""))
-        assert checkout["with"]["ref"] == "main"
-        assert "while IFS= read -r" in runs[name] and "^[1-9][0-9]{0,9}$" in runs[name]
     steps = [step.get("name") for step in jobs["agent"]["steps"]]
     assert steps.index(RESULTS) < steps.index("Execute Claude Code CLI")
-    assert "/tmp/gh-aw/agent/shepherd-results" in prompt and "shepherd/<issue>-<workload>" not in prompt
+    assert "/tmp/gh-aw/agent/shepherd-campaigns" in prompt and "shepherd_campaign" in prompt
     assert "shepherd/<issue>-<slug>" in prompt and "push_to_pull_request_branch" in prompt
-    assert "agentic-workflows" in prompt and "once per workspace" in prompt
-    assert "start_workload" in prompt and "stop_workload" in prompt
+    assert "workload" not in prompt.replace("`workloads[].axes`", "") and "SaFE" not in prompt
+
+
+def test_a_pass_that_a_campaign_wakes_queues_behind_the_running_one():
+    front, _ = source(PLAYBOOK)
+    assert front["concurrency"]["group"] == PLAYBOOK and front["concurrency"]["queue"] == "max"
+    assert front["concurrency"]["cancel-in-progress"] is False
+    assert compiled(PLAYBOOK)["concurrency"] == {
+        "group": PLAYBOOK,
+        "cancel-in-progress": False,
+        "queue": "max",
+    }
+
+
+def test_the_playbook_asks_spur_for_a_node_after_its_agent_and_only_while_a_campaign_waits():
+    node = compiled(PLAYBOOK)["jobs"]["node"]
+    assert "safe_outputs" in node["needs"] and node["runs-on"] == "aklr-shepherd"
+    assert node["permissions"] == {"actions": "read", "contents": "read"}
+    names = [step.get("name") for step in node["steps"]]
+    checkout = next(step for step in node["steps"] if "actions/checkout" in step.get("uses", ""))
+    assert names.index("Start from an empty workspace") < node["steps"].index(checkout)
+    assert checkout["with"] == {"ref": "main", "persist-credentials": False}
+    (ask,) = [step for step in node["steps"] if "SHEPHERD_SPUR_SSH_KEY" in json.dumps(step)]
+    assert f"workflows/{CAMPAIGN}.yml/runs" in ask["run"] and "[[ $waiting -gt 0 ]] || exit 0" in ask["run"]
+    assert "StrictHostKeyChecking=yes" in ask["run"] and ask["run"].rstrip().splitlines()[
+        -1
+    ].lstrip().startswith('"$SHEPHERD_SPUR_HOST" node')
+    assert "SHEPHERD_SPUR_SSH_KEY" not in ask["run"].replace('"$SHEPHERD_SPUR_SSH_KEY" >', "")
+
+
+def test_a_campaign_runs_in_a_container_without_privileges_and_wakes_the_playbook():
+    text = (LOCKS / f"{CAMPAIGN}.yml").read_text()
+    workflow = yaml.safe_load(text)
+    assert workflow["permissions"] == {}
+    assert set(workflow[True]["workflow_dispatch"]["inputs"]) == {
+        "issue",
+        "schema",
+        "points",
+        "mode",
+        "backend",
+        "loop_hours",
+        "model",
+        "start_from",
+    }
+    campaign, wake = workflow["jobs"]["campaign"], workflow["jobs"]["wake"]
+    assert campaign["runs-on"] == CAMPAIGN and set(campaign["permissions"].values()) == {"read"}
+    names = [step.get("name") for step in campaign["steps"]]
+    assert names.index("Check the campaign") < names.index("Run it in a container without privileges")
+    check, container = campaign["steps"][1], campaign["steps"][2]
+    assert 'campaign.py" check' in check["run"] and check["env"]["SHEPHERD_INPUTS"] == "${{ toJSON(inputs) }}"
+    assert "inputs." not in json.dumps([step.get("run") for step in campaign["steps"]])
+    run = container["run"]
+    assert "--cap-drop ALL" in run and "--security-opt no-new-privileges" in run
+    assert not re.search(
+        r"--privileged|docker\.sock|seccomp=unconfined|\s-v\s|--volume|--mount|--network", run
+    )
+    assert "-e ANTHROPIC_API_KEY " in run and "SHEPHERD_LLM_API_KEY" not in run
+    assert "SHEPHERD_APP" not in json.dumps(campaign) and "SPUR" not in text
+    assert campaign["steps"][-1]["with"]["name"] == "campaign" and campaign["steps"][-1]["if"] == "always()"
+    assert wake["needs"] == ["campaign"] and wake["if"] == "always()" and wake["runs-on"] == "aklr-shepherd"
+    assert wake["steps"][0]["with"]["permission-actions"] == "write"
+    assert f"{PLAYBOOK}.lock.yml" in wake["steps"][1]["with"]["script"]
+    pins = dict(re.findall(r"uses: (\S+)@([0-9a-f]{40})", (LOCKS / f"{PLAYBOOK}.lock.yml").read_text()))
+    for action, sha in re.findall(r"uses: (\S+)@([0-9a-f]{40})", text):
+        assert pins[action] == sha, action
 
 
 def test_the_doctor_runs_when_a_shepherd_run_fails_and_reads_its_logs_with_gh_aws_tool():
@@ -288,6 +318,7 @@ def test_the_doctor_runs_when_a_shepherd_run_fails_and_reads_its_logs_with_gh_aw
     assert allowed == ["harness/automations/shepherd/**", "harness/tests/shepherd/**"]
     assert front["safe-outputs"]["create-pull-request"]["draft"] is True
     assert "replace-label" not in front["safe-outputs"] and "jobs" not in front["safe-outputs"]
+    assert "mcp-servers" not in front
     assert "agenticworkflows" in (LOCKS / f"{DOCTOR}.lock.yml").read_text()
 
 

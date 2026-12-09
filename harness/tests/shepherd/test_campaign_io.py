@@ -1,4 +1,3 @@
-import importlib.util
 import json
 import os
 import shutil
@@ -10,7 +9,6 @@ SCRIPT = (
     Path(__file__).resolve().parents[2]
     / "automations/shepherd/optimize-and-deliver-kernels/campaign/campaign_io.py"
 )
-WORKLOAD = SCRIPT.parents[1] / "workload.py"
 SCHEMA = "aklr/plugins/aiter/provider/gemm/impls/flydsl/name/abc.json"
 
 
@@ -24,14 +22,13 @@ def run(*args, code=0):
 
 def spec(tmp_path, **more):
     value = {
-        "id": "5-b1-c0",
-        "card": 3,
+        "id": "c77",
+        "issue": "5",
         "target": {"schema": SCHEMA, "points": None},
         "mode": "new",
         "backend": "flydsl",
         "loop_hours": 1.5,
         "model": "claude-opus-5-5",
-        "gate": [{"kind": "performance", "metric": "speedup", "op": "at_least", "value": 1.2}],
         "plateau_rounds": 3,
         **more,
     }
@@ -81,9 +78,8 @@ def test_a_reoptimization_starts_from_the_kernel_the_schema_has(tmp_path):
     assert (tmp_path / "t/starting_kernel/kernel.py").read_text() == "# kernel\n"
 
 
-def test_env_and_specs(tmp_path):
+def test_env_is_the_specs_values_as_shell_assignments(tmp_path):
     assert run("env", spec(tmp_path)).splitlines() == [
-        "CARD=3",
         "BACKEND=flydsl",
         "MODE=new",
         "LOOP_HOURS=1.5",
@@ -91,9 +87,8 @@ def test_env_and_specs(tmp_path):
         f"SCHEMA_PATH={SCHEMA}",
         "NAME=name",
     ]
-    (tmp_path / "specs.json").write_text(json.dumps([{"id": "a"}, {"id": "b"}]))
-    assert run("specs", tmp_path / "specs.json", tmp_path).split() == ["a", "b"]
-    assert json.loads((tmp_path / "b.json").read_text()) == {"id": "b"}
+    carried = spec(tmp_path, start_from={"branch": "shepherd/5-abc", "sha": "c" * 40})
+    assert run("env", carried).splitlines()[-2:] == ["START_FROM=shepherd/5-abc", "START_SHA=" + "c" * 40]
 
 
 def test_the_result_is_the_stage_the_files_show(tmp_path):
@@ -160,7 +155,7 @@ def test_the_result_says_why_the_loop_ended_and_a_commit_of_knowledge_alone_deli
     head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     assert (learned["stage"], learned["knowledge_commit"]) == ("loop", head)
     assert learned["changed_files"] == ["harness/skills/kernel-optimization-book/flydsl/split_k.md"]
-    assert learned["gate"] == [{"kind": "performance", "metric": "speedup", "op": "at_least", "value": 1.2}]
+    assert learned["issue"] == "5"
     assert "goal" not in learned
     (root / SCHEMA).with_name("kernel.py").write_text("# new\n")
     subprocess.run([*git, "add", "."], check=True)
@@ -194,43 +189,32 @@ def test_a_campaign_whose_start_cannot_be_fetched_fails_instead_of_starting_from
     assert done.returncode == 2 and "cannot start from" in done.stderr
 
 
-POD = SCRIPT.parent / "entrypoint.sh"
-SPECS = [
-    {
-        "id": "shepherd-5-1-c0",
-        "card": 0,
-        "target": {"schema": SCHEMA, "points": None},
-        "model": "claude-opus-5-5",
-    }
-]
+ENTRY = SCRIPT.parent / "entrypoint.sh"
 
 
-def pod_log(tmp_path, worker, minutes="1", secret=True, code=0):
+def container(tmp_path, worker, minutes="1", key="model-key", code=0):
+    """Run the container's entry with `worker` in place of run_campaign.sh, in folders of tmp_path."""
     folder = tmp_path / "campaign"
     folder.mkdir(exist_ok=True)
-    for path in (POD, SCRIPT):
+    for path in (ENTRY, SCRIPT):
         shutil.copy(path, folder)
-    (folder / "run_campaigns.sh").write_text(worker)
-    (folder / "beside.txt").write_text("rides along\n")
-    secrets = tmp_path / "secrets"
-    if secret:
-        (secrets / "model-access").mkdir(parents=True, exist_ok=True)
-        (secrets / "model-access/ANTHROPIC_API_KEY").write_text("model-key\n")
-        (secrets / "model-access/ANTHROPIC_BASE_URL").write_text("https://gateway/Anthropic\n")
-    printed = tmp_path / "pod.log"
+    (folder / "run_campaign.sh").write_text(worker)
+    spec(folder)
+    printed = tmp_path / "container.log"
+    env = {name: value for name, value in os.environ.items() if not name.startswith("ANTHROPIC_")}
     with printed.open("w") as log:
         result = subprocess.run(
             ["bash", str(folder / "entrypoint.sh")],
             env={
-                **os.environ,
-                "SHEPHERD_SECRETS": str(secrets),
-                "SHEPHERD_MODEL_SECRET": "model-access",
-                "SHEPHERD_ISSUE": "5",
-                "SHEPHERD_WORKLOAD": "shepherd-5-1",
-                "SHEPHERD_CAMPAIGNS": json.dumps(SPECS),
+                **env,
+                "INPUT": str(folder),
+                "OUTPUT": str(tmp_path / "out"),
+                "B": str(tmp_path / "work"),
+                "ANTHROPIC_API_KEY": key,
+                "ANTHROPIC_BASE_URL": "https://gateway/Anthropic",
+                "MAIN_SHA": "a" * 40,
                 "TIMEOUT_MINUTES": minutes,
-                "POD_LOG": str(printed),
-                "GIT_CONFIG_SYSTEM": str(tmp_path / "gitconfig"),
+                "CONTAINER_LOG": str(printed),
             },
             stdout=log,
             stderr=subprocess.PIPE,
@@ -238,78 +222,85 @@ def pod_log(tmp_path, worker, minutes="1", secret=True, code=0):
             timeout=60,
         )
     text = printed.read_text()
-    assert result.returncode == (1 if "SHEPHERD_ERROR" in text else code), result.stderr + text
+    assert result.returncode == code, result.stderr + text
     assert "model-key" not in text
     return text
 
 
-def test_the_pod_gives_the_worker_its_folder_the_specs_and_the_model_from_the_mounted_secret(tmp_path):
-    log = pod_log(
+def test_the_entry_gives_the_worker_the_spec_and_the_model_gateway(tmp_path):
+    log = container(
         tmp_path,
-        'cat "$INPUT/specs.json"; echo; cat "$INPUT/beside.txt"; echo "$ANTHROPIC_BASE_URL $ANTHROPIC_SMALL_FAST_MODEL";'
+        'echo "$MODE $BACKEND $LOOP_HOURS $ANTHROPIC_BASE_URL $ANTHROPIC_SMALL_FAST_MODEL";'
         ' echo "${ANTHROPIC_CUSTOM_HEADERS%%:*} ${#ANTHROPIC_API_KEY}"; exit 3',
         code=3,
     )
-    output = [line[7:] for line in log.splitlines() if line.startswith("step | ")]
-    assert [(s["id"], s["card"]) for s in json.loads(output[0])] == [("shepherd-5-1-c0", 0)]
-    assert output[1:] == [
-        "rides along",
-        "https://gateway/Anthropic claude-opus-5-5",
+    assert [line[7:] for line in log.splitlines() if line.startswith("step | ")] == [
+        "new flydsl 1.5 https://gateway/Anthropic claude-opus-5-5",
         "Ocp-Apim-Subscription-Key 9",
     ]
-    assert [line.split()[1:] for line in log.splitlines() if line.startswith("SHEPHERD_DONE ")] == [["3"]]
 
 
-def test_a_pod_without_the_models_secret_says_so_and_runs_nothing(tmp_path):
-    log = pod_log(tmp_path, "echo ran", secret=False)
-    assert "step | " not in log and "SHEPHERD_DONE" not in log
-    assert [
-        line for line in log.splitlines() if line.startswith("SHEPHERD_ERROR ") and "model-access" in line
-    ]
+def test_a_container_without_the_models_key_says_so_and_runs_nothing(tmp_path):
+    log = container(tmp_path, "echo ran", key="", code=1)
+    assert "step | " not in log and "ANTHROPIC_API_KEY" in log
+    assert not (tmp_path / "out/result.json").exists()
 
 
-def test_the_pod_stops_a_worker_at_its_limit(tmp_path):
-    log = pod_log(tmp_path, "sleep 30", minutes="0.02", code=124)
-    assert [line.split()[1] for line in log.splitlines() if line.startswith("SHEPHERD_DONE ")] == ["124"]
+def test_the_entry_stops_a_worker_at_its_limit_and_still_returns_its_result(tmp_path):
+    container(tmp_path, "echo began; sleep 30", minutes="0.02", code=124)
+    assert json.loads((tmp_path / "out/result.json").read_text())["stage"] == "started"
+    assert "began" in (tmp_path / "out/log_tail.txt").read_text()
 
 
-def test_the_pod_prints_a_workers_line_while_the_worker_still_runs(tmp_path):
-    log = pod_log(tmp_path, 'echo early; sleep 2; grep -q "^step | early" "$POD_LOG" && echo "seen in time"')
+def test_the_entry_prints_a_workers_line_while_the_worker_still_runs(tmp_path):
+    log = container(
+        tmp_path, 'echo early; sleep 2; grep -q "^step | early" "$CONTAINER_LOG" && echo "seen in time"'
+    )
     assert "step | seen in time" in log
 
 
-def test_what_the_pod_prints_at_its_end_is_what_results_unpacks(tmp_path):
+def test_the_entry_returns_the_result_the_patch_and_the_log_tail(tmp_path):
     worker = """
-    mkdir -p "$OUTPUT/shepherd-5-1-c0" "$OUTPUT/workload"
-    echo '{"stage": "loop"}' > "$OUTPUT/shepherd-5-1-c0/result.json"
-    head -c 30000 /dev/urandom | base64 > "$OUTPUT/shepherd-5-1-c0/changes.patch"
-    echo tail > "$OUTPUT/shepherd-5-1-c0/log_tail.txt"
-    echo '{"stage": "campaigns"}' > "$OUTPUT/workload/workload.json"
-    echo "SHEPHERD_RESULT_BEGIN shepherd-5-1-c0 $(printf 0%.0s {1..64}) 1"
+    git clone -q "$SOURCE" "$B/clone" && cd "$B/clone" || exit 1
+    echo '{"stage": "prepare", "exit_code": 0}' > "$B/run/stages.jsonl"
+    echo more > new.txt; git add new.txt
+    git -c user.name=t -c user.email=t@t commit -qm "feat: a kernel"
+    echo "worked"
     """
-    log = pod_log(tmp_path, worker)
-    assert "SHEPHERD_DONE 0" in log.splitlines()
-    found = importlib.util.spec_from_file_location("shepherd_workload", WORKLOAD)
-    workload = importlib.util.module_from_spec(found)
-    found.loader.exec_module(workload)
-    lines = [f"2026-01-01T00:00:00Z host-1 {n} {line}" for n, line in enumerate(log.splitlines())]
-    blocks, code, error = workload.blocks(lines)
-    assert (sorted(blocks), code, error) == (["shepherd-5-1-c0", "workload"], 0, None)
-    out = tmp_path / "results"
-    returned = {name: workload.unpack(archive, out / name, 1 << 20) for name, archive in blocks.items()}
-    assert returned == {
-        "shepherd-5-1-c0": ["changes.patch", "log_tail.txt", "result.json"],
-        "workload": ["workload.json"],
-    }
-    assert json.loads((out / "shepherd-5-1-c0/result.json").read_text()) == {"stage": "loop"}
-    assert len((out / "shepherd-5-1-c0/changes.patch").read_text()) > 30000
-    assert json.loads((out / "workload/workload.json").read_text()) == {"stage": "campaigns"}
-
-
-def test_the_pods_git_reads_a_folder_an_earlier_container_gave_to_the_clusters_user(tmp_path):
-    log = pod_log(
-        tmp_path, "env -u GIT_CONFIG_COUNT HOME=$(mktemp -d) git config --system --get-all safe.directory"
+    root, git = clone(tmp_path)
+    base = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    folder = tmp_path / "campaign"
+    folder.mkdir()
+    for path in (ENTRY, SCRIPT):
+        shutil.copy(path, folder)
+    (folder / "run_campaign.sh").write_text(worker)
+    spec(folder)
+    env = {name: value for name, value in os.environ.items() if not name.startswith("ANTHROPIC_")}
+    done = subprocess.run(
+        ["bash", str(folder / "entrypoint.sh")],
+        env={
+            **env,
+            "INPUT": str(folder),
+            "OUTPUT": str(tmp_path / "out"),
+            "B": str(tmp_path / "work"),
+            "SOURCE": str(root),
+            "ANTHROPIC_API_KEY": "model-key",
+            "ANTHROPIC_BASE_URL": "https://gateway/Anthropic",
+            "MAIN_SHA": base,
+            "TIMEOUT_MINUTES": "1",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
-    assert "step | *" in log.splitlines()
-    pod_log(tmp_path, "true")
-    assert (tmp_path / "gitconfig").read_text().count("directory") == 1
+    assert done.returncode == 0, done.stderr + done.stdout
+    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == [
+        "changes.patch",
+        "log_tail.txt",
+        "result.json",
+    ]
+    result = json.loads((tmp_path / "out/result.json").read_text())
+    assert (result["id"], result["issue"], result["stage"], result["start"]) == ("c77", "5", "prepare", base)
+    assert result["changed_files"] == ["new.txt"] and result["commits"] == 1
+    assert "Subject: [PATCH] feat: a kernel" in (tmp_path / "out/changes.patch").read_text()
+    assert "worked" in (tmp_path / "out/log_tail.txt").read_text()

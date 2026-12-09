@@ -1,12 +1,12 @@
-# One campaign of a shepherd workload
+# One shepherd campaign
 
-You run one KernelForge campaign inside a workload, unattended. Nobody reads your messages: what counts is
+You run one KernelForge campaign in a container, unattended. Nobody reads your messages: what counts is
 the commit and the files you leave. A script prepared the task before you and checks your result after
 you; do not repeat its work.
 
 ## What you have
 
-- The campaign's spec (its path is in your prompt): `id`, `card`, `target` (the schema and its Points),
+- The campaign's spec (its path is in your prompt): `id`, `issue`, `target` (the schema and its Points),
   `mode`, `backend`, `loop_hours`, `plateau_rounds`, `model`, and `start_from` when it goes on from earlier
   rounds. How the kernel is optimized is KernelForge's: do not steer its agents.
 - `$RUN`: the task `forge_task prepare` wrote (`forge_loop.sh`, `baseline.json`, `workspace/`).

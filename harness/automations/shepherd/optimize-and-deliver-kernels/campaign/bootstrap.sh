@@ -48,7 +48,6 @@ echo "== preflight"
 python - <<PY
 import torch, aiter, flydsl
 assert torch.version.hip and torch.cuda.is_available(), "no ROCm GPU"
-assert torch.cuda.device_count() >= $CARDS, f"{torch.cuda.device_count()} cards, $CARDS needed"
 print("flydsl", flydsl.__version__, "(image: $image_flydsl)", "cards", torch.cuda.device_count())
 import aklr.plugins.aiter.provider.gemm.baseline  # noqa: F401
 PY

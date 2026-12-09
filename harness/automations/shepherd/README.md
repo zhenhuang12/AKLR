@@ -1,7 +1,7 @@
 # shepherd
 
 shepherd optimizes AKLR kernels on request, with nobody watching. A team member opens a GitHub issue, labels it
-`shepherd` and says what they want. Agents read the request, Primus-SaFE workloads run the optimization, and
+`shepherd` and says what they want. Agents read the request, campaigns on an MI355X node run the optimization, and
 what passes comes back as draft pull requests. A person reviews and merges them. It runs on
 [GitHub Agentic Workflows](https://github.github.com/gh-aw/) (gh-aw), and uses gh-aw's own features wherever one
 exists.
@@ -14,7 +14,7 @@ roofline as it gets", "write kernels for the GEMM schemas that have none, and ke
 (`gh workflow run foreman.lock.yml -f item_number=<n>`).
 Whoever labels it or starts the run must have write access to the repository (gh-aw's default `roles`). A request
 can name what to optimize (schemas, a model, an op), how far (a speedup; the default is AKLR's entry bar) and
-limits (loop hours, number of workloads, a deadline) within the ranges of [`RESOURCES.md`](RESOURCES.md). A
+limits (loop hours, number of campaigns, a deadline) within the ranges of [`RESOURCES.md`](RESOURCES.md). A
 request no playbook does (a question, a review, a change to code or documents) is an ordinary task, which the
 foreman does itself.
 
@@ -24,8 +24,8 @@ or `shepherd:done`.
 
 - Editing the issue changes nothing until you label it `shepherd` again. A changed text starts the request over.
 - Labeling again without an edit means "go on".
-- Closing the issue stops the request: the next timed pass stops its workloads and marks it `done`. Open pull
-  requests stay. Merging is always a person's.
+- Closing the issue stops the request: the next pass marks it `done` and starts nothing more; a campaign
+  that runs ends by itself. Open pull requests stay. Merging is always a person's.
 
 ## How a request runs
 
@@ -33,30 +33,32 @@ or `shepherd:done`.
    the label again), for members only (`roles`). Its agent reads the issue and chooses a **playbook**, a workflow
    for one kind of work, by the `description` each declares in its front matter: `optimize-and-deliver-kernels`
    or the doctor, `diagnose-stops`. For the kernel playbook it sets `shepherd:running` (`replace-label`); a
-   request for the doctor is not marked running, so the hourly kernel playbook does not pick it up. It
+   request for the doctor is not marked running, so the kernel playbook's passes do not pick it up. It
    comments its choice (`add-comment`) and starts the playbook with the issue's number (`dispatch-workflow`).
    When none fits it does the request itself and opens a draft pull request (`create-pull-request`).
 2. **State.** Each request has one file, `<issue>.md`, on the branch `memory/shepherd` (`repo-memory`, shared by
-   all three workflows): the text as labeled, the gate, the plan, the workloads, the pull requests and a log.
+   all three workflows): the text as labeled, the gate, the plan, the campaigns, the pull requests and a log.
    Agents read and write it; nothing is counted from it.
 3. **Gate.** The kernel playbook's agent writes the request's **gate** from the text: the target schemas (or
    some of their Points), the rows a result has to reach (`performance` `speedup` `at_least` 1.2, say) and a
-   budget. It comments the gate and asks for a workload at once.
-4. **Workload.** The agent reads SaFE through SaFE's MCP server, with read tools only, picks a workspace with a
-   free node (`crusoe-hyperloom-dev` or `crusoe-primus-turbo-dev`) and asks for a **workload** with the safe output
-   `start_workload`: the issue, the workspace and the **campaigns**, one per GPU. A job with no agent runs
-   `optimize-and-deliver-kernels/workload.py start`, which checks the request against `RESOURCES.md` and the
-   issue's workloads on SaFE, and creates the workload from the configured image, GPUs and entry command. In the
-   pod, each campaign is prepared by a script, optimized by KernelForge's forge-loop under an agent, and checked
-   by a script in a clone with no model access. The pod holds no GitHub credential: it clones the repository
-   anonymously, and at the end prints, per campaign, one framed block to its log (a begin line with the
-   campaign and a sha256, the base64 of a tar.gz with `result.json`, the log tail and the patch of the
-   campaign's commits, an end line). A campaign may carry `start_from`, its target's branch
-   `shepherd/<issue>-<slug>`: the pod starts from that branch's tip and returns only what it adds.
-5. **Judge.** The playbook runs every hour while an issue is labeled `shepherd:running` (`schedule` with
-   `skip-if-no-match`). Before its agent starts, a step runs `workload.py results`, which downloads the logs of
-   the shepherd workloads that ended lately, checks each block's sha256 and unpacks it to
-   `/tmp/gh-aw/agent/shepherd-results/` with an `index.json`. The agent reads that as data, judges each
+   budget. It comments the gate and starts the campaigns at once.
+4. **Campaign.** The agent starts one **campaign** per target with `dispatch-workflow`: a run of the
+   hand-written workflow `shepherd-campaign`, with the issue, the schema and a few plain inputs. Its job runs
+   on a just-in-time runner on a Spur node, one runner per GPU. A script,
+   `optimize-and-deliver-kernels/campaign.py check`, checks the inputs against `RESOURCES.md` and the issue;
+   then the job starts a container with no privilege, no host mount and no Docker socket, in which the
+   campaign is prepared by a script, optimized by KernelForge's forge-loop under an agent, and checked by a
+   script in a clone with no model access. The job keeps `result.json`, the log tail and the patch of the
+   campaign's commits as the run's artifact. A campaign may carry `start_from`, its target's branch
+   `shepherd/<issue>-<slug>`: it starts from that branch's tip and returns only what it adds.
+5. **Node.** Nothing holds a node while no campaign needs one. After each pass, the playbook's job `node`
+   asks Spur for a node when a campaign waits for a runner; the node registers a runner per GPU, a new one
+   after each campaign, and leaves when it is idle. [`RESOURCES.md`](RESOURCES.md) says how.
+6. **Judge.** A campaign's run ends by starting a pass of the playbook (`workflow_dispatch`, as the App);
+   passes queue behind one another (`concurrency` with `queue: max`), and one also runs every hour while an
+   issue is labeled `shepherd:running` (`schedule` with `skip-if-no-match`). Before its agent starts, a step
+   runs `campaign.py results`, which downloads the artifacts of the campaigns of the last days to
+   `/tmp/gh-aw/agent/shepherd-campaigns/` with an `index.json`. The agent reads that as data, judges each
    campaign against the gate and keeps **one branch and one draft pull request per target**,
    `shepherd/<issue>-<slug>`: the first round with a verified gain applies its patch and opens the pull
    request (`create-pull-request`, the branch keeps its name); each later round with a gain adds its patch to
@@ -64,18 +66,19 @@ or `shepherd:done`.
    how far it is. What the rounds learned goes into the target's pull request, or into a pull request of its
    own that changes only the kernel optimization book. A pull request that changes a kernel gets the label
    `ci:gpu`, its GPU CI being the independent check; one of knowledge alone does not.
-6. **Finish.** When nothing is left, the agent comments the outcome and sets `shepherd:done`, or `idle` when more
-   could still pay; `stop_workload` stops a workload that should not go on.
+7. **Finish.** When nothing is left, the agent comments the outcome and sets `shepherd:done`, or `idle` when
+   more could still pay.
 
-The agents hold no key and write only through gh-aw safe outputs. The SaFE key is only in the `start_workload`
-and `stop_workload` jobs, the playbook's `results` step and the MCP gateway's request header. No GitHub
-credential reaches a pod.
+The agents hold no key and write only through gh-aw safe outputs. The Spur key is only in the playbook's job
+`node`, and opens one command on the login node. The credential that registers runners stays on Spur, with
+the account that runs the node. A campaign's container gets the model gateway's key and nothing of GitHub
+or Spur.
 
 ## When it stops
 
 The **doctor** (`workflows/diagnose-stops.md`) is started by `workflow_run` whenever a run of the foreman or the
 kernel playbook fails, and by the foreman when a request asks why another stopped. It reads the failed run's logs
-with the `agentic-workflows` tool and the request's workloads through SaFE's MCP server. A cause in the shepherd's
+with the `agentic-workflows` tool and the request's campaigns with its GitHub tools. A cause in the shepherd's
 own files (`harness/automations/shepherd/`, `harness/tests/shepherd/`) gets one draft pull request; a cause
 elsewhere gets a comment, or an issue titled `[shepherd-doctor]` when no request is involved. It changes no
 label: to go on, fix the cause or edit the issue, then label it again.
@@ -84,9 +87,10 @@ label: to go on, fix the cause or edit the issue, then label it again.
 
 | | |
 |---|---|
-| [`workflows/`](workflows) | The foreman and the two playbooks, compiled to `.github/workflows/`. `shared/shepherd.md` is the engine, tools, App and the request's file, all three import it; `shared/output-style.md` is how they comment; `shared/safe-mcp.md` is SaFE's MCP server, which the playbooks import. |
-| [`RESOURCES.md`](RESOURCES.md) | The workload's image, size and secrets, and the limits `workload.py` checks. |
-| [`optimize-and-deliver-kernels/`](optimize-and-deliver-kernels) | The kernel playbook's own code: `workload.py` (a request's workload on SaFE) and `campaign/`, what a workload runs in its pod, with its agent's prompt `campaign.md`. |
+| [`workflows/`](workflows) | The foreman and the two playbooks, compiled to `.github/workflows/`. `shared/shepherd.md` is the engine, tools, App and the request's file, all three import it; `shared/output-style.md` is how they comment. |
+| [`RESOURCES.md`](RESOURCES.md) | The node, the campaign's image and the limits `campaign.py` checks; how a campaign runs and what it returns. |
+| [`optimize-and-deliver-kernels/`](optimize-and-deliver-kernels) | The kernel playbook's own code: `campaign.py` (checks a campaign, fetches what campaigns returned), `campaign/` (what a campaign runs in its container, with its agent's prompt `campaign.md`) and `node/` (the gate on Spur's login node and the node's runner loop). |
+| `.github/workflows/shepherd-campaign.yml` | The campaign's workflow, written by hand: it has no agent of gh-aw's. |
 | [`compile_workflows.sh`](compile_workflows.sh) | Compiles the workflows. |
 
 ## Enable it
@@ -95,28 +99,26 @@ Give the repository the runner (see [The runner](#the-runner)), the issue label 
 labels `shepherd-pr` (every shepherd kernel pull request carries it; `push-to-pull-request-branch` pushes only
 to a pull request with it) and `ci:gpu`, and a GitHub App installed on it with issues, pull requests, contents
 and actions write. Safe outputs act as the App, and the playbooks let its bot `aklr-shepherd[bot]` start them
-(`on.bots`). The repository must be readable without credentials: a pod clones it anonymously over https.
+(`on.bots`). The repository must be readable without credentials: a campaign's container clones it anonymously over https.
 Then:
 
-- **Secrets.** `SHEPHERD_LLM_API_KEY` (the model gateway's subscription key, for the workflows' agents),
-  `SHEPHERD_APP_PRIVATE_KEY`, and `SHEPHERD_SAFE_API_KEY`: a Primus-SaFE API key, for now the owner's personal
-  one. It creates and stops workloads in `start_workload` and `stop_workload`, downloads ended workloads' logs
-  in the playbook's `results` step, and reads SaFE for the agents through the MCP gateway. In both
-  `crusoe-hyperloom-dev` and `crusoe-primus-turbo-dev` it must be allowed to list, read, create and stop workloads and to
-  download their logs: every list names its workspace.
-- **Variables.** `SHEPHERD_APP_ID`, `SHEPHERD_LLM_MODEL` and `SHEPHERD_SAFE_HOST`, SaFE's host name alone
-  (the workflows reach it at `https://<host>`, adding `/api/v1/safe-mcp/mcp` for MCP; `workload.py` adds `/api/v1`). The runner and the MCP
-  gateway must reach it, and the runner the storage SaFE's log download redirects to. `SHEPHERD_SAFE_CA`,
-  only when a private CA signs SaFE's certificate: that CA's chain as PEM. `workload.py` adds it to the
-  system's trust, and the MCP gateway trusts SaFE with it (`ca-cert-file` in `shared/safe-mcp.md`).
-- **The SaFE secret**, in both `crusoe-hyperloom-dev` and `crusoe-primus-turbo-dev`, a general secret the workloads mount
-  read-only at `/etc/secrets/<name>/`: `shepherd-model` (`job.model_secret`) with the files `ANTHROPIC_API_KEY`
-  and `ANTHROPIC_BASE_URL`, the model gateway a campaign calls.
-- **The image** (`job.image`) has `git`, `tar`, `base64`, `awk` and `python3`: the pod clones, packs and
-  prints its results with them.
-- **Nothing running.** Merge a change to the shepherd when no shepherd workload is `Pending` or `Running` and
-  no request is `shepherd:running`: a pod started under the old design returns its results in a form the new
-  one does not read.
+- **Secrets.** `SHEPHERD_LLM_API_KEY` (the model gateway's subscription key, for the workflows' agents and
+  the campaigns), `SHEPHERD_APP_PRIVATE_KEY`, and `SHEPHERD_SPUR_SSH_KEY`, the private key the playbook's
+  job `node` reaches Spur's login node with.
+- **Variables.** `SHEPHERD_APP_ID`, `SHEPHERD_LLM_MODEL`, `SHEPHERD_LLM_BASE_URL` (the model gateway's URL
+  for a campaign), `SHEPHERD_SPUR_HOST` (`<user>@<login node>`) and `SHEPHERD_SPUR_KNOWN_HOSTS` (the login
+  node's host key, as a `known_hosts` line).
+- **Spur.** In the account's home on the login node, which the nodes share: `~/.shepherd/spur_gate.py` and
+  `~/.shepherd/node.sh`, copies of the files in `optimize-and-deliver-kernels/node/`, copied again after a
+  change to them; the key's line in `~/.ssh/authorized_keys`, limited to the gate
+  (`from="<the runner's address>",command="python3 $HOME/.shepherd/spur_gate.py",restrict`); and `gh` logged
+  in as an account that administers the repository, since registering a runner needs that. A node needs
+  `docker`, `gh`, `curl`, `tar` and `python3`, and must reach GitHub, the image's registry and the model
+  gateway.
+- **The image** (`campaign.image`) has `git`, `curl` and `python3`.
+- **Nothing running.** Merge a change to the shepherd when no campaign is `queued` or `in_progress` and no
+  request is `shepherd:running`: a campaign started under the old design returns its results in a form the
+  new one does not read.
 
 The model gateway's URL is not a variable: `workflows/shared/shepherd.md` names it
 (`engine.env.ANTHROPIC_BASE_URL`), since gh-aw has to read it when it compiles.
@@ -125,7 +127,8 @@ The model gateway's URL is not a variable: `workflows/shared/shepherd.md` names 
 
 A self-hosted runner carries the label `aklr-shepherd`, and nothing else. Every job that runs a script of the
 shepherd's or calls a model runs on it, threat detection included; gh-aw's other housekeeping jobs run on
-GitHub's runners. It must reach GitHub, SaFE and the model gateway.
+GitHub's runners. It must reach GitHub, Spur's login node and the model gateway. A campaign's job runs
+elsewhere: on the just-in-time runners of a Spur node, labeled `shepherd-campaign`.
 
 The runner is a container with its own `/tmp` and Docker, because gh-aw writes under `/tmp/gh-aw` and starts its
 sandbox and MCP gateway with Docker. Its image is not in this repository; whoever runs the runner keeps it. It is
@@ -156,8 +159,8 @@ harness/automations/shepherd/compile_workflows.sh          # compiles, and moves
 harness/automations/shepherd/compile_workflows.sh --check  # fails when a committed lock is not its source's
 ```
 
-The foreman's `dispatch-workflow` needs its targets' locks where gh-aw looks for them beside the sources, so the
-script compiles the playbooks first and the foreman after. `harness/tests/shepherd/test_workflows.py` runs
+A `dispatch-workflow` needs its targets where gh-aw looks for them beside the sources, so the script puts
+the sources and `shepherd-campaign.yml` there while it compiles. `harness/tests/shepherd/test_workflows.py` runs
 `--check` where gh-aw is installed. A step written by hand names its action by version tag, and the compiler
 writes the tag's commit into the lock.
 
