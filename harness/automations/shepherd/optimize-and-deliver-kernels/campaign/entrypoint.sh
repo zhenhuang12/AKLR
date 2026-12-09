@@ -4,8 +4,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 fail() { echo "SHEPHERD_ERROR $*"; exit 1; }
 
 work=$(mktemp -d)
-export INPUT=$work/input OUTPUT=$work/output
-mkdir "$INPUT" "$OUTPUT"
+export INPUT=$work/input OUTPUT=$work/output B=$work/shepherd
+mkdir "$INPUT" "$OUTPUT" "$B"
 find "$here" -maxdepth 1 -type f -exec cp {} "$INPUT/" \;
 python3 "$INPUT/campaign_io.py" carried "$INPUT/specs.json" || fail "the campaigns' specs could not be read"
 
@@ -30,9 +30,16 @@ cd "$work" || fail "no work directory"
   exit $code
 ) 2>&1 | while IFS= read -r line || [[ -n $line ]]; do printf 'step | %s\n' "${line:0:2000}"; done
 code=${PIPESTATUS[0]}
-[[ -z ${SHEPHERD_OWNER:-} ]] ||
-  find /root/shepherd -xdev -type d -uid 0 -exec chown "$SHEPHERD_OWNER" {} + 2> /dev/null
+unset "${!ANTHROPIC_@}"
 
-tar -czf "$work/returned.tgz" -C "$OUTPUT" . || fail "the output could not be packed"
-base64 -w 4096 "$work/returned.tgz" | sed 's/^/SHEPHERD_DATA /'
-echo "SHEPHERD_DONE $code $(base64 -w 4096 "$work/returned.tgz" | wc -l) $(sha256sum "$work/returned.tgz" | cut -d' ' -f1)"
+shopt -s nullglob
+for folder in "$OUTPUT"/*/; do
+  name=$(basename "$folder") packed=$work/$(basename "$folder").tar.gz
+  (cd "$folder" && tar -czf "$packed" -- *) 2> /dev/null || { echo "SHEPHERD_ERROR $name could not be packed"; continue; }
+  sum=$(sha256sum "$packed" | cut -d' ' -f1)
+  echo "SHEPHERD_RESULT_BEGIN $name $sum $(base64 -w 3000 "$packed" | wc -l)"
+  base64 -w 3000 "$packed" | awk -v sum="$sum" '{ printf "SHEPHERD_RESULT %s %d %s\n", sum, NR - 1, $0 }'
+  echo "SHEPHERD_RESULT_END $name $sum"
+done
+echo "SHEPHERD_DONE $code"
+exit "$code"

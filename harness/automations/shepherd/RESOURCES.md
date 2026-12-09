@@ -1,226 +1,128 @@
 ---
-
-mode: run
-doctor: diagnose-stops
-execution:
-  state_dir: /var/tmp/shepherd/state
-  work_dir: /var/tmp/shepherd/work
-job:
-  account: amd-hyperloom
-  qos: amd-hyperloom-qos
-  partition: amd-spur-v2
-  image_key: aiter_image
-  resources: {cpus: 64, memory: 512G, gpus: "mi355x:8"}
-  overhead_minutes: 240
-  queue_minutes: 60
-  node_minutes: 720
-  idle_minutes: 30
-  watch_minutes: 50
-  model_secret: shepherd-model
-  poll_seconds: 60
-runtime:
-  hyperloom_sha: 7d51b4af18a34e012e5192b9e4c32a60ff9cf1cd
-  claude_version: 2.1.317
-  effort: high
-limits:
-  campaigns_per_batch: 8
-  batch_hours: 7
-  queued_batches: 2
-  max_nodes: 1
-  node_hours: 48
-  doctor_retries: 2
-  max_open_prs: 32
-  reworks: 3
-  plateau_rounds: 3
-request:
-  loop_hours: {default: 2, min: 1.5, max: 6}
-  max_batches: {default: 1, keep_going: 3, max: 20}
-  models: [claude-opus-5-5]
-  backends: [flydsl, triton]
-publication:
-  ci_gpu_label: ci:gpu
+{
+  "job": {
+    "workspaces": ["hyperloom-dev", "primus-turbo-dev"],
+    "image": "lmsysorg/sglang:v0.5.23-rocm10-mi35x@sha256:cff45eca86da10fbe140f85df196ef241e932bbae8036afa45942e633c3ed6c5",
+    "gpus": 8,
+    "cpus": 64,
+    "memory": "512Gi",
+    "timeout_minutes": 600,
+    "model_secret": "shepherd-model"
+  },
+  "runtime": {
+    "hyperloom_sha": "7d51b4af18a34e012e5192b9e4c32a60ff9cf1cd",
+    "claude_version": "2.1.317",
+    "effort": "high",
+    "plateau_rounds": 3
+  },
+  "limits": {
+    "campaigns_per_workload": 8,
+    "workloads_per_request": 8,
+    "loop_hours": {"min": 1.5, "max": 6, "default": 2}
+  },
+  "results": {
+    "ended_within_hours": 72,
+    "log_max_mb": 512,
+    "block_max_mb": 16
+  }
+}
 ---
 
-# A batch's resources
+# A workload's resources
 
-A request holds one node of a spur cluster, a whole GPU node, and its batches run on it one after another, one
-campaign per card. The node's workflow (`.github/workflows/shepherd-spur.yml`) does both with
-`scripts/shepherd.py node` (the kernel playbook's command, `scripts/node.py`), over SSH at the cluster's login node (`scripts/spur.py`), from the specs the
-playbook's agent asked for and the values of the front matter above. No agent chooses any of them, and none
-reaches the cluster: the node's job is the only one that holds the SSH key, and that key runs one program
-there, `scripts/spur_gate.py`, whatever it asks. This file says where each value comes from; a change to it
-is a change to the front matter.
+The kernel playbook's agent asks for a workload with the safe output `start_workload`: the issue, a
+workspace and the campaigns. The job behind it runs `optimize-and-deliver-kernels/workload.py start`, which
+checks the request and creates one workload on Primus-SaFE from the values of the front matter above. The
+agent gives none of them: not the image, not the entry command, not the number of GPUs. The front matter is
+JSON, which is also YAML, so the script reads it with the standard library. A change to it is reviewed by its
+code owners. Never write host names, usernames or credentials here.
 
 ## The values
 
-Shared by every playbook (`scripts/policy.py` reads them): `execution`, `doctor` and `limits.doctor_retries`.
-The rest is the kernel playbook's, which its own code reads (`scripts/optimize-and-deliver-kernels.py` and the
-modules it imports): it makes every node and batch from `job` and `runtime`, and enforces `mode`, the other
-`limits`, `request` and `publication`. The sections below say where the values of `job` and the limits
-of a node and a batch come from; the others are:
-
 | Value | What it is |
 |---|---|
-| `mode` | run: create batches and open draft PRs. observe, drain: no new batch; the agents still plan, and batches already queued are harvested. |
-| `doctor` | Shared: the playbook started for a stopped request (`needs-doctor`), whose verdict lets it go on. |
-| `execution.state_dir` | The request records, on the runner's local disk. Only the scripts write them. |
-| `execution.work_dir` | `inbox/<run>/` and what a batch returned, `batches/<batch>/`: a step of the agent's job copies both to where the agent reads. |
-| `runtime` | What a batch installs. The baseline AITER is stack.json's at the batch's main commit; FlyDSL is what the image and that AITER leave. |
-| `runtime.hyperloom_sha` | KernelForge: Hyperloom's AKLR branch. |
-| `runtime.effort` | The reasoning effort of KernelForge's agents. |
-| `limits` | Physical guards, checked when a batch is recorded. There is no money budget: a request states its own, if any. |
-| `limits.doctor_retries` | Shared. Per request: stops the doctor may lift before the owner is asked. |
-| `limits.max_open_prs` | Open shepherd pull requests over all requests. |
-| `limits.reworks` | Per target of a request: how many more campaigns it gets after the first that missed its gate. It counts per target (schema and Points): a first campaign that missed when its loop ended by its own rule (`gate`, `plateau`, `rounds`, `hours`), then every rework campaign, in whatever batch and whatever it is judged, from when it is admitted, unless its loop did not end by its own rule. Then no campaign of it is admitted. A rework batch, one whose targets all missed the gate before, does not count against `request.max_batches` when a loop of it ended by its own rule; one where none did (they crashed, say) counts like any other. |
-| `limits.plateau_rounds` | In a campaign: this many rounds in a row without a gain end its loop early (`ended: plateau` in its `result.json`). |
-| `request` | What a request may choose, and what it gets when it does not say. |
-| `request.loop_hours` | min: a loop surveys for some 45 minutes before its first round of some 20; a shorter one runs none. |
-| `request.max_batches` | keep_going: for "keep optimizing" with no count; then the owner is asked. |
-| `request.models` | The first is the default. |
-| `request.backends` | Schema languages forge_task can drive. |
-| `publication.ci_gpu_label` | Put on each pull request shepherd opens, to run its GPU CI. null: none. |
+| `job.workspaces` | The SaFE workspaces a workload may be created in. The agent picks one that has free machines (SaFE's read tools `workspace_get` and `flavor_avail`); `start` refuses any other. |
+| `job.image` | The image every workload runs, pinned by digest: AKLR's `aiter_image` in `stack.json`, which its GPU CI tests in. Change both together. |
+| `job.gpus`, `job.cpus`, `job.memory` | One replica of a whole MI355X node: all its GPUs, one campaign per GPU. |
+| `job.timeout_minutes` | SaFE's time limit of a workload. The worker gets 20 minutes less, so the pod has time to print what it has. |
+| `job.model_secret` | The SaFE secret with the model gateway's `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL`. |
+| `runtime` | What the pod installs: KernelForge at `hyperloom_sha`, Claude Code `claude_version`, the agents' `effort`. `plateau_rounds` rounds in a row without a gain end a campaign's loop. The baseline AITER is `stack.json`'s at the workload's main commit. |
+| `limits.campaigns_per_workload` | The most campaigns in one workload: one per GPU. |
+| `limits.workloads_per_request` | The most workloads an issue has on SaFE, in any phase. Counted on SaFE, not in the request's memory. |
+| `limits.loop_hours` | A campaign's loop hours: `default` when the agent gives none; `min`, a loop surveys for some 45 minutes before its first round of some 20; `max`. |
+| `results.ended_within_hours` | `results` fetches what the workloads that ended this many hours ago or later returned. |
+| `results.log_max_mb`, `results.block_max_mb` | The largest workload log `results` downloads, and the largest block it unpacks, packed or unpacked. |
 
-A request never changes this file; a change to it is reviewed by its code owners. Never write host names,
-usernames or credentials here.
+`start` refuses, and creates nothing, when: the workspace is not in `job.workspaces`; the issue lacks the
+label `shepherd:running` or is closed; the campaigns are more than `limits.campaigns_per_workload`; the
+issue already has `limits.workloads_per_request` workloads; a `loop_hours` is outside `limits.loop_hours`; a
+target is not a schema file on `main`, or its `points` are not Points of that schema; a `backend` or `model`
+is not a plain name (letters, digits, `.`, `_`, `-`, not starting with `-`); a `start_from` is not a branch
+`shepherd/<issue>-<slug>` of this issue (lowercase letters, digits and hyphens) that exists in the
+repository; a campaign has a field other than `target`, `mode`, `backend`, `loop_hours`, `model` and
+`start_from`. It gives every reason at once; the agent reads them in the job's log on its next pass, with
+the `agentic-workflows` tools.
 
-## The node
+## The workload
 
-The node's job hands the gate `node shp-r<issue>` and this JSON:
-
-| Field | Value |
-|---|---|
-| `account`, `qos`, `partition` | `job.account`, `job.qos`, `job.partition`, see [Account](#account) |
-| `resources` | `job.resources`, see [Resources](#resources) |
-| `minutes` | `job.node_minutes`: spur's time limit of the node |
-| `pending_minutes` | `job.queue_minutes + 15`: spur cancels a node still pending then |
-| `idle_minutes` | `job.idle_minutes`: a node with nothing queued for this long ends itself |
-
-The gate writes the request's folder, `~/.shepherd/requests/shp-r<issue>/`, and submits one `spur submit` of
-one node, unless the request has one that waits or runs. The node runs the request's queued batches in the
-order they were queued, each in a container of its own, and skips one that has ended. The folder's `work/` is
-mounted in every one of them: what the first batch installed, and each campaign's clone, task and loop
-rounds, are there for the next batch and for the next node. Three things end a node, none of them an agent:
-spur at `minutes`, the node itself after `idle_minutes` with nothing queued, and the node's job when the
-request has nothing more to run (`release`; `drop` also removes the folder, for a request that is closed or
-stopped).
-
-A request's nodes follow one another. When spur ends a node at its time limit, or it ended idle, while batches
-are queued, the node's job takes the next one without asking anybody: a batch that had finished is not run
-again, and the one that was interrupted is, each campaign of it from where it was (`campaign_io.py begin`): its
-loop goes on from the last round it wrote. A node that ended any other way stops the request for the doctor
-(`needs-doctor`). `limits.node_hours` is how long a request holds nodes, one after another, before its batches
-are ended and its owner is asked. It counts the time a node ran the request's batches, and starts over when the
-owner labels the issue again.
-
-## The job
-
-For each batch the node's job hands the gate `create <name>` and this JSON:
-
-| Field | Value |
-|---|---|
-| `name` | `shp-<batch>-<run>-<attempt>`, the batch being `<issue>-b<n>` and the run the workflow run that creates it. The gate refuses a name it has: a batch is never two jobs, and the name is never an earlier one, even of a request whose record was lost |
-| `request` | `shp-r<issue>`: the node whose queue the batch joins |
-| `image` | the [image](#image) |
-| `model_secret` | `job.model_secret`, see [Model access](#model-access) |
-| `entry` | the [entry point](#entry-point) |
-| `env` | the [environment](#environment) |
-
-The gate takes nothing else, and refuses a value that is not of its kind: an image without a digest, a word
-spur would read as an option. It writes the batch's folder, `~/.shepherd/batches/<name>/`, and adds the batch
-to the request's queue; the node runs the image with its GPUs, the environment, the entry point, the
-request's `work/` and the model's secret mounted read-only. The node's job looks at the batch every
-`job.poll_seconds`, one run of the workflow for `job.watch_minutes` and then the next; when its worker has
-ended it unpacks what the worker returned to `<execution.work_dir>/batches/<batch>/` and has the gate remove
-the batch. `limits.queued_batches` is how many batches of a request are at the gate at once: one that runs
-and one behind it, so the node does not wait for the agent that judges the first.
-
-## Account
-
-`job.account`, `job.qos` and `job.partition` are what the cluster's user the SSH key belongs to submits
-with. The account runs one node at a time, so `limits.max_nodes` is 1 and a second request waits
-for the first one's node. A request stopped for the doctor or its owner counts only while it holds a
-node, and no longer than spur lets a node live (`job.node_minutes` after its wait in the queue). Once let
-go on, it waits for the node another request took meanwhile: its node's job ends, the job that lets a
-node go starts the foreman, and the foreman's last job starts the node's job again once a node is free. When the partition has no free node spur keeps the node pending,
-for `job.queue_minutes` at most. A node spur refuses stops the request for the doctor, with spur's reason.
-
-## Image
-
-`stack.json` at the batch's main commit, key `job.image_key`, read every time: it is the image AKLR's GPU CI
-tests that commit in, pinned by digest, and it changes with main. A value without a digest is refused, and
-no image comes from anywhere else.
-
-## Resources
-
-`job.resources` is a whole node of the partition: its CPUs, memory and all its GPUs. A batch never takes
-part of a node shared with another job, and never more than one node. Its campaigns are at most its GPUs
-(`limits.campaigns_per_batch`).
-
-## Time limit
-
-The worker's own limit, `TIMEOUT_MINUTES`, is the batch's longest `loop_hours` in minutes plus
-`job.overhead_minutes` (install, prepare, finalize, checks), and at most `limits.batch_hours`. It counts from
-the batch's start on a node, and starts over on the next node when the first was lost: a campaign's loop does
-not, it is given what is left of its `loop_hours`. `job.node_minutes` is above `limits.batch_hours`, so a batch
-fits one node's time, and under the QOS's longest job. One run of the node's workflow waits `job.watch_minutes`,
-under the hour its App token lasts, and its `jobs.node.timeout-minutes` is above that
-(`harness/tests/shepherd/test_shepherd.py` holds both there). A batch still running 30 minutes past its limit is
-ended by the node's job, and the request is the doctor's.
-
-## Model access
-
-A batch calls the model itself. Its key never passes through a workflow or a job's files: it is in a folder
-of the cluster's user, `~/.shepherd/secrets/<job.model_secret>/`, which the job mounts read-only in the
-container under `/etc/secrets/<job.model_secret>/` ([README](README.md#enable-it) says how to make it). While
-`job.model_secret` is empty no batch is taken, and the gate submits no job whose secret it has not: the owner
-reads why.
-
-## Entry point
-
-The container runs the batch's worker from this repository at the workflow's commit, which need not be the
-main commit the campaigns start from:
-
-```sh
-d=$(mktemp -d) && git -C "$d" init -q && git -C "$d" fetch -q --depth 1 https://github.com/<repository>.git <commit> && git -C "$d" checkout -q FETCH_HEAD && exec bash "$d/harness/automations/shepherd/campaign/entrypoint.sh"
-```
-
-## Environment
+`start` creates a `PyTorchJob` named `shepherd-<issue>-<UTC time, yymmddHHMMSS>`, a name no earlier
+workload had even when SaFE deleted it, in the chosen workspace, with the image, one replica of `job.gpus`,
+`job.cpus` and `job.memory`, the timeout, the model's secret (mounted read-only at `/etc/secrets/<secret>/`),
+the label `shepherd-issue=<issue>` and this environment:
 
 | Name | Value |
 |---|---|
-| `MAIN_SHA` | the commit the campaigns start from: main's when the agent asked for the batch |
-| `REPOSITORY` | the repository the workflow runs in, `<owner>/<name>`: the container clones it for that commit |
-| `SHEPHERD_BATCH` | the batch, `<issue>-b<n>` |
-| `SHEPHERD_SPECS` | the campaigns' specs, a JSON list, in base64. The container names campaign `<n>` of the list `<batch>-c<n>` and gives it card `<n>` |
-| `SHEPHERD_MODEL_SECRET` | `job.model_secret` |
-| `SHEPHERD_IMAGE` | the [image](#image): what the request's first batch installed is kept while it is the same |
-| `TIMEOUT_MINUTES` | the [time limit](#time-limit) |
-| `HYPERLOOM_SHA`, `CLAUDE_VERSION`, `EFFORT` | `runtime.hyperloom_sha`, `runtime.claude_version`, `runtime.effort` |
+| `SHEPHERD_ISSUE` | The issue. SaFE lists a workload by an environment value, not by a label, so this is how the issue's workloads are counted and stopped. |
+| `SHEPHERD_WORKLOAD` | The workload's name. |
+| `SHEPHERD_CAMPAIGNS` | The campaigns, a JSON list: each as the agent gave it, with `id` `<workload>-c<n>`, `card` `<n>`, `loop_hours` and `plateau_rounds`, and `start_from` as `{"branch", "sha"}`: the branch and its tip when `start` ran. |
+| `MAIN_SHA` | `main`'s commit when the job ran: the campaigns start from it. |
+| `REPOSITORY` | `<owner>/<name>` of this repository. |
+| `SHEPHERD_MODEL_SECRET`, `SHEPHERD_IMAGE` | `job.model_secret`, `job.image`. |
+| `TIMEOUT_MINUTES` | The worker's limit, `job.timeout_minutes` less 20. |
+| `HYPERLOOM_SHA`, `CLAUDE_VERSION`, `EFFORT` | `runtime.hyperloom_sha`, `runtime.claude_version`, `runtime.effort`. |
 
-No other name, and no key or token under any name.
+No key or token is in the environment, and the pod holds no GitHub credential at all. The entry command is
+fixed in `workload.py`: it fetches `MAIN_SHA` anonymously from `https://github.com/<repository>.git` and runs
+`harness/automations/shepherd/optimize-and-deliver-kernels/campaign/entrypoint.sh` from it.
 
-## What a batch returns
+`stop` stops every workload of the issue, in every workspace of `job.workspaces`, that has not ended
+(`Pending`, `Running` and the rest; not `Succeeded`, `Failed` or `Stopped`). One it cannot stop does not keep
+it from the others: it prints what it stopped and what failed, and then exits 1.
 
-The job's entry point checks out the workflow's commit and runs `campaign/entrypoint.sh`, which
-installs nothing itself: it puts the folder at `$INPUT` with `specs.json` (from the job's
-`SHEPHERD_SPECS`), takes the model's key from the secret the cluster mounts, and runs `run_campaigns.sh`. That leaves
-`$OUTPUT/batch.json` (`{"stage": "campaigns"}` once its setup passed) and `$OUTPUT/<campaign id>/result.json`
-with at least `stage` (`started`, `prepare`, `loop`, `finalize`, `validated`) and `changed_files`.
+## What a workload returns
 
-A container has no way to hand over a file, so `$OUTPUT` rides its job's log, which is all the node's job reads of it:
+`entrypoint.sh` reads the campaigns, takes the model's key from its secret and runs `run_campaigns.sh`, which
+installs the runtime (`bootstrap.sh`) and runs one campaign per GPU: a script prepares it, an agent runs
+KernelForge's forge-loop as `campaign/campaign.md` says, and a script checks the result in a clone with no
+model access. A campaign with `start_from` fetches the branch's tip anonymously and starts from it, not from
+`main`; nothing merges `main` into it. Its log lines are printed as `step | ...`.
 
-| Line | |
-|---|---|
-| `step \| ...` | what `run_campaigns.sh` printed |
-| `SHEPHERD_DATA <base64>` | `$OUTPUT` as a tar.gz, in order |
-| `SHEPHERD_DONE <exit code> <lines> <sha256>` | the output is whole: that many `SHEPHERD_DATA` lines, with this checksum |
-| `SHEPHERD_ERROR <text>` | the container could not start the batch or return its output |
+When the worker ends, or reaches its limit, the entry prints one block per folder of its output into the
+workload's log, the folder packed as a tar.gz:
 
-The job rebuilds `$OUTPUT` from the log (`campaign_io.py unpack`, which refuses one whose lines or checksum
-do not match) into `<execution.work_dir>/batches/<batch>/` on the runner, kept three days, and deletes the
-batch at the gate. The next playbook run's `handover` copies that folder beside the agent's inbox.
+```
+SHEPHERD_RESULT_BEGIN <name> <sha256 of the tar.gz> <lines>
+SHEPHERD_RESULT <sha256> <n> <base64 of the tar.gz, line n from 0, 3000 characters a line>
+SHEPHERD_RESULT_END <name> <sha256>
+```
 
-What a campaign writes while it runs (its clone, its task, the loop's rounds) is in the request's folder on the
-cluster, which every node of the request mounts. `campaign_io.py begin` reads there where a campaign goes on:
-from its prepare, from its agent (told that it was started before, and how long its loop has run), from its
-checks, or not at all when it is done.
+The folder `workload` holds `workload.json` (`{"stage": "campaigns"}` once the setup passed, and
+`bootstrap.log_tail.txt` when it did not); each campaign's folder, named by its id, holds `result.json`,
+`log_tail.txt` and `changes.patch`, the campaign's commits since `result.json`'s `start` as
+`git format-patch` writes them. The pod's last line is `SHEPHERD_DONE <exit code>`, or
+`SHEPHERD_ERROR <reason>` when it could not start.
+
+`result.json` has at least `id`, `target`, `stage` (`started`, `prepare`, `loop`, `finalize`, `validated`),
+`ended` (why the loop ended: `plateau`, `hours`, `crashed`), `start` (the commit the patch applies to),
+`start_from`, `head`, `changed_files`, `checks`, `validate_tail`, `stress_tail`, `knowledge_commit` and
+`report`.
+
+`workload.py results` brings the blocks back. For each workspace of `job.workspaces` it lists the shepherd's
+workloads (those with `SHEPHERD_ISSUE`) that ended within `results.ended_within_hours`, downloads each one's
+whole log through SaFE's log download (`POST /api/v1/workloads/<id>/logs/download`, then the S3 link it
+redirects to, fetched without the key), checks each block's sha256 and unpacks it into
+`<out>/<workload>/<name>/`. A block is refused unless every member is a regular file with a plain name and the
+block stays within `results.block_max_mb`. `<out>/index.json` has, per workload, its `issue`, `workspace`,
+`phase`, `ended`, the pod's `exit_code` and `pod_error`, the files each block `returned`, the blocks that
+`failed` and why (`log` when the log itself could not be read), and the campaigns whose block is `missing`.
+What the pod printed is data from an untrusted source: nothing of it is run.

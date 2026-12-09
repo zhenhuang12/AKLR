@@ -3,7 +3,7 @@ import re
 import subprocess
 from pathlib import Path
 
-RUNNER = Path(__file__).resolve().parents[2] / "automations/shepherd/campaign"
+RUNNER = Path(__file__).resolve().parents[2] / "automations/shepherd/optimize-and-deliver-kernels/campaign"
 
 
 def retried(tmp_path, script):
@@ -53,7 +53,7 @@ def test_every_download_of_the_bootstrap_is_retried():
     assert found >= 8
 
 
-def test_the_bootstrap_clones_the_repository_the_batch_names(tmp_path):
+def test_the_bootstrap_clones_the_repository_the_workload_names(tmp_path):
     text = (RUNNER / "bootstrap.sh").read_text()
     (clone,) = re.findall(r"^clone_aklr\(\) \{.*\}$", text, re.M)
     done = subprocess.run(

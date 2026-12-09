@@ -1,9 +1,16 @@
+import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[2] / "automations/shepherd/campaign/campaign_io.py"
+SCRIPT = (
+    Path(__file__).resolve().parents[2]
+    / "automations/shepherd/optimize-and-deliver-kernels/campaign/campaign_io.py"
+)
+WORKLOAD = SCRIPT.parents[1] / "workload.py"
 SCHEMA = "aklr/plugins/aiter/provider/gemm/impls/flydsl/name/abc.json"
 
 
@@ -116,6 +123,8 @@ def test_the_result_is_the_stage_the_files_show(tmp_path):
     subprocess.run([*git, "commit", "-qm", "kernel"], check=True)
     delivered = result()
     assert (delivered["stage"], delivered["commits"]) == ("finalize", 1)
+    head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    assert delivered["head"] == head
     assert delivered["changed_files"] == [str(Path(SCHEMA).with_name("kernel.py"))]
     steps(("prepare", 0), ("agent", 0), ("export-check", 0), ("validate", 0), ("stress", 0))
     (run_dir / "stress.log").write_text("stress: FAIL\n")
@@ -174,55 +183,29 @@ def test_a_loop_that_ended_without_saying_why_used_its_hours(tmp_path):
     assert json.loads(run("result", spec(tmp_path), run_dir, root, base))["ended"] == "hours"
 
 
-def test_a_campaign_goes_on_from_the_step_its_last_node_left_it_in(tmp_path):
-    import os
-
+def test_a_campaign_whose_start_cannot_be_fetched_fails_instead_of_starting_from_main(tmp_path):
     root, _ = clone(tmp_path)
-    run_dir = tmp_path / "run"
-    (run_dir / "task").mkdir(parents=True)
-
-    def begin():
-        return dict(line.split("=") for line in run("begin", run_dir, root).split())
-
-    def steps(*ended):
-        lines = [json.dumps({"stage": name, "exit_code": code}) for name, code in ended]
-        (run_dir / "stages.jsonl").write_text("\n".join(lines))
-
-    assert begin() == {"FROM": "prepare", "RESUMED": "0", "USED_MINUTES": "0"}
-    steps(("prepare", 2))
-    assert begin()["FROM"] == "prepare"
-    steps(("prepare", 0))
-    assert run("begin", run_dir, tmp_path / "no-clone").split()[0] == "FROM=prepare"
-    assert begin() == {"FROM": "agent", "RESUMED": "0", "USED_MINUTES": "0"}
-    (run_dir / "agent.json").unlink()
-    (run_dir / "stages.jsonl").unlink()
-    assert begin()["FROM"] == "prepare"
-    steps(("prepare", 0))
-    assert begin() == {"FROM": "agent", "RESUMED": "0", "USED_MINUTES": "0"}
-    (run_dir / "agent.json").unlink()
-    (run_dir / "stages.jsonl").unlink()
-    assert begin()["FROM"] == "prepare"
-    steps(("prepare", 0))
-    started = json.loads((run_dir / "agent.json").read_text())["starts"][-1]
-    (run_dir / "task/forge_loop.log").write_text("round 1 kept\n")
-    os.utime(run_dir / "task/forge_loop.log", (started + 600, started + 600))
-    assert begin() == {"FROM": "agent", "RESUMED": "1", "USED_MINUTES": "10"}
-    assert begin() == {"FROM": "agent", "RESUMED": "1", "USED_MINUTES": "10"}
-    steps(("prepare", 0), ("agent", 0))
-    assert begin()["FROM"] == "checks"
-    (run_dir / "done").touch()
-    assert begin()["FROM"] == "done"
+    done = subprocess.run(
+        [sys.executable, "-I", str(SCRIPT), "carry", root, tmp_path / "gone", "c" * 40],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "RETRY_PAUSE": "0"},
+    )
+    assert done.returncode == 2 and "cannot start from" in done.stderr
 
 
 POD = SCRIPT.parent / "entrypoint.sh"
-SPECS = [{"target": {"schema": SCHEMA, "points": None}, "model": "claude-opus-5-5"}]
+SPECS = [
+    {
+        "id": "shepherd-5-1-c0",
+        "card": 0,
+        "target": {"schema": SCHEMA, "points": None},
+        "model": "claude-opus-5-5",
+    }
+]
 
 
-def pod_log(tmp_path, worker, minutes="1", secret=True):
-    import base64
-    import os
-    import shutil
-
+def pod_log(tmp_path, worker, minutes="1", secret=True, code=0):
     folder = tmp_path / "campaign"
     folder.mkdir(exist_ok=True)
     for path in (POD, SCRIPT):
@@ -242,8 +225,9 @@ def pod_log(tmp_path, worker, minutes="1", secret=True):
                 **os.environ,
                 "SHEPHERD_SECRETS": str(secrets),
                 "SHEPHERD_MODEL_SECRET": "model-access",
-                "SHEPHERD_BATCH": "5-b1",
-                "SHEPHERD_SPECS": base64.b64encode(json.dumps(SPECS).encode()).decode(),
+                "SHEPHERD_ISSUE": "5",
+                "SHEPHERD_WORKLOAD": "shepherd-5-1",
+                "SHEPHERD_CAMPAIGNS": json.dumps(SPECS),
                 "TIMEOUT_MINUTES": minutes,
                 "POD_LOG": str(printed),
                 "GIT_CONFIG_SYSTEM": str(tmp_path / "gitconfig"),
@@ -253,25 +237,27 @@ def pod_log(tmp_path, worker, minutes="1", secret=True):
             text=True,
             timeout=60,
         )
-    assert result.returncode == int("SHEPHERD_ERROR" in printed.read_text()), result.stderr
-    assert "model-key" not in printed.read_text()
-    return printed.read_text()
+    text = printed.read_text()
+    assert result.returncode == (1 if "SHEPHERD_ERROR" in text else code), result.stderr + text
+    assert "model-key" not in text
+    return text
 
 
-def test_the_pod_gives_the_worker_its_folder_the_named_specs_and_the_model_from_the_mounted_secret(tmp_path):
+def test_the_pod_gives_the_worker_its_folder_the_specs_and_the_model_from_the_mounted_secret(tmp_path):
     log = pod_log(
         tmp_path,
         'cat "$INPUT/specs.json"; echo; cat "$INPUT/beside.txt"; echo "$ANTHROPIC_BASE_URL $ANTHROPIC_SMALL_FAST_MODEL";'
         ' echo "${ANTHROPIC_CUSTOM_HEADERS%%:*} ${#ANTHROPIC_API_KEY}"; exit 3',
+        code=3,
     )
     output = [line[7:] for line in log.splitlines() if line.startswith("step | ")]
-    assert [(s["id"], s["card"]) for s in json.loads(output[0])] == [("5-b1-c0", 0)]
+    assert [(s["id"], s["card"]) for s in json.loads(output[0])] == [("shepherd-5-1-c0", 0)]
     assert output[1:] == [
         "rides along",
         "https://gateway/Anthropic claude-opus-5-5",
         "Ocp-Apim-Subscription-Key 9",
     ]
-    assert [line.split()[1] for line in log.splitlines() if line.startswith("SHEPHERD_DONE ")] == ["3"]
+    assert [line.split()[1:] for line in log.splitlines() if line.startswith("SHEPHERD_DONE ")] == [["3"]]
 
 
 def test_a_pod_without_the_models_secret_says_so_and_runs_nothing(tmp_path):
@@ -283,7 +269,7 @@ def test_a_pod_without_the_models_secret_says_so_and_runs_nothing(tmp_path):
 
 
 def test_the_pod_stops_a_worker_at_its_limit(tmp_path):
-    log = pod_log(tmp_path, "sleep 30", minutes="0.02")
+    log = pod_log(tmp_path, "sleep 30", minutes="0.02", code=124)
     assert [line.split()[1] for line in log.splitlines() if line.startswith("SHEPHERD_DONE ")] == ["124"]
 
 
@@ -292,32 +278,32 @@ def test_the_pod_prints_a_workers_line_while_the_worker_still_runs(tmp_path):
     assert "step | seen in time" in log
 
 
-def test_unpack_returns_what_the_worker_left_in_its_output_from_the_pods_log(tmp_path):
-    log = pod_log(
-        tmp_path,
-        'mkdir "$OUTPUT/d"; echo r > "$OUTPUT/d/report.md"; echo \'{"stage": 1}\' > "$OUTPUT/batch.json"',
-    )
-    (tmp_path / "log.json").write_text(json.dumps({"logs": log.splitlines()}))
-    out = json.loads(run("unpack", tmp_path / "log.json", tmp_path / "got"))
-    assert (out["exit_code"], out["files"]) == (0, ["batch.json", "d/report.md"])
-    assert (tmp_path / "got/d/report.md").read_text() == "r\n"
-    (tmp_path / "log.txt").write_text(log)
-    assert json.loads(run("unpack", tmp_path / "log.txt", tmp_path / "again"))["sha256"] == out["sha256"]
-
-
-def test_unpack_refuses_links_a_broken_archive_and_an_unfinished_worker(tmp_path):
-    log = pod_log(tmp_path, 'ln -s /etc/passwd "$OUTPUT/link"; echo ok > "$OUTPUT/file"')
-    (tmp_path / "log.txt").write_text(log)
-    run("unpack", tmp_path / "log.txt", tmp_path / "got", code=2)
-    lines = pod_log(tmp_path, 'echo ok > "$OUTPUT/file"').splitlines()
-    data = next(n for n, line in enumerate(lines) if line.startswith("SHEPHERD_DATA "))
-    (tmp_path / "log.txt").write_text(
-        "\n".join([*lines[:data], "SHEPHERD_DATA dGFtcGVyZWQ=", *lines[data + 1 :]])
-    )
-    run("unpack", tmp_path / "log.txt", tmp_path / "got", code=2)
-    (tmp_path / "log.txt").write_text("\n".join(lines[:1]))
-    run("unpack", tmp_path / "log.txt", tmp_path / "got", code=2)
-    assert not (tmp_path / "got").exists()
+def test_what_the_pod_prints_at_its_end_is_what_results_unpacks(tmp_path):
+    worker = """
+    mkdir -p "$OUTPUT/shepherd-5-1-c0" "$OUTPUT/workload"
+    echo '{"stage": "loop"}' > "$OUTPUT/shepherd-5-1-c0/result.json"
+    head -c 30000 /dev/urandom | base64 > "$OUTPUT/shepherd-5-1-c0/changes.patch"
+    echo tail > "$OUTPUT/shepherd-5-1-c0/log_tail.txt"
+    echo '{"stage": "campaigns"}' > "$OUTPUT/workload/workload.json"
+    echo "SHEPHERD_RESULT_BEGIN shepherd-5-1-c0 $(printf 0%.0s {1..64}) 1"
+    """
+    log = pod_log(tmp_path, worker)
+    assert "SHEPHERD_DONE 0" in log.splitlines()
+    found = importlib.util.spec_from_file_location("shepherd_workload", WORKLOAD)
+    workload = importlib.util.module_from_spec(found)
+    found.loader.exec_module(workload)
+    lines = [f"2026-01-01T00:00:00Z host-1 {n} {line}" for n, line in enumerate(log.splitlines())]
+    blocks, code, error = workload.blocks(lines)
+    assert (sorted(blocks), code, error) == (["shepherd-5-1-c0", "workload"], 0, None)
+    out = tmp_path / "results"
+    returned = {name: workload.unpack(archive, out / name, 1 << 20) for name, archive in blocks.items()}
+    assert returned == {
+        "shepherd-5-1-c0": ["changes.patch", "log_tail.txt", "result.json"],
+        "workload": ["workload.json"],
+    }
+    assert json.loads((out / "shepherd-5-1-c0/result.json").read_text()) == {"stage": "loop"}
+    assert len((out / "shepherd-5-1-c0/changes.patch").read_text()) > 30000
+    assert json.loads((out / "workload/workload.json").read_text()) == {"stage": "campaigns"}
 
 
 def test_the_pods_git_reads_a_folder_an_earlier_container_gave_to_the_clusters_user(tmp_path):
@@ -327,49 +313,3 @@ def test_the_pods_git_reads_a_folder_an_earlier_container_gave_to_the_clusters_u
     assert "step | *" in log.splitlines()
     pod_log(tmp_path, "true")
     assert (tmp_path / "gitconfig").read_text().count("directory") == 1
-
-
-def test_unpack_reads_the_markers_of_whole_lines_and_not_what_a_worker_printed_of_them(tmp_path):
-    lines = pod_log(tmp_path, 'echo ok > "$OUTPUT/file"').splitlines()
-    lines += ["step | SHEPHERD_DATA dGFtcGVyZWQ=", "step | SHEPHERD_DONE 0 1 " + "0" * 64]
-    lines += ["step\rSHEPHERD_DONE 0 1 " + "0" * 64, "step\x0cSHEPHERD_DONE 0 1 " + "0" * 64]
-    (tmp_path / "log.txt").write_bytes("\n".join(lines).encode())
-    assert json.loads(run("unpack", tmp_path / "log.txt", tmp_path / "got"))["files"] == ["file"]
-    (tmp_path / "log.json").write_text(json.dumps({"logs": lines}))
-    assert json.loads(run("unpack", tmp_path / "log.json", tmp_path / "again"))["files"] == ["file"]
-
-
-def test_a_rework_goes_on_from_the_earlier_rounds_commits_and_starts_from_its_kernel(tmp_path):
-    root, git = clone(tmp_path)
-    base = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    earlier, new = tmp_path / "earlier", tmp_path / "new"
-    for path in (earlier, new):
-        subprocess.run(["git", "clone", "-q", str(root), str(path)], check=True)
-    book = earlier / "harness/skills/kernel-optimization-book/learned.md"
-    book.parent.mkdir(parents=True)
-    book.write_text("learned\n")
-    kept = [*git[:2], str(earlier), *git[3:]]
-    subprocess.run([*kept, "add", "."], check=True)
-    subprocess.run([*kept, "commit", "-qm", "docs"], check=True)
-    schema = json.loads((earlier / SCHEMA).read_text()) | {"kernel": {"sources": ["kernel.py"]}}
-    (earlier / SCHEMA).write_text(json.dumps(schema))
-    (earlier / SCHEMA).with_name("kernel.py").write_text("# round one\n")
-    subprocess.run([*kept, "add", "."], check=True)
-    subprocess.run([*kept, "commit", "-qm", "feat"], check=True)
-
-    assert run("carry", new, earlier, base).strip() == "carried 2 commits"
-    log = subprocess.run(
-        ["git", "-C", str(new), "log", "--format=%s", f"{base}..HEAD"], capture_output=True, text=True
-    )
-    assert log.stdout.split() == ["feat", "docs"]
-    rework = spec(tmp_path, start_from={"id": "5-b1-c0", "main_sha": base})
-    path = Path(run("schema", rework, new, tmp_path / "t").strip())
-    assert json.loads(path.read_text())["kernel"]["sources"] == []
-    assert (tmp_path / "t/starting_kernel/kernel.py").read_text() == "# round one\n"
-    assert run("env", rework).splitlines()[-2:] == ["START_FROM=5-b1-c0", f"START_BASE={base}"]
-
-    other = tmp_path / "other"
-    subprocess.run(["git", "clone", "-q", str(root), str(other)], check=True)
-    assert run("carry", other, tmp_path / "gone", base).strip().startswith("from main:")
-    head = subprocess.run(["git", "-C", str(other), "rev-parse", "HEAD"], capture_output=True, text=True)
-    assert head.stdout.strip() == base

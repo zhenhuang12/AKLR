@@ -1,15 +1,9 @@
-import base64
-import hashlib
-import io
 import json
 import os
-import re
 import shlex
 import shutil
 import subprocess
 import sys
-import tarfile
-import tempfile
 import time
 from pathlib import Path
 
@@ -52,31 +46,19 @@ def schema_file(spec, clone, out):
     return path
 
 
-def carry(clone, earlier, base):
-    git = [
-        "git",
-        "-C",
-        str(clone),
-        "-c",
-        "user.name=AKLR shepherd",
-        "-c",
-        "user.email=shepherd@users.noreply.github.com",
-    ]
-    if not (Path(earlier) / ".git").exists():
-        return f"from main: the earlier round's clone {earlier} is gone"
-    fetched = subprocess.run([*git, "fetch", "-q", str(earlier), "HEAD"], capture_output=True, text=True)
-    count = subprocess.run(
-        [*git, "rev-list", "--count", f"{base}..FETCH_HEAD"], capture_output=True, text=True
-    )
-    if fetched.returncode or count.returncode:
-        return f"from main: the earlier round's commits could not be read: {(fetched.stderr + count.stderr).strip()[-300:]}"
-    if int(count.stdout) == 0:
-        return "from main: the earlier round left no commit"
-    picked = subprocess.run([*git, "cherry-pick", f"{base}..FETCH_HEAD"], capture_output=True, text=True)
-    if picked.returncode:
-        subprocess.run([*git, "cherry-pick", "--abort"], capture_output=True)
-        return f"from main: the earlier round's commits do not apply: {picked.stderr.strip()[-300:]}"
-    return f"carried {int(count.stdout)} commits"
+def carry(clone, remote, sha):
+    """Check the clone out at sha, the tip of the branch a campaign starts from, fetched from remote."""
+    git = ["git", "-C", str(clone)]
+    for attempt in range(1, 4):
+        fetched = subprocess.run([*git, "fetch", "-q", remote, sha], capture_output=True, text=True)
+        if fetched.returncode == 0 or attempt == 3:
+            break
+        time.sleep(int(os.environ.get("RETRY_PAUSE", "20")) * attempt)
+    checked = subprocess.run([*git, "checkout", "-q", "--detach", sha], capture_output=True, text=True)
+    if fetched.returncode or checked.returncode:
+        said = (fetched.stderr + checked.stderr).strip()[-300:]
+        raise ValueError(f"the campaign cannot start from {sha} of {remote}: {said}")
+    return f"started from {sha}"
 
 
 def stages(run):
@@ -84,31 +66,6 @@ def stages(run):
     return (
         [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.is_file() else []
     )
-
-
-def begin(run, clone, now):
-    run = Path(run)
-    steps = stages(run)
-    state = {"FROM": "agent", "RESUMED": 0, "USED_MINUTES": 0}
-    if (run / "done").exists():
-        return state | {"FROM": "done"}
-    prepared = any(step["stage"] == "prepare" and step.get("exit_code") == 0 for step in steps)
-    record = run / "agent.json"
-    if not prepared or not (Path(clone) / ".git").exists():
-        record.write_text(json.dumps({"starts": [now], "used_seconds": 0}))
-        return state | {"FROM": "prepare"}
-    if any(step["stage"] == "agent" for step in steps):
-        return state | {"FROM": "checks"}
-    kept = json.loads(record.read_text()) if record.is_file() else {"starts": [], "used_seconds": 0}
-    if kept["starts"] and (run / "task/forge_loop.log").is_file():
-        written = [path.stat().st_mtime for path in (run / "task").rglob("*") if path.is_file()]
-        last = int(max(written, default=0))
-        kept["used_seconds"] += max(0, last - max(kept["starts"][-1], kept.get("counted", 0)))
-        kept["counted"] = max(last, kept.get("counted", 0))
-        state |= {"RESUMED": 1, "USED_MINUTES": kept["used_seconds"] // 60}
-    kept["starts"].append(now)
-    record.write_text(json.dumps(kept))
-    return state
 
 
 def result(spec, run, clone, base):
@@ -153,14 +110,18 @@ def result(spec, run, clone, base):
             break
         stage = name
     baseline = task / "baseline.json"
+    head = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"], capture_output=True, text=True)
     return {
         "id": spec["id"],
         "target": spec["target"],
+        "start": base,
+        "start_from": spec.get("start_from"),
         "gate": spec.get("gate"),
         "stage": stage,
         "ended": why if why in ENDINGS else None,
         "knowledge_commit": first[0] if learned and all(file.startswith(BOOK) for file in learned) else None,
         "steps": steps,
+        "head": head.stdout.strip() or None,
         "commits": int(commits or 0),
         "changed_files": files,
         "checks": checks,
@@ -177,72 +138,13 @@ def result(spec, run, clone, base):
     }
 
 
-def unpack(log, output):
-    log, output = Path(log).read_bytes().decode(errors="replace"), Path(output)
-    if output.exists():
-        raise ValueError(f"{output} exists")
-    try:
-        lines = json.loads(log)["logs"]
-    except (ValueError, KeyError, TypeError):
-        lines = log.split("\n")
-    lines = [line.rstrip() for line in lines if isinstance(line, str)]
-
-    def marked(pattern):
-        return [found.groups() for line in lines if (found := re.fullmatch(pattern, line))]
-
-    done = marked(r"SHEPHERD_DONE (\d+) (\d+) ([0-9a-f]{64})")
-    if not done:
-        error = marked(r"SHEPHERD_ERROR (.*)")
-        raise ValueError(f"the worker has not ended: {error[0][0] if error else 'no SHEPHERD_DONE line'}")
-    code, count, checksum = done[-1]
-    found = [chunk for (chunk,) in marked(r"SHEPHERD_DATA ([A-Za-z0-9+/=]+)")]
-    chunks = found[max(0, len(found) - int(count)) :]
-    archive = b"".join(base64.b64decode(chunk, validate=True) for chunk in chunks)
-    if len(chunks) != int(count) or hashlib.sha256(archive).hexdigest() != checksum:
-        raise ValueError("the log does not hold the output whole: read further back")
-    files = []
-    try:
-        packed = tarfile.open(fileobj=io.BytesIO(archive))
-        members = packed.getmembers()
-    except tarfile.TarError as error:
-        raise ValueError(f"the output is not an archive: {error}") from None
-    with packed:
-        for member in members:
-            path = Path(member.name)
-            if not (member.isreg() or member.isdir()) or path.is_absolute() or ".." in path.parts:
-                raise ValueError(f"{member.name} is not a regular file under the output")
-        output.parent.mkdir(parents=True, exist_ok=True)
-        staged = Path(tempfile.mkdtemp(dir=output.parent, prefix=output.name + "."))
-        try:
-            for member in members:
-                target = staged / member.name
-                if member.isdir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(packed.extractfile(member).read())
-                files.append(Path(member.name).as_posix())
-            staged.rename(output)
-        except BaseException:
-            shutil.rmtree(staged, ignore_errors=True)
-            raise
-    return {"exit_code": int(code), "sha256": checksum, "files": sorted(files)}
-
-
 def main(argv):
     command, *args = argv
     if command == "carried":
-        batch = os.environ["SHEPHERD_BATCH"]
-        carried = json.loads(base64.b64decode(os.environ["SHEPHERD_SPECS"]))
-        specs = [{"id": f"{batch}-c{card}", "card": card, **spec} for card, spec in enumerate(carried)]
+        specs = json.loads(os.environ["SHEPHERD_CAMPAIGNS"])
+        if not isinstance(specs, list) or not all({"id", "card", "model"} <= set(spec) for spec in specs):
+            raise ValueError("SHEPHERD_CAMPAIGNS is not a list of campaigns with an id, a card and a model")
         Path(args[0]).write_text(json.dumps(specs))
-        return 0
-    if command == "unpack":
-        print(json.dumps(unpack(*args[:2])))
-        return 0
-    if command == "begin":
-        state = begin(args[0], args[1], int(time.time()))
-        print("\n".join(f"{name}={value}" for name, value in state.items()))
         return 0
     if command == "carry":
         print(carry(*args[:3]))
@@ -266,7 +168,7 @@ def main(argv):
             "NAME": target.parts[-2],
         }
         if spec.get("start_from"):
-            values |= {"START_FROM": spec["start_from"]["id"], "START_BASE": spec["start_from"]["main_sha"]}
+            values |= {"START_FROM": spec["start_from"]["branch"], "START_SHA": spec["start_from"]["sha"]}
         print("\n".join(f"{name}={shlex.quote(str(value))}" for name, value in values.items()))
     elif command == "schema":
         print(schema_file(spec, args[1], args[2]))
@@ -280,6 +182,6 @@ def main(argv):
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
-    except (OSError, ValueError, KeyError, IndexError, TypeError, tarfile.TarError) as exc:
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
         print(f"campaign_io.py: {type(exc).__name__}: {exc}", file=sys.stderr)
         sys.exit(2)

@@ -1,9 +1,8 @@
 ## Comment style
 
-How to write a comment of your own on an issue: the `comment` of your answer, which the script posts on
-the request's issue, or the doctor's report. The owner is notified of each one: write one only when your
-prompt says so, and make it worth the notification. The progress comment, which the script rewrites from a
-`message`, is a different thing: the state of the request at a glance.
+How to write a comment on an issue, through `add_comment`. The owner is notified of each one: write one only
+when your prompt says so, and make it worth the notification. The request's state is in its file and its
+status label, not in a comment.
 
 ### The voice
 
@@ -15,6 +14,5 @@ prompt says so, and make it worth the notification. The progress comment, which 
 - A number is one a result holds, with what it is measured against and the gate beside it: "1.12x over the
   baseline, against a gate of 1.20x". A miss is a miss: do not round it into a pass or call it close.
 - End with what happens next and who acts. The owner has nothing to do unless the comment says what.
-- Leave out a greeting, thanks, an apology, praise of the result and emoji; what the progress comment
-  already shows (the campaign table, the status); and how you worked (the files you read, the tools you
-  called).
+- Leave out a greeting, thanks, an apology, praise of the result and emoji; what the status label already
+  shows; and how you worked (the files you read, the tools you called).
