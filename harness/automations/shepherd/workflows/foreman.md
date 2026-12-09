@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
   job-discriminator: ${{ github.run_id }}
 
-imports: [shared/shepherd.md, shared/comments-style.md]
+imports: [shared/shepherd.md, shared/output-style.md]
 inlined-imports: true
 
 runs-on: aklr-shepherd
@@ -150,14 +150,22 @@ requests and runs, and about 40 minutes for the whole pass.
    has no `origin/main`). Commit, then request `create_pull_request`, its title and body as
    `harness/skills/open-pr/SKILL.md` says for the kinds of the change, with the line `Refs #<issue>`. No
    commit trailer and no line in the body credits a model or a tool. Merging is the owner's.
-3. **Answer** with one comment: what you understood the task to be, what you did or found, the pull request
-   you asked for (by its title: it has no number yet) and what you could not do. Then the status:
+3. **Answer** with one comment, as "Output format" says. Then the status:
 
    | Status | When |
    |---|---|
    | `shepherd:done` | the task is finished |
    | `shepherd:needs-owner` | you need an answer first, or the task is more than one pass can do: say what is missing. The owner edits the issue and labels it `shepherd` again |
    | `shepherd:idle` | nothing is left to do now, and the request stands: its owner labels the issue again for more |
+
+## Output format
+
+Plain text, no list and no table.
+
+- **A playbook has the request:** one sentence: which playbook, and why in a clause.
+- **None fits:** at most three sentences: that you did it yourself and what you changed or found; the
+  draft pull request as `#123` (its title in quotes while it has no number); what you could not do or did
+  not check, if anything.
 
 ## Never
 

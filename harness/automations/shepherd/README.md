@@ -84,7 +84,7 @@ label: to go on, fix the cause or edit the issue, then label it again.
 
 | | |
 |---|---|
-| [`workflows/`](workflows) | The foreman and the two playbooks, compiled to `.github/workflows/`. `shared/shepherd.md` is the engine, tools, App and the request's file, all three import it; `shared/comments-style.md` is how they comment; `shared/safe-mcp.md` is SaFE's MCP server, which the playbooks import. |
+| [`workflows/`](workflows) | The foreman and the two playbooks, compiled to `.github/workflows/`. `shared/shepherd.md` is the engine, tools, App and the request's file, all three import it; `shared/output-style.md` is how they comment; `shared/safe-mcp.md` is SaFE's MCP server, which the playbooks import. |
 | [`RESOURCES.md`](RESOURCES.md) | The workload's image, size and secrets, and the limits `workload.py` checks. |
 | [`optimize-and-deliver-kernels/`](optimize-and-deliver-kernels) | The kernel playbook's own code: `workload.py` (a request's workload on SaFE) and `campaign/`, what a workload runs in its pod, with its agent's prompt `campaign.md`. |
 | [`compile_workflows.sh`](compile_workflows.sh) | Compiles the workflows. |

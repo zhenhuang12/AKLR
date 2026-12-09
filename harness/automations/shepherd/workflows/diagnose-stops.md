@@ -25,7 +25,7 @@ concurrency:
 
 if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure'
 
-imports: [shared/shepherd.md, shared/comments-style.md, shared/safe-mcp.md]
+imports: [shared/shepherd.md, shared/output-style.md, shared/safe-mcp.md]
 inlined-imports: true
 
 runs-on: aklr-shepherd
@@ -156,10 +156,18 @@ and say that `harness/automations/shepherd/compile_workflows.sh` has to follow.
 
 ## 4. Report
 
-One comment on the request's issue; for a failed run with no request, one issue. Write it as "Comment
-style" says: what stopped, the cause and its confidence, and either the pull request or the change someone
-else has to make, with the files. Add a dated line to the request's file's `## Log` that names this run and
+One comment on the request's issue; for a failed run with no request, one issue. Write it as "Output
+format" says. Add a dated line to the request's file's `## Log` that names this run and
 the cause.
+
+## Output format
+
+Plain text, at most three sentences, no table:
+
+1. Which step failed, and whether a workload was started.
+2. The cause, and the pull request that fixes it as `#123` if you opened one. Say how sure you are only
+   when you are not.
+3. What the owner has to do. Leave it out when nothing is needed.
 
 ## Never
 

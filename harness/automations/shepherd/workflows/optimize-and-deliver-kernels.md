@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: false
   job-discriminator: ${{ github.run_id }}
 
-imports: [shared/shepherd.md, shared/comments-style.md, shared/safe-mcp.md]
+imports: [shared/shepherd.md, shared/output-style.md, shared/safe-mcp.md]
 inlined-imports: true
 
 runs-on: aklr-shepherd
@@ -447,11 +447,36 @@ merge `main`.
 
 ## Close
 
-Once no workload of the request is `Pending` or `Running` and nothing is left to launch: comment per
-target, its pull request and where it stands against the gate (reached, or by how much it missed), no gain,
-or not run and why, and what the requester would need to change to get further. Merging is the owner's: say
-which pull requests wait for it. Then `shepherd:done`; `shepherd:idle` when a target stopped short and more
-campaigns could still pay, so its owner labels the issue again to go on.
+Once no workload of the request is `Pending` or `Running` and nothing is left to launch: one comment with
+every target, as "Output format" says. Merging is the owner's. Then `shepherd:done`; `shepherd:idle` when
+a target stopped short and more campaigns could still pay, so its owner labels the issue again to go on.
+
+## Output format
+
+A comment on the issue is one sentence, one table, and at most two sentences after it. A cell holds a
+name or a number, never a sentence. Nothing a cell says is said again in a sentence.
+
+- **Gate and launch.** The sentence: that you started, and how many campaigns. The table, one row per
+  target:
+
+  | Target | Gate | Workspace | Budget |
+  |---|---|---|---|
+  | `<schema>` | 1.10x over aiter | `<workspace>` | 1 workload, 1.5 h |
+
+  After it, only a limit the owner asked for that you could not set, in one sentence.
+- **A round's result, a delivery, a stop and the close.** The sentence: what happened (missed the gate and
+  runs again, reached it, stopped). The table, one row per kernel:
+
+  | Kernel | Speedup over aiter | Points | Gate | PR | Status |
+  |---|---|---|---|---|---|
+  | `<schema>` | 1.06x | 7/11 | 1.10x | #57 | below gate |
+
+  The speedup's header names the baseline the gate names, and its cell is the slowest Point's; `Points` is
+  how many reach the gate;
+  `Status` is the target's state in `## Plan` as this pass leaves it (a target that missed and runs again
+  is `below gate`). After it: for a stop, its cause in one sentence; then what the owner has to do, if
+  anything: merge, or what to change to get further.
+- **A question to the owner.** No table: the question, in one or two sentences.
 
 ## Never
 

@@ -171,18 +171,22 @@ def test_safes_mcp_server_has_its_read_tools_only(name):
     assert "mcp-servers" not in source(FOREMAN)[0]
 
 
-def test_the_comment_style_is_one_shared_fragment_every_commenting_agent_imports_and_not_the_readme():
-    fragment = SHEPHERD / "workflows/shared/comments-style.md"
-    text = fragment.read_text()
-    assert text.startswith("## Comment style\n") and "### The voice" in text
-    for name in (FOREMAN, PLAYBOOK, DOCTOR):
+def test_the_output_style_is_one_shared_fragment_and_every_commenting_agent_has_its_own_format():
+    text = (SHEPHERD / "workflows/shared/output-style.md").read_text()
+    assert text.startswith("## Output style\n") and "## Output format" in text
+    assert not (SHEPHERD / "workflows/shared/comments-style.md").exists()
+    commenting = [path.stem for path in SOURCES if "add-comment" in source(path.stem)[0]["safe-outputs"]]
+    assert set(commenting) == {FOREMAN, PLAYBOOK, DOCTOR}
+    for name in commenting:
         front, prompt = source(name)
-        assert front["imports"][:2] == ["shared/shepherd.md", "shared/comments-style.md"]
-        assert "colleague" not in prompt
-        assert "### The voice" in json.dumps(compiled(name))
+        assert front["imports"][:2] == ["shared/shepherd.md", "shared/output-style.md"]
         assert front["safe-outputs"]["add-comment"]["footer"] is False
+        assert prompt.count("\n## Output format\n") == 1
+        assert prompt.index("\n## Output format\n") < prompt.index("\n## Never\n")
+        assert "Comment style" not in prompt
+        assert "## Output style" in json.dumps(compiled(name))
     readme = (SHEPHERD / "README.md").read_text()
-    assert "Comment style" not in readme and "comment-style" not in readme
+    assert "comments-style" not in readme and "## Output style" not in readme
 
 
 def test_a_playbook_is_a_flat_workflow_other_than_the_foreman_and_declares_itself_as_a_skill_does():
