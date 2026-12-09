@@ -72,7 +72,8 @@ steps:
     timeout-minutes: 15
     env:
       PYTHONDONTWRITEBYTECODE: '1'
-      SHEPHERD_SAFE_URL: ${{ vars.SHEPHERD_SAFE_URL }}
+      SHEPHERD_SAFE_URL: https://${{ vars.SHEPHERD_SAFE_HOST }}
+      SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
       SHEPHERD_SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
     run: >-
       python3 -I harness/automations/shepherd/optimize-and-deliver-kernels/workload.py results
@@ -159,7 +160,8 @@ safe-outputs:
         - name: Start the workloads
           env:
             GH_TOKEN: ${{ steps.app.outputs.token }}
-            SHEPHERD_SAFE_URL: ${{ vars.SHEPHERD_SAFE_URL }}
+            SHEPHERD_SAFE_URL: https://${{ vars.SHEPHERD_SAFE_HOST }}
+            SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
             SHEPHERD_SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
           run: |
             code=0
@@ -208,7 +210,8 @@ safe-outputs:
             persist-credentials: false
         - name: Stop the workloads
           env:
-            SHEPHERD_SAFE_URL: ${{ vars.SHEPHERD_SAFE_URL }}
+            SHEPHERD_SAFE_URL: https://${{ vars.SHEPHERD_SAFE_HOST }}
+            SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
             SHEPHERD_SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
           run: |
             code=0

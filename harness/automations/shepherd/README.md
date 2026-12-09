@@ -104,9 +104,11 @@ Then:
   in the playbook's `results` step, and reads SaFE for the agents through the MCP gateway. In both
   `crusoe-hyperloom-dev` and `crusoe-primus-turbo-dev` it must be allowed to list, read, create and stop workloads and to
   download their logs: every list names its workspace.
-- **Variables.** `SHEPHERD_APP_ID`, `SHEPHERD_LLM_MODEL` and `SHEPHERD_SAFE_URL`, SaFE's address without a path
-  (the workflows add `/api/v1/safe-mcp/mcp` for MCP, `workload.py` adds `/api/v1`). The runner and the MCP
-  gateway must reach it, and the runner the storage SaFE's log download redirects to.
+- **Variables.** `SHEPHERD_APP_ID`, `SHEPHERD_LLM_MODEL` and `SHEPHERD_SAFE_HOST`, SaFE's host name alone
+  (the workflows reach it at `https://<host>`, adding `/api/v1/safe-mcp/mcp` for MCP; `workload.py` adds `/api/v1`). The runner and the MCP
+  gateway must reach it, and the runner the storage SaFE's log download redirects to. `SHEPHERD_SAFE_CA`,
+  only when a private CA signs SaFE's certificate: that CA's chain as PEM. `workload.py` adds it to the
+  system's trust, and the MCP gateway trusts SaFE with it (`ca-cert-file` in `shared/safe-mcp.md`).
 - **The SaFE secret**, in both `crusoe-hyperloom-dev` and `crusoe-primus-turbo-dev`, a general secret the workloads mount
   read-only at `/etc/secrets/<name>/`: `shepherd-model` (`job.model_secret`) with the files `ANTHROPIC_API_KEY`
   and `ANTHROPIC_BASE_URL`, the model gateway a campaign calls.

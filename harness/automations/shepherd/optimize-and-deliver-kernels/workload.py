@@ -23,6 +23,7 @@ import os
 import re
 import shlex
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -69,6 +70,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def trusted():
+    """The TLS trust of every call: the system's, and the CA of SHEPHERD_SAFE_CA (PEM) when SaFE's is private."""
+    context = ssl.create_default_context()
+    if extra := os.environ.get("SHEPHERD_SAFE_CA", "").strip():
+        try:
+            context.load_verify_locations(cadata=extra)
+        except ssl.SSLError as error:
+            raise ValueError(f"SHEPHERD_SAFE_CA is not a PEM certificate: {error}") from None
+    return context
+
+
 def call(method, url, token, body=None):
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(url, data=data, method=method)
@@ -77,7 +89,7 @@ def call(method, url, token, body=None):
     if data is not None:
         request.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(request, timeout=60) as answer:
+        with urllib.request.urlopen(request, timeout=60, context=trusted()) as answer:
             text = answer.read().decode()
     except urllib.error.HTTPError as error:
         said = error.read().decode(errors="replace")[:500]
@@ -120,7 +132,7 @@ class Safe:
         request.add_header("Authorization", f"Bearer {self.key}")
         request.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.build_opener(NoRedirect).open(
+            with urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=trusted())).open(
                 request, timeout=LOG_WAIT_SECONDS + 60
             ) as answer:
                 raise RuntimeError(f"POST {url}: {answer.status}, and no redirect to the log")
@@ -132,7 +144,10 @@ class Safe:
         if urllib.parse.urlsplit(location).scheme not in ("http", "https"):
             raise RuntimeError(f"POST {url}: the log is at {location.split('?')[0]}, not at an http URL")
         size = 0
-        with urllib.request.urlopen(location, timeout=600) as answer, open(path, "wb") as out:
+        with (
+            urllib.request.urlopen(location, timeout=600, context=trusted()) as answer,
+            open(path, "wb") as out,
+        ):
             while chunk := answer.read(1 << 20):
                 size += len(chunk)
                 if size > most:

@@ -714,3 +714,43 @@ def test_the_shepherds_configuration_has_every_key_workload_reads():
     assert config["job"]["workspaces"] == ["crusoe-hyperloom-dev", "crusoe-primus-turbo-dev"]
     assert "@sha256:" in config["job"]["image"] and config["job"]["gpus"] == 8
     assert set(config["limits"]["loop_hours"]) == {"min", "max", "default"}
+
+
+class Hello(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"ok": true}')
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_safe_whose_certificate_a_private_ca_signed_is_trusted_only_with_that_ca(tmp_path, monkeypatch):
+    import ssl
+    import urllib.error
+
+    made = subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1"]
+        + ["-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "key.pem", "-out", "ca.pem"],
+        cwd=tmp_path,
+        capture_output=True,
+    )
+    assert made.returncode == 0, made.stderr
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Hello)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(tmp_path / "ca.pem", tmp_path / "key.pem")
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    workload, url = module(), f"https://127.0.0.1:{server.server_address[1]}/"
+    try:
+        monkeypatch.delenv("SHEPHERD_SAFE_CA", raising=False)
+        with pytest.raises(urllib.error.URLError, match="CERTIFICATE_VERIFY_FAILED"):
+            workload.call("GET", url, "token")
+        monkeypatch.setenv("SHEPHERD_SAFE_CA", (tmp_path / "ca.pem").read_text())
+        assert workload.call("GET", url, "token") == {"ok": True}
+        monkeypatch.setenv("SHEPHERD_SAFE_CA", "not a certificate")
+        with pytest.raises(ValueError, match="SHEPHERD_SAFE_CA"):
+            workload.call("GET", url, "token")
+    finally:
+        server.shutdown()
