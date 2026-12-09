@@ -376,6 +376,8 @@ Recorded once, no test case; measure before acting.
 - §1: **A single-shape tuner on an idle GPU overvalues split-K** when the step's concurrent work holds the CUs it
   borrows (`../patterns/low_cu_utilization.md` § Rule out first): fifty such rows made the step 18% slower
   *(field, E14)*.
+- §1: **A gain read on L2-resident replays can vanish flushed:** reading a ring slot's fragments before its refill
+  DMAs took 4.5% off a band kernel replayed hot and 0.14% flushed, at m=240 *(field, E213)*.
 - §3: **Start from aiter's skinny kernel, then retune its grid.** At N=2560, K=5120 runs without this book that ported it
   and cut its slab for 256 workgroups reached 5.58–5.81 µs at m 1–4; runs with the book that kept its delivered kernels
   6.29–7.31 µs
@@ -406,6 +408,10 @@ Recorded once, no test case; measure before acting.
 - §6: **Fetch only the real A rows when M < 16**, and race it (−1.5% on one row, +11% on another) *(field, E103)*. A
   per-lane exec mask on an LDS DMA is safe; keep M0 wave-uniform and a skipped slot's old contents out of every kept
   output *(field, E144)*.
+- §6: **Race one more wave per workgroup that touches later K tiles of A and B into L2** (one cached
+  `buffer_load_dword` per 128 B line, its results unused): from K tile 4–6 of 12 it took a band kernel at m=240
+  from 7.44 to 7.22 µs, from tile 0 0.5%; A or B alone, `nt` touches or one tile per barrier lost 1.7–10%
+  *(field, E212)*.
 
 ## Evidence
 
@@ -506,4 +512,6 @@ every GPU's runs.
 - E209 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, graph timer with the cache flushed, run again on a second GPU] (N=896, K=7168, B 12.25 MiB) a torch row sum of B with fp32 accumulation 19.12 and 19.13 µs in two readings, against 4.30 µs for the 4-wave LDS-ring kernel at m=1 (E174) (torch row sum; FlyDSL bf16 GEMM) check: checks/structure__gemm_small_m_n896_k7168/check_2.py
 - E210 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=1 a run, four forge runs of 7–8 h on one node, each run's kept kernels timed beside the baseline in one process, graph timer with the cache flushed, 8 paired rounds; no test case] N=2560 K=5120 bf16, m 1–256: runs without the book, each final kernel 5.63 / 5.58 µs at m=1, 5.81 / 5.78 at m=4 (aiter `gemm_a16w16_skinny_gfx950.py` as ported in round 1, 160 workgroups: 1.53 / 1.54× hipBLASLt at m=1; final table m ≤ 8: block_m 8, 10-column slab, block_k 128, 6–8 stages, 2 K waves); runs with the book 6.29 / 6.70 µs at m=1, 6.40 / 7.31 at m=4; baseline (hipBLASLt) 9.56 at m=1; the book's floor then 6.46 µs at m=1 (2.47 + 0.152 µs/MB) (FlyDSL bf16 GEMM; aiter FlyDSL skinny)
 - E211 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=1 a kernel, the forge driver's stress check (each listed Point on streams limited to 16 and 64 CUs and beside a second call on another stream, outputs compared bitwise with the call alone); no test case] N=2560 K=5120 bf16: kernels of rounds 1, 3 and 4 of one run, all with the once-per-shape workspace and counters of the delivered bf16 GEMM for N=2048, K=4096: stress FAIL at m=32/64/128 (round 4), m=32–256 (round 3), m=64–256 (round 1); the best kernel of another run on the same task: stress PASS (FlyDSL bf16 GEMM)
+- E212 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1–3 per arm, bench harness (warmup 3, 20 iterations) on the per-kernel CUDA-graph timer; the kept build against the one before it 3 pairs] band kernel, 240 workgroups of 6 compute waves, 48×48 tiles, K tile 128 (12 tiles), A ring 4 and B ring 6 slots, B `nt`: a 7th wave issuing one cached `buffer_load_dword` per 128 B line of its share of A's rows and B's band from K tile pf0 on, results never read and never waited on, against none (7.44 µs): pf0 0 7.40, 3 7.32, 4 7.24, 5 7.22, 6 7.22; B lines only (pf0 3, 4) 7.66, 7.63; A only (pf0 5, 3) 7.61, 7.69; `nt` on the B touches 8.19; one K tile per barrier 7.57–7.78; with the wave on (pf0 5), A / B ring slots 4 / 5 and 4 / 4 7.15, 4 / 6 7.24, 3 / 5 7.26; at 4 / 5, pf0 4, 5, 6 7.184, 7.166, 7.160; kept build (the wave, B ring 5, the fragment reads of E213) over the build before it 1.038 (bounds 1.034–1.042) (bf16 GEMM N 2304 × K 1536, m 240)
+- E213 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=2–3, hot: a CUDA graph of 100 calls on L2-resident inputs; flushed: bench harness (warmup 3, 20 iterations) on the per-kernel CUDA-graph timer, paired runs] the band kernel of E212 without the prefetch wave, a slot's fragment `ds_read`s issued before / after the refill DMAs of the slots the barrier freed: hot 5.22, 5.24 / 5.47, 5.48 µs; flushed 7.412, 7.425, 7.426 / 7.428, 7.430, 7.436 µs (bf16 GEMM N 2304 × K 1536, m 240)
 - S1 ROCm/aiter@a6c759b1f:aiter/ops/flydsl/kernels/gemm_a16w16_skinny_gfx950.py:127 `skinny_config_error`: LDS bytes are `k_waves * wave_elems * 2` with `wave_elems = min(stages, K chunks per wave) * (block_m + block_n) * block_k` (:117), rejected above the gfx950 LDS capacity (:128); each wave streams its K slice through a wave-private ring with no workgroup barrier in the K loop (the file's docstring, :14-19)
