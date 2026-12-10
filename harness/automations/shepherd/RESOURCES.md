@@ -50,7 +50,7 @@ credentials here.
 | `node.account`, `node.qos`, `node.partition` | Where on Spur the node is asked for. |
 | `node.gpus`, `node.cards`, `node.cpus`, `node.memory` | One whole MI355X node, and how many runners it holds: one per card, one campaign each. |
 | `node.minutes` | Spur's time limit of the node. |
-| `node.accept_minutes` | The node starts runners for new campaigns this long, so every campaign it takes ends before the node does: `minutes` less `campaign.timeout_minutes` and ten more. After it, the node claims no registration, and `provision.py` submits another node when registrations wait. |
+| `node.accept_minutes` | The node registers runners for new campaigns this long, so every campaign it takes ends before the node does: `minutes` less `campaign.timeout_minutes` and ten more. After it, the node removes its listening runners and the gate holds another node when campaigns wait. |
 | `node.idle_minutes` | The node leaves after this long without a running campaign. |
 | `campaign.image` | The image every campaign runs in, pinned by digest: AKLR's `aiter_image` in `stack.json`, which its GPU CI tests in. Change both together. |
 | `campaign.timeout_minutes` | The time a campaign has in its container, the runtime's setup and the checks after the loop included. The job's own limit in `shepherd-campaign.yml` is 20 minutes more. |
@@ -60,45 +60,21 @@ credentials here.
 | `results.created_within_hours` | The playbook fetches the campaigns created this many hours ago or later. |
 | `results.artifact_max_mb` | The largest artifact it downloads, packed or unpacked. |
 
-## The runners
+## The node
 
-A campaign's job runs on a runner with the label `shepherd-campaign`, and such a runner exists only for one
-campaign. The code is `optimize-and-deliver-kernels/spur-runners/`, in two halves that share no credential.
+A campaign's job runs on a runner with the label `shepherd-campaign`, and such runners exist only while a
+Spur node holds them. After each pass of the playbook, its job `node` counts the campaigns that wait for a
+runner; when there is one, it sends `node` above, with the repository's name, over SSH to the gate on Spur's
+login node, `optimize-and-deliver-kernels/node/spur_gate.py`, the forced command of the shepherd's key. The
+gate answers with the node job that is pending or running, or submits one: one node at a time. It takes
+only words and numbers, and builds the command line itself.
 
-**The control side** registers runners and asks for nodes; it runs where the node cannot read.
-
-- `register.py`, in the playbook's job `runners` after each pass. For each campaign that waits it asks GitHub
-  for a one-time registration (`generate-jitconfig`, a runner named `campaign-<run>`), as the App. It sends
-  them with `node` above over SSH to Spur's login node, and removes the registrations that no node holds
-  any more. The token that registers runners never leaves this job.
-- `provision.py`, on the login node, the forced command of the shepherd's key. It keeps the registrations in
-  `~/.shepherd/registrations/waiting/`, and submits a node job when registrations wait and no node takes
-  them: none is pending, and none runs that still accepts. It takes only words, numbers and base64, and
-  builds the command line itself. It holds no GitHub credential.
-
-**The node side** runs campaigns, as the Spur account, outside any container, with no GitHub credential.
-
-- `run-node.sh` is the node job. On each card it claims a waiting registration and runs one runner with it,
-  then the next, until the node takes no new campaign. The node leaves when it has been idle, or when it
-  takes no new campaign and runs none, and then removes its containers and its folders.
-- `run-card.sh` is one runner on one card: a `HOME` of its own on the node's disk, an environment with
-  nothing of the account's, one campaign, and the folder is gone.
-
-A registration is good for one job. A campaign whose node is lost fails; one that still waits gets a runner
-from the next pass.
-
-With the variable `SHEPHERD_RUNNER_GROUP` the runners are the organization's, in that runner group, and the
-App needs the organization permission "Self-hosted runners: write". Give the group access to this
-repository only, and to the workflow `<owner>/<repo>/.github/workflows/shepherd-campaign.yml@refs/heads/main`
-only: then no other workflow, and no other branch's copy of this one, gets a job onto a node. Without the
-variable the runners are the repository's, in its default group, which has no such limit, and the App
-needs the repository permission "Administration: write"; that is for a personal fork, which has no groups.
-
-What this does not isolate: the login node and the nodes share the account's home, and a node can open a
-shell on the login node with the account's own key. So nothing the account keeps on Spur is hidden from a
-campaign's job, which is why the registering token stays on GitHub's side; and the account must keep no
-GitHub login on Spur (`gh auth status` there says none). A campaign's agent is in the container, which has
-no mount of the home.
+The job runs `optimize-and-deliver-kernels/node/node.sh` on the node, as the Spur account, outside any
+container. Per card it registers a just-in-time runner with GitHub (`generate-jitconfig`, through the
+account's `gh`), which takes one campaign and is gone; then it registers the next, until the node takes no
+new campaign. The node leaves when it has been idle, or when it takes no new campaign and runs none, and
+then removes its runners and containers. A campaign whose node is lost fails; one that still waits gets a
+node from the next pass.
 
 ## The campaign
 
