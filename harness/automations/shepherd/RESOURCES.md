@@ -23,7 +23,7 @@
   },
   "limits": {
     "campaigns_per_request": 512,
-    "campaigns_per_pod": {"default": 1, "max": 4},
+    "campaigns_per_pod": {"default": 4, "max": 4},
     "loop_hours": {"min": 1.5, "max": 6, "default": 2}
   },
   "results": {
@@ -36,9 +36,9 @@
 # A campaign's resources
 
 The kernel playbook's agent starts a campaign with the safe output `shepherd_campaign` (gh-aw's `dispatch-workflow`): one run of the
-workflow `shepherd-campaign` (`.github/workflows/shepherd-campaign.yml`) with the issue and one target, or,
-when the request asks for campaigns that share a pod, with up to `limits.campaigns_per_pod.max` targets of
-the issue. The
+workflow `shepherd-campaign` (`.github/workflows/shepherd-campaign.yml`) with the issue and the targets
+that share its pod: `limits.campaigns_per_pod.default` of them, or the number the request asks for, up to
+`limits.campaigns_per_pod.max`. The
 run's first step, `optimize-and-deliver-kernels/campaign.py check`, checks what was dispatched and takes
 everything else from the front matter above. The agent gives none of it: not the image, not the entry
 command, not the runner. The front matter is JSON, which is also YAML, so the scripts read it with the
@@ -59,7 +59,7 @@ credentials here.
 | `campaign.timeout_minutes` | The time a campaign has, the runtime's setup and the checks after the loop included. The job's own limit in `shepherd-campaign.yml` is 20 minutes more. |
 | `runtime` | What the campaign installs: KernelForge at `hyperloom_sha`, Claude Code `claude_version`, the agents' `effort`. `plateau_rounds` rounds in a row without a gain end a campaign's loop. The baseline AITER is `stack.json`'s at the campaign's main commit. |
 | `limits.campaigns_per_request` | The most campaigns an issue has, counted on GitHub from the workflow's runs, not in the request's memory: a run's title says how many it has. |
-| `limits.campaigns_per_pod` | The campaigns of one run, which share its pod and its GPU: `default` unless the request asks for more; `max`, what the pod's CPUs, memory and disk carry. |
+| `limits.campaigns_per_pod` | The campaigns of one run, which share its pod and its GPU: `default` unless the request names another number; `max`, what the pod's CPUs, memory and disk carry. |
 | `limits.loop_hours` | A campaign's loop hours: `default` when the agent gives none; `min`, a loop surveys for some 45 minutes before its first round of some 20; `max`. |
 | `results.created_within_hours` | The playbook fetches the campaigns created this many hours ago or later. |
 | `results.artifact_max_mb` | The most the files of one campaign take, packed or unpacked. A run's artifact may be `limits.campaigns_per_pod.max` times that. |

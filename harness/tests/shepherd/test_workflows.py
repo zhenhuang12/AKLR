@@ -250,8 +250,9 @@ def test_the_playbook_runs_on_a_timer_while_a_request_runs_and_starts_campaigns_
     assert "/tmp/gh-aw/agent/shepherd-campaigns" in prompt and "shepherd_campaign" in prompt
     assert "shepherd/<issue>-<slug>" in prompt and "push_to_pull_request_branch" in prompt
     assert "workload" not in prompt.replace("`workloads[].axes`", "") and "[pod](<pod>)" in prompt
-    # Campaigns share a pod only when the request asks: then one call has the group's targets.
+    # Campaigns share a pod by default, and the request may name another number: one call has a group's targets.
     assert "`campaigns_per_pod`, at most `limits.campaigns_per_pod.max`" in prompt
+    assert "A text that names no\n  number gets `limits.campaigns_per_pod.default`" in prompt
     assert "with `issue`, `model` and `targets`, and none of the\n   other arguments" in prompt
     assert "`<run id>/<n>/`" in prompt
 

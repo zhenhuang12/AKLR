@@ -240,8 +240,8 @@ The gate is the requester's goal, written down once, from the text, under `## Ga
 - **Budget.** "At most N runs", "N hours each" become `campaigns` (the request's campaigns, over all its
   targets and rounds) and `loop_hours`, within `harness/automations/shepherd/RESOURCES.md`'s `limits`
   (`campaigns_per_request`, `loop_hours`). "N campaigns in one pod", or on one GPU or node, becomes
-  `campaigns_per_pod`, at most `limits.campaigns_per_pod.max`; leave it out otherwise, and every campaign
-  has a pod of its own. A spend in money becomes hours, about 10 USD/hour for GEMM and 17
+  `campaigns_per_pod`, at most `limits.campaigns_per_pod.max`; "a pod each" is 1. A text that names no
+  number gets `limits.campaigns_per_pod.default`. A spend in money becomes hours, about 10 USD/hour for GEMM and 17
   for MoE (an estimate). Leave out what the text does not limit. Past a deadline, no gate and no campaign.
 
 Give each target a slug when you write the gate: lowercase letters, digits and hyphens, short and unique in
@@ -260,7 +260,8 @@ nobody confirms it first. "Show me the plan first": the gate and the comment, no
 2. A schema whose Points mix small-M and large-M regimes is two targets, as forge-loop-campaign splits them.
    A kernel-less schema that is not plain GEMM needs a starting kernel forge_task cannot make: leave it out
    and say so.
-3. Call `shepherd_campaign`, the safe output that dispatches the workflow, once per target, with these
+3. Call `shepherd_campaign`, the safe output that dispatches the workflow. With a `campaigns_per_pod` of 1,
+   call it once per target, with these
    arguments, each a string, and no `ref`:
 
    ```json
@@ -276,7 +277,7 @@ nobody confirms it first. "Show me the plan first": the gate and the comment, no
    campaign starts from the branch's tip, the kernel the pull request holds, and returns only what it adds.
    A target without one leaves `start_from` empty and starts from `main`.
 
-   **With `campaigns_per_pod` in the budget**, call it once per group of that many targets instead, in
+   **With a `campaigns_per_pod` above 1 in the budget**, call it once per group of that many targets instead, in
    the gate's order (the last group may be smaller), with `issue`, `model` and `targets`, and none of the
    other arguments. `targets` is the JSON list of the group's campaigns, as a string; `points` is a list
    or `null`, `loop_hours` a number or `null`, `start_from` a branch or `null`:
