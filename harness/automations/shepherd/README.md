@@ -94,7 +94,7 @@ the label `shepherd` on the issue: take it off first, since only putting it on s
 | [`workflows/`](workflows) | The foreman and the two playbooks, compiled to `.github/workflows/`. `shared/shepherd.md` is the engine, tools, App and the request's file, all three import it; `shared/output-style.md` is how they comment. |
 | [`RESOURCES.md`](RESOURCES.md) | The runner's pod, the campaign's image and the limits `campaign.py` checks; how a campaign runs and what it returns. |
 | [`optimize-and-deliver-kernels/`](optimize-and-deliver-kernels) | The kernel playbook's own code: `campaign.py` (checks a campaign, fetches what campaigns returned), `campaign/` (what a campaign runs, with its agent's prompt `campaign.md`) and `runner-autoscaler/` (the service that gives each waiting campaign a runner in a pod on Primus-SaFE, and the script that pod runs). |
-| `.github/workflows/shepherd-campaign.yml` | The campaign's workflow, written by hand: it has no agent of gh-aw's. |
+| `.github/workflows/shepherd-campaign.yml` | The campaign's workflow, written by hand: it has no agent of gh-aw's. Its job `track` puts the run's link into the playbook's comment, which was written before the run existed; `campaign` runs the campaign; `wake` starts a pass of the playbook when that ends. |
 | [`compile_workflows.sh`](compile_workflows.sh) | Compiles the workflows. |
 
 ## Enable it

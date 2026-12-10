@@ -313,9 +313,24 @@ def test_a_campaign_runs_in_a_container_without_privileges_or_in_its_runners_pod
     lock = (LOCKS / f"{PLAYBOOK}.lock.yml").read_text()
     versions = dict(re.findall(r"uses: (\S+)@[0-9a-f]{40} # (v[\d.]+)", lock))
     used = re.findall(r"uses: (\S+)@(\S+)", text)
-    assert len(used) == 4
+    assert len(used) == 6
     for action, version in used:
         assert versions[action] == version, action
+
+
+def test_a_campaign_puts_its_run_into_the_playbooks_comment_as_soon_as_it_is_dispatched():
+    workflow = yaml.safe_load((LOCKS / f"{CAMPAIGN}.yml").read_text())
+    job = workflow["jobs"]["track"]
+    assert "needs" not in job and job["runs-on"] == "aklr-shepherd" and job["permissions"] == {}
+    assert job["concurrency"] == {"group": "shepherd-track", "cancel-in-progress": False, "queue": "max"}
+    token, link = job["steps"]
+    assert {key for key in token["with"] if key.startswith("permission-")} == {"permission-issues"}
+    assert link["env"] == {"ISSUE": "${{ inputs.issue }}", "SCHEMA": "${{ inputs.schema }}"}
+    script = link["with"]["script"]
+    assert "${{" not in script and "updateComment" in script and "createComment" not in script
+    placeholder = f"/actions/workflows/{CAMPAIGN}.yml#"
+    assert placeholder + "${SCHEMA})" in script and placeholder + "<schema>)" in source(PLAYBOOK)[1]
+    assert f"/{PLAYBOOK} `" in script
 
 
 def test_the_doctor_runs_when_a_shepherd_run_fails_and_reads_its_logs_with_gh_aws_tool():

@@ -355,8 +355,9 @@ again), `passed` (reached the gate), `stopped` (ended short of the gate, with or
 
 **Track** is where the owner follows the target: the campaign's run from `index.json`, as
 `[<run id>](<url>)`, and after it ` · [pod](<pod>)` when `index.json` has its `pod`, the campaign's pod on
-Primus-SaFE; for a campaign you dispatched in this pass, which has no run yet,
-`[shepherd-campaign](https://github.com/${{ github.repository }}/actions/workflows/shepherd-campaign.yml)`;
+Primus-SaFE; for a campaign you dispatched in this pass, which has no run yet, exactly
+`[shepherd-campaign](https://github.com/${{ github.repository }}/actions/workflows/shepherd-campaign.yml#<schema>)`
+with the campaign's input `schema`, where a workflow then puts the run;
 `—` when nothing runs or ran. Never invent a run id or a URL.
 
 **Gate and launch**, before any campaign has returned. The sentence: that you started, and how many

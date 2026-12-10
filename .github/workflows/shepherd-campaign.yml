@@ -48,6 +48,59 @@ env:
   CAMPAIGN: harness/automations/shepherd/optimize-and-deliver-kernels
 
 jobs:
+  # The playbook writes its comment before the campaigns it starts have a run: where the comment's Track
+  # has this campaign's placeholder, this puts the run, once.
+  track:
+    runs-on: aklr-shepherd
+    timeout-minutes: 10
+    permissions: {}
+    concurrency:
+      group: shepherd-track
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v3.3.0
+        with:
+          client-id: ${{ vars.SHEPHERD_APP_ID }}
+          private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+      - name: Put the run where the request's comment has the campaign's placeholder
+        uses: actions/github-script@v9.0.0
+        env:
+          ISSUE: ${{ inputs.issue }}
+          SCHEMA: ${{ inputs.schema }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { ISSUE, SCHEMA } = process.env;
+            if (!/^[1-9][0-9]*$/.test(ISSUE) || !/^\S+$/.test(SCHEMA)) {
+              core.info('the inputs name no request: the campaign refuses them');
+              return;
+            }
+            const issue = { ...context.repo, issue_number: Number(ISSUE) };
+            const repository = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}`;
+            const from = `](${repository}/actions/workflows/shepherd-campaign.yml#${SCHEMA})`;
+            const playbook = `/${context.repo.repo}/optimize-and-deliver-kernels `;
+            const link = `[${context.runId}](${repository}/actions/runs/${context.runId})`;
+            // The comment may come a little after the run: the playbook starts its campaigns and
+            // comments in one job.
+            for (let attempt = 0; attempt < 12; attempt++) {
+              const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 });
+              const found = comments.reverse().find(comment =>
+                comment.user.type === 'Bot' && comment.body.includes(playbook) && comment.body.includes(from));
+              if (found) {
+                const end = found.body.indexOf(from);
+                const start = found.body.lastIndexOf('[', end);
+                const body = found.body.slice(0, start) + link + found.body.slice(end + from.length);
+                await github.rest.issues.updateComment({ ...context.repo, comment_id: found.id, body });
+                return;
+              }
+              await new Promise(resolve => setTimeout(resolve, 15000));
+            }
+            core.warning(`no comment on #${ISSUE} has the placeholder of ${SCHEMA}`);
   campaign:
     runs-on: shepherd-campaign
     timeout-minutes: 500

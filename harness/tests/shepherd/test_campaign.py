@@ -68,7 +68,9 @@ class Fake(BaseHTTPRequestHandler):
             return self.answer(200, {"workflow_runs": state["runs"]})
         if path.startswith("/actions/runs/") and path.endswith("/jobs"):
             steps = [{"name": name} for name in state["steps"].get(path.split("/")[3], [])]
-            return self.answer(200, {"jobs": [{"name": "campaign", "steps": steps}]})
+            status = state.get("waits", {}).get(path.split("/")[3], "in_progress")
+            track = {"name": "track", "status": "completed", "steps": [{"name": "Pod of-another-job"}]}
+            return self.answer(200, {"jobs": [track, {"name": "campaign", "status": status, "steps": steps}]})
         if path.startswith("/actions/runs/") and path.endswith("/artifacts"):
             run = path.split("/")[3]
             found = [{"id": int(run), "name": name, "size_in_bytes": len(state["zips"].get(run, b""))}
@@ -298,12 +300,13 @@ def test_results_write_what_each_completed_campaign_returned_and_index_every_run
         a_run(73, issue="6"),
     ]
     fake.state["runs"] += [a_run(74, status="in_progress"), a_run(75, status="queued")]
+    fake.state["runs"] += [a_run(76, status="in_progress")]
+    fake.state["waits"] = {"75": "queued", "76": "queued"}
     pod = "shepherd-campaign-b6c13d-36b05496-bf25l"
     fake.state["steps"] = {
         "70": [f"Pod {pod}"],
         "71": ["Set up job", f"Pod {pod}"],
         "74": ["Pod ", "Pod a); x"],
-        "75": [f"Pod {pod}"],
     }
     fake.state["artifacts"] = {"70": ["campaign"], "73": ["other", "campaign"]}
     fake.state["zips"] = {
@@ -314,9 +317,9 @@ def test_results_write_what_each_completed_campaign_returned_and_index_every_run
     done = run(fake, repo, "results", out)
     assert done.returncode == 0, done.stderr
     index = json.loads((out / "index.json").read_text())["campaigns"]
-    assert sorted(index) == ["70", "71", "72", "73", "74", "75"]
+    assert sorted(index) == ["70", "71", "72", "73", "74", "75", "76"]
     assert index["70"]["pod"] == index["71"]["pod"] == f"https://safe.example/training/detail?id={pod}"
-    assert [index[name]["pod"] for name in ("72", "74", "75")] == [None, None, None]
+    assert [index[name]["pod"] for name in ("72", "74", "75", "76")] == [None, None, None, None]
     assert index["70"]["returned"] == ["result.json", "changes.patch", "log_tail.txt"]
     assert (index["70"]["issue"], index["70"]["conclusion"], index["70"]["failed"]) == ("5", "success", None)
     assert sorted(path.name for path in (out / "70").iterdir()) == sorted(files)
@@ -328,6 +331,11 @@ def test_results_write_what_each_completed_campaign_returned_and_index_every_run
         None,
     )
     assert index["72"]["failed"] == "the run has no artifact" and not (out / "72").exists()
+    assert (index["74"]["status"], index["75"]["status"], index["76"]["status"]) == (
+        "in_progress",
+        "queued",
+        "queued",
+    )
     assert (index["73"]["issue"], index["73"]["returned"]) == ("6", [])
     assert "not a zip" in index["73"]["failed"]
     (query,) = [query for path, query, _ in fake.state["calls"] if path.endswith("/runs")]

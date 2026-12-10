@@ -34,6 +34,8 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 TITLE = re.compile(r"campaign #([1-9][0-9]{0,9}) (\S+)")
 POD = re.compile(r"Pod ([a-z0-9][a-z0-9-]{0,99})")
 PAGES = 10
+JOB = "campaign"
+WAITS = ("queued", "waiting", "pending", "requested")
 
 
 class Refused(Exception):
@@ -293,13 +295,20 @@ def unpack(archive, out, most):
     return kept
 
 
-def pod_of(run, safe):
-    """Where on Primus-SaFE the run's pod is, from the name of the job's step that tells it."""
+def campaign_job(run):
+    """The run's job that runs the campaign. The run has others, which start and end without a GPU."""
     for job in github(f"/actions/runs/{run['id']}/jobs")["jobs"]:
-        for step in job.get("steps") or []:
-            found = POD.fullmatch(step.get("name") or "")
-            if found:
-                return f"{safe.rstrip('/')}/training/detail?id={found.group(1)}"
+        if job.get("name") == JOB:
+            return job
+    return None
+
+
+def pod_of(job, safe):
+    """Where on Primus-SaFE the campaign's pod is, from the name of the job's step that tells it."""
+    for step in job.get("steps") or []:
+        found = POD.fullmatch(step.get("name") or "")
+        if found:
+            return f"{safe.rstrip('/')}/training/detail?id={found.group(1)}"
     return None
 
 
@@ -317,11 +326,15 @@ def returned(run, out, most, safe):
         "returned": [],
         "failed": None,
     }
-    if run.get("status") != "queued":
-        try:
-            record["pod"] = pod_of(run, safe)
-        except (RuntimeError, OSError, ValueError, KeyError, TypeError):
-            pass
+    try:
+        job = campaign_job(run)
+        if job:
+            # A campaign waits for its GPU while the run's other job has already run.
+            if record["status"] != "completed" and job.get("status") in WAITS:
+                record["status"] = "queued"
+            record["pod"] = pod_of(job, safe)
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
     if run.get("status") != "completed":
         return record
     try:
