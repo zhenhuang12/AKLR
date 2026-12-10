@@ -13,6 +13,7 @@ sources:
   - ROCm/FlyDSL@dd8373349:python/flydsl/expr/typing.py
   - ROCm/FlyDSL@dd8373349:python/flydsl/expr/gpu.py
   - ROCm/FlyDSL@dd8373349:python/flydsl/expr/rocdl/__init__.py
+  - ROCm/FlyDSL@v0.5.0:python/flydsl/compiler/ast_rewriter.py
   - cases/fused_moe_shuffled_16x16_few_tokens.md
 ---
 
@@ -31,6 +32,7 @@ such as `vector_add_kernel_0` come from the probe. Loop and branch rules: `../de
 | `NameError: name 'y' is not defined` | a name first bound inside a runtime `if` is used after it (S6) *(field, E6)* | bind a typed value before the `if` |
 | `ValueError: Operand 0 of operation "rocdl.exp2" must be a Value (is not a Value)` | a FlyDSL numeric passed to an unwrapped `rocdl.*` builder (S21); only some (MFMAs, `readfirstlane`, `ballot`, `readlane`, `rcp`) convert operands (S22) *(field, E24)* | pass `x.ir_value()` and rewrap the result: `fx.Float32(rocdl.exp2(T.f32, x.ir_value()))` |
 | `TypeError: list indices must be integers or slices, not ArithValue` | a Python list indexed by a runtime `range()` induction variable (S7) *(field, E7)* | `range_constexpr(n)` for loops that index Python containers |
+| `RuntimeError: dynamic 'ArithValue' has no Python integer representation` | a `while` over Python ints in the kernel body becomes `scf.while`; its results then meet a Python-int use (`range_constexpr(k)`) (S23) *(field, E25)* | `while const_expr(...)`, or run the loop in a plain helper outside the decorated body |
 | `TypeError: 'ArithValue' object is not subscriptable` | `results[0]` after `results = yield [x]` with one carried value, which comes back bare (S8) *(field, E8)* | use `results` itself when one value is carried |
 | `IndexError: Cannot insert operation at the end of a block that already has a terminator. Did you mean to use 'InsertionPoint.at_block_terminator(block)' …` | a generator defined inside the kernel body: every `yield`, nested `def`s included, becomes `scf.yield` (S20) *(field, E23)* | define the generator at module level, outside the decorated function |
 | `ZeroDivisionError: integer modulo by zero` | `if const_expr(S and K % S == 0)` with `S == 0`: `and` / `or` short-circuit only on a Python `bool` left side (S9) *(field, E9)* | make the guard a `bool` (`S > 0 and …`) or nest two `if`s |
@@ -71,6 +73,7 @@ such as `vector_add_kernel_0` come from the probe. Loop and branch rules: `../de
 - S20 ROCm/FlyDSL@dd8373349:python/flydsl/compiler/ast_rewriter.py:1330 `visit_Yield` replaces every `ast.Yield` with a `scf_yield_` call; `visit_FunctionDef` (:423) descends into nested functions
 - S21 ROCm/FlyDSL@dd8373349:python/flydsl/expr/rocdl/__init__.py:17 `from ..._mlir.dialects.rocdl import *` re-exports the generated op builders
 - S22 ROCm/FlyDSL@dd8373349:python/flydsl/expr/rocdl/__init__.py:648 `_to_ir` turns a numeric into an `ir.Value`; `rcp` (:768), `readfirstlane` (:877), `ballot` (:882) and `readlane` (:898) call it; the MFMA wrappers unwrap through `_unwrap_mfma_operand` (:171)
+- S23 ROCm/FlyDSL@v0.5.0:python/flydsl/compiler/ast_rewriter.py:1522 `CanonicalizeWhile.visit_While` keeps a Python `while` only when its test is `const_expr(...)` (:1523), else emits `scf_while_dispatch`; `__index__` of a dynamic numeric raises (`python/flydsl/expr/numeric.py:507`)
 - E1 [2026-10, gfx950, FlyDSL 0.3.2, N=1, compile-only] reproduced
 - E2 [2026-10, gfx950, FlyDSL 0.3.2, N=1, compile-only] decorated @flyc.jit compiles
 - E3 [2026-10, gfx950, FlyDSL 0.3.2, N=1, compile-only] reproduced
@@ -95,3 +98,4 @@ such as `vector_add_kernel_0` come from the probe. Loop and branch rules: `../de
 - E22 [2026-10, gfx950, FlyDSL 0.3.2, N=1, compile-only] reproduced; call hoisted before the loop compiles
 - E23 [2026-10, gfx950, FlyDSL 0.3.2, N=1, compile-only] reproduced; module-level generator compiles
 - E24 [2026-10, gfx950, FlyDSL 0.3.2, N=1, compile-only] reproduced; `.ir_value()` compiles
+- E25 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1, compiled and launched] `k = 16; while C % (64 * k): k //= 2` with `C` an `fx.Constexpr[int]` (2560), then `range_constexpr(k)`: reproduced; `while const_expr(...)` and the same loop in a module-level helper compile and run
