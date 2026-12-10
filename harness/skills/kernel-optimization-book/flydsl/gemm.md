@@ -289,6 +289,8 @@ Carry the prefetched values through the loop: with `range(..., init=[...])` only
 ## datapath §8 Buffer descriptors: per-tile i64 rebase, pinned to SGPRs
 
 - Pass tensors at their full rank: a flat view of more than 2³¹ elements overflows the int32 shape pack.
+- `rocdl.get_buffer_rsrc(rocdl.make_buffer_ptr(ptr + off, nbytes))` sets the flags `(7 << 12) | (4 << 15)` of a
+  hand-built `MakeBufferRsrcOp` on gfx950 (FlyDSL 0.4.0, 0.5.0): use it; `ptr + off` counts elements, not bytes.
 
 ## datapath §10 Operand layout: preshuffle or permute in the fill; keep rows on cache lines
 
