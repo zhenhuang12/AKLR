@@ -243,7 +243,7 @@ def test_the_playbook_runs_on_a_timer_while_a_request_runs_and_starts_campaigns_
     assert front["checkout"]["fetch"] == ["shepherd/*"]
     assert "agentic-workflows" in front["tools"]
     assert all(t["from"] == "shepherd:running" for t in outputs["replace-label"]["allowed-transitions"])
-    assert outputs["dispatch-workflow"] == {"workflows": [CAMPAIGN], "max": 8} and "jobs" not in outputs
+    assert outputs["dispatch-workflow"] == {"workflows": [CAMPAIGN], "max": 32} and "jobs" not in outputs
     jobs = compiled(PLAYBOOK)["jobs"]
     steps = [step.get("name") for step in jobs["agent"]["steps"]]
     assert steps.index(RESULTS) < steps.index("Execute Claude Code CLI")

@@ -4,7 +4,7 @@
     "url": "https://global.primus-safe.amd.com",
     "workspaces": ["crusoe-hyperloom-dev", "crusoe-primus-turbo-dev"],
     "kind": "PyTorchJob",
-    "max_concurrent": 8,
+    "max_concurrent": 32,
     "cpu": "12",
     "memory": "64Gi",
     "sharedMemory": "16Gi",
@@ -22,7 +22,7 @@
     "plateau_rounds": 3
   },
   "limits": {
-    "campaigns_per_request": 32,
+    "campaigns_per_request": 256,
     "loop_hours": {"min": 1.5, "max": 6, "default": 2}
   },
   "results": {

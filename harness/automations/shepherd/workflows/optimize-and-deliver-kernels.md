@@ -117,7 +117,7 @@ safe-outputs:
     allowed: ["ci:gpu"]
   dispatch-workflow:
     workflows: [shepherd-campaign]
-    max: 8
+    max: 32
 
 jobs:
   detection:
@@ -139,8 +139,9 @@ The requests of this run: #${{ github.event.inputs.issue }} when that is a numbe
 to you); otherwise every issue of ${{ github.repository }} labeled `shepherd:running`, open or closed
 (search `label:"shepherd:running"`). Make one pass over each, then end with a short report.
 
-Each safe output has a `max` per run, shared by every request of the pass: 8 `shepherd_campaign`,
-`add_comment`, `replace_label`, `create_pull_request`, `push_to_pull_request_branch` and `add_labels` calls.
+Each safe output has a `max` per run, shared by every request of the pass: 32 `shepherd_campaign` calls,
+and 8 each of `add_comment`, `replace_label`, `create_pull_request`, `push_to_pull_request_branch` and
+`add_labels`.
 When one runs out, leave the requests that still need it for the next pass, and say in your report which
 they are.
 
