@@ -22,7 +22,7 @@
     "plateau_rounds": 3
   },
   "limits": {
-    "campaigns_per_request": 256,
+    "campaigns_per_request": 512,
     "loop_hours": {"min": 1.5, "max": 6, "default": 2}
   },
   "results": {
