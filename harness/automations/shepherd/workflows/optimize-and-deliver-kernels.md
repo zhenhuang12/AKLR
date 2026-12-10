@@ -99,14 +99,14 @@ safe-outputs:
     allow-full-history-fetch: true
     preserve-branch-name: true
     labels: ["shepherd-pr"]
-    allowed-files: ["aklr/plugins/aiter/provider/**", "harness/skills/kernel-optimization-book/**"]
+    allowed-files: ["aklr/**", "tests/**", "harness/skills/kernel-optimization-book/**"]
   push-to-pull-request-branch:
     target: "*"
     max: 8
     required-labels: ["shepherd-pr"]
     fallback-as-pull-request: false
     allow-full-history-fetch: true
-    allowed-files: ["aklr/plugins/aiter/provider/**", "harness/skills/kernel-optimization-book/**"]
+    allowed-files: ["aklr/**", "tests/**", "harness/skills/kernel-optimization-book/**"]
   add-labels:
     target: "*"
     max: 8
@@ -278,8 +278,8 @@ gate from `validate_tail`, which measures the target's whole kernel, earlier rou
 this pass goes on to Close.
 
 - `stage: validated` (export check, validate and stress passed in a clone without model access), every
-  one of its `changed_files` under `aklr/plugins/aiter/provider/**` or
-  `harness/skills/kernel-optimization-book/**`, and faster than what the target's pull request holds: a
+  one of its `changed_files` under `aklr/**`, `tests/**` or
+  `harness/skills/kernel-optimization-book/**` (and never under `aklr/core/runtime/**`), and faster than what the target's pull request holds: a
   verified gain. Deliver it, whether or not it reached the gate.
 - `stage: loop` (the loop ran and kept no kernel): no gain; record the best measured and why nothing was kept.
 - An earlier stage: the campaign did not run its loop; record why from `log_tail.txt` and run it again once.
@@ -290,7 +290,7 @@ this pass goes on to Close.
 **Deliver** a campaign's `changes.patch` to its target's branch:
 
 1. Never run anything from the patch: read it, then apply it with `git am`, nothing else. Every file it
-   changes must be under the two paths above; refuse it whole otherwise, and record why. For knowledge alone,
+   changes must be under the paths above (and never under `aklr/core/runtime/**`); refuse it whole otherwise, and record why. For knowledge alone,
    after `git am` reset the branch (`git reset -q --hard`) to the first commit it made, the knowledge commit.
 2. **The target has no pull request yet** (its first gain): `git checkout -q -b shepherd/<issue>-<slug>
    <result.json's start>`, then `git am --3way < changes.patch`. The checkout holds `main`'s whole history,
@@ -298,7 +298,7 @@ this pass goes on to Close.
    checks it against `main` as it is. Request `create_pull_request` with `branch`
    `shepherd/<issue>-<slug>`; the branch keeps that name. Title: `feat(<language>): <schema name> kernel`.
    Add the label `ci:gpu` (`labels: ["ci:gpu"]`) when the patch changes a file under
-   `aklr/plugins/aiter/provider/**`; a pull request of knowledge alone gets no `ci:gpu`.
+   `aklr/**` or `tests/**`; a pull request of knowledge alone gets no `ci:gpu`.
 3. **The target has its pull request** (a later round, which started from its branch): the branch is in the
    checkout as `origin/shepherd/<issue>-<slug>`. Its tip must be `result.json`'s `start`; when it is not, the
    branch moved since the round started: do not apply, record it, and run the target again from the new tip.

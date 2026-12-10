@@ -52,7 +52,7 @@ Follow `harness/skills/forge-loop-campaign/SKILL.md`, as its "Called by an autom
 7. Commit in `$A` on top of `$START`, at most two commits and nothing else in them. First the reviewed
    knowledge under `harness/skills/kernel-optimization-book/`, alone:
    `docs(kernel-optimization-book): what shepherd campaign <spec.id> learned`. Then the published kernel and
-   schema file under `aklr/plugins/aiter/provider/`:
+   schema file under `aklr/` (never `aklr/core/runtime/`) and any tests under `tests/`:
    `feat(<language>): <schema name> kernel from shepherd campaign <spec.id>`. The knowledge commit stands
    on its own when the kernel is held back here or by the checks after you.
 8. Write `$REPORT`: per Point, the baseline time, the delivered time and AKLR's verdict; why the loop ended; what the loop tried that did not pay;

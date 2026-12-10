@@ -230,7 +230,8 @@ def test_the_playbook_runs_on_a_timer_while_a_request_runs_and_starts_campaigns_
     outputs = front["safe-outputs"]
     assert outputs["create-pull-request"]["draft"] is True
     assert outputs["create-pull-request"]["allowed-files"] == [
-        "aklr/plugins/aiter/provider/**",
+        "aklr/**",
+        "tests/**",
         "harness/skills/kernel-optimization-book/**",
     ]
     assert outputs["create-pull-request"]["preserve-branch-name"] is True
