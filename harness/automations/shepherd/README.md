@@ -79,8 +79,11 @@ reach.
 
 ## When it stops
 
-The **doctor** (`workflows/diagnose-stops.md`) is started by `workflow_run` whenever a run of the foreman or the
-kernel playbook fails, and by the foreman when a request asks why another stopped. It reads the failed run's logs
+The **doctor** (`workflows/diagnose-stops.md`) is started every 15 minutes, and by the foreman when a request
+asks why another stopped. A timed pass first looks, in its `pre_activation` job and without an agent, for
+runs that failed or timed out since the pass before it: of every compiled workflow (`*.lock.yml`) but its own,
+so a new playbook is watched without being named, and of `shepherd-campaign.yml`, where a campaign counts once
+it has failed a second time. With none, the pass ends there and the agent's jobs are skipped. It reads a failed run's logs
 with the `agentic-workflows` tool and the request's campaigns with its GitHub tools. A cause in the shepherd's
 own files (`harness/automations/shepherd/`, `harness/tests/shepherd/`) gets one draft pull request; a cause
 elsewhere gets a comment, or an issue titled `[shepherd-doctor]` when no request is involved. It changes no
@@ -202,8 +205,8 @@ the sources and `shepherd-campaign.yml` there while it compiles. `harness/tests/
 writes the tag's commit into the lock.
 
 A new kind of work is a new playbook: every workflow source lying flat in `workflows/` other than the entry,
-`foreman.md`, is one (`shared/` holds fragments). Add it to the foreman's `dispatch-workflow.workflows` and the
-doctor's `workflow_run.workflows`. It is started with the input `issue`, lets the App start it (`on.bots`), and
+`foreman.md`, is one (`shared/` holds fragments). Add it to the foreman's `dispatch-workflow.workflows`; the
+doctor watches it without being told. It is started with the input `issue`, lets the App start it (`on.bots`), and
 declares itself as an agent skill does, with the front matter's `name` (its file's name) and `description`: in
 the third person, what it does, then "Use when ..." with the requests it is for. The foreman reads those two
 fields and nothing else of it. A playbook with code of its own puts it in `<its name>/`.

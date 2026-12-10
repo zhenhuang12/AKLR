@@ -1052,7 +1052,7 @@ jobs:
                     "additionalProperties": false,
                     "properties": {
                       "issue": {
-                        "description": "The issue of the request to diagnose.",
+                        "description": "The issue of the request to diagnose. Empty for the shepherd runs that failed lately.",
                         "type": "string"
                       },
                       "ref": {
@@ -1060,9 +1060,6 @@ jobs:
                         "type": "string"
                       }
                     },
-                    "required": [
-                      "issue"
-                    ],
                     "type": "object"
                   },
                   "name": "diagnose_stops"

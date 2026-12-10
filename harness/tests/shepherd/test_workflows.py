@@ -334,11 +334,32 @@ def test_a_campaign_puts_its_run_into_the_playbooks_comment_as_soon_as_it_is_dis
     assert f"/{PLAYBOOK} `" in script
 
 
-def test_the_doctor_runs_when_a_shepherd_run_fails_and_reads_its_logs_with_gh_aws_tool():
+def test_the_doctor_looks_for_failed_shepherd_runs_on_a_timer_and_starts_its_agent_only_when_it_finds_one():
     front, prompt = source(DOCTOR)
-    run = front[True]["workflow_run"]
-    assert run == {"workflows": [FOREMAN, PLAYBOOK], "types": ["completed"], "branches": ["main"]}
-    assert "conclusion == 'failure'" in front["if"]
+    on = front[True]
+    assert "workflow_run" not in on and on["schedule"] == "every 15 minutes"
+    assert on["workflow_dispatch"]["inputs"]["issue"]["required"] is False
+    assert on["bots"] == ["aklr-shepherd[bot]"] and on["permissions"] == {"actions": "read"}
+    (find,) = on["steps"]
+    script = find["with"]["script"]
+    assert find["id"] == "failures" and "'failure', 'timed_out'" in script
+    assert FOREMAN not in script and PLAYBOOK not in script and ".lock.yml" in script
+    assert f".github/workflows/{CAMPAIGN}.yml" in script and "${{" not in script
+    outputs = front["jobs"]["pre-activation"]["outputs"]
+    assert outputs == {
+        "has_failure": "${{ steps.failures.outputs.has_failure }}",
+        "failed_runs": "${{ steps.failures.outputs.failed_runs }}",
+    }
+    assert (
+        front["if"] == "github.event.inputs.issue != '' || needs.pre_activation.outputs.has_failure == 'true'"
+    )
+    assert "${{ needs.pre_activation.outputs.failed_runs }}" in prompt
+    jobs = compiled(DOCTOR)["jobs"]
+    assert jobs["pre_activation"]["permissions"] == {"actions": "read"}
+    assert "has_failure" in jobs["activation"]["if"] and "has_failure" not in jobs["pre_activation"].get(
+        "if", ""
+    )
+    assert [entry["cron"].split()[0].split("/")[1] for entry in compiled(DOCTOR)[True]["schedule"]] == ["15"]
     assert "agentic-workflows" in front["tools"] and front["permissions"]["actions"] == "read"
     allowed = front["safe-outputs"]["create-pull-request"]["allowed-files"]
     assert allowed == ["harness/automations/shepherd/**", "harness/tests/shepherd/**"]
