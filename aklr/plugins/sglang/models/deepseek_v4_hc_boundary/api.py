@@ -9,6 +9,7 @@ from aklr.plugins.sglang.models.deepseek_v4_hc_boundary.contract import (
     DEEPSEEK_V4_HC_BOUNDARY,
     DEEPSEEK_V4_HC_BOUNDARY_POST,
 )
+from aklr.plugins.sglang.versions import DSV41_MODEL_IMAGE
 
 __all__ = ["deepseek_v4_hc_boundary", "deepseek_v4_hc_boundary_post"]
 
@@ -48,7 +49,10 @@ def deepseek_v4_hc_boundary_post(
 ): ...
 
 
-@sglang_route("sglang.kernels.ops.layernorm.mhc_boundary_hip._hc_boundary_partials", versions=("0.5.23",))
+@sglang_route(
+    "sglang.kernels.ops.layernorm.mhc_boundary_hip._hc_boundary_partials",
+    versions=("0.5.23", DSV41_MODEL_IMAGE),
+)
 def _hc_boundary_partials(
     x, residual, post_in, comb_in, pre_prev, hc_fn, residual_out, y, *, hc_mult, prefill=None
 ):

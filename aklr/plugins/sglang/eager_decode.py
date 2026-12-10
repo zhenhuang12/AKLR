@@ -26,12 +26,13 @@ import sys
 from aklr.core.platform.env import ENV_SGLANG_EAGER_DECODE
 from aklr.core.runtime.dispatch import replayed_step
 from aklr.plugins.sglang.hook import sglang_route, sglang_version, sglang_version_matches
+from aklr.plugins.sglang.versions import DSV41_MODEL_IMAGE
 
 __all__ = ["start"]
 
 _FLAG = "--cuda-graph-backend-decode"
 # the releases whose ModelRunner._forward_raw and ForwardMode.is_cuda_graph were read
-_VERSIONS = ("0.5.22",)
+_VERSIONS = ("0.5.22", DSV41_MODEL_IMAGE)
 
 
 def start() -> None:

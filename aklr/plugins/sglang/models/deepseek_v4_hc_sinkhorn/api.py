@@ -6,6 +6,7 @@ from __future__ import annotations
 from aklr.core.runtime.dispatch import FallbackReason, api
 from aklr.plugins.sglang.hook import sglang_route
 from aklr.plugins.sglang.models.deepseek_v4_hc_sinkhorn.contract import DEEPSEEK_V4_HC_SINKHORN
+from aklr.plugins.sglang.versions import DSV41_MODEL_IMAGE
 
 __all__ = ["MIN_FUSED_NORM_ROWS", "deepseek_v4_hc_sinkhorn"]
 
@@ -61,7 +62,8 @@ def _coefficients(
 
 
 @sglang_route(
-    "sglang.kernels.ops.layernorm.mhc_boundary_hip.hc_mix_reduce_sinkhorn_vec", versions=("0.5.23",)
+    "sglang.kernels.ops.layernorm.mhc_boundary_hip.hc_mix_reduce_sinkhorn_vec",
+    versions=("0.5.23", DSV41_MODEL_IMAGE),
 )
 def _hc_mix_reduce_sinkhorn_vec(
     part_mix,
@@ -98,7 +100,9 @@ def _hc_mix_reduce_sinkhorn_vec(
 
 
 @sglang_route(
-    "sglang.kernels.ops.layernorm.mhc_boundary_hip.rmsnorm_with_sinkhorn", versions=("0.5.23",), around=True
+    "sglang.kernels.ops.layernorm.mhc_boundary_hip.rmsnorm_with_sinkhorn",
+    versions=("0.5.23", DSV41_MODEL_IMAGE),
+    around=True,
 )
 def _rmsnorm_with_sinkhorn(orig, x, weight, eps, coefficients, *, emit_fp8=False, fake_quant=True):
     """From ``MIN_FUSED_NORM_ROWS`` rows, the pending coefficients through the op first; sglang's launch then finds

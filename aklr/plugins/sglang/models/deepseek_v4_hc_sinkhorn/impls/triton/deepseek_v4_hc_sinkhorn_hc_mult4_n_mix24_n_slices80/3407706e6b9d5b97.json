@@ -1,0 +1,784 @@
+{
+  "schema_version": 5,
+  "name": "deepseek_v4_hc_sinkhorn_hc_mult4_n_mix24_n_slices80",
+  "contract_id": "deepseek_v4_hc_sinkhorn@1.0",
+  "description": "mix = sum_s part_mix[s], sq = sum_s part_sq[s]; r = 1 / sqrt(sq / k + rms_eps); pre = sigmoid(mix[:, :hc] * r * hc_scale[0] + hc_base[:hc]) + hc_eps; post = 2 * sigmoid(mix[:, hc:2hc] * r * hc_scale[1] + hc_base[hc:2hc]); c = mix[:, 2hc:] * r * hc_scale[2] + hc_base[2hc:] as [hc, hc]; comb = softmax(c) over its last axis + hc_eps, divided by its column sums + hc_eps; then sinkhorn_iters - 1 times its row sums + hc_eps, then its column sums + hc_eps, divide it. fp32.",
+  "op_type": "deepseek_v4_hc_sinkhorn",
+  "axes": {
+    "n_tokens": {
+      "type": "var",
+      "description": "Rows in this call."
+    },
+    "hc_mult": {
+      "type": "const",
+      "value": 4,
+      "description": "Residual copies: 4."
+    },
+    "n_mix": {
+      "type": "const",
+      "value": 24,
+      "description": "Mixing statistics per row: (2 + hc_mult) * hc_mult."
+    },
+    "n_slices": {
+      "type": "const",
+      "value": 80,
+      "description": "Partials per row, by hidden slice."
+    }
+  },
+  "attrs": {
+    "sinkhorn_iters": 20
+  },
+  "inputs": {
+    "part_mix": {
+      "shape": [
+        "n_slices",
+        "n_tokens",
+        "n_mix"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Per slice s: the mixing statistics of its columns of every copy."
+    },
+    "part_sq": {
+      "shape": [
+        "n_slices",
+        "n_tokens"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": 4,
+        "log2_hi": 10
+      },
+      "description": "Per slice s: the sum of squares of its columns of every copy."
+    },
+    "hc_scale": {
+      "shape": [3],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -4,
+        "log2_hi": 0
+      },
+      "description": "The scales of pre, post and comb's statistics."
+    },
+    "hc_base": {
+      "shape": [
+        "n_mix"
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "The biases of pre, post and comb."
+    },
+    "rms_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Added to the copies' mean square."
+    },
+    "hc_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Added to pre and to the sinkhorn's sums."
+    },
+    "k": {
+      "shape": null,
+      "dtype": "int32",
+      "description": "Columns sq sums over: hc_mult * hidden_size."
+    }
+  },
+  "outputs": {
+    "pre": {
+      "shape": [
+        "n_tokens",
+        "hc_mult"
+      ],
+      "dtype": "float32",
+      "description": "Each copy's collapse weight."
+    },
+    "post": {
+      "shape": [
+        "n_tokens",
+        "hc_mult"
+      ],
+      "dtype": "float32",
+      "description": "Each copy's post weight."
+    },
+    "comb": {
+      "shape": [
+        "n_tokens",
+        "hc_mult",
+        "hc_mult"
+      ],
+      "dtype": "float32",
+      "description": "The copies' mix, [j, k] mixing copy j into copy k."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_tokens": 5
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 10
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 15
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 20
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 25
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 30
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 35
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 40
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 45
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 50
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 55
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 60
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 65
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 70
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 75
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 80
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 85
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 90
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 95
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 100
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 105
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 110
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 115
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 120
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 125
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 130
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 135
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 140
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 145
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 150
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 155
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4433
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4492
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4772
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 4802
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5406
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5515
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5666
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5782
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5823
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 5905
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6098
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6153
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6502
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6772
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6894
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6993
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7045
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7048
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 7887
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8799
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 9131
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 9540
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 9684
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 10303
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 10637
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 12407
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 12994
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 13250
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 13452
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 13934
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 15504
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 15628
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 15849
+      },
+      "scalars": {
+        "rms_eps": 9.999999682655225e-21,
+        "hc_eps": 9.999999974752427e-07,
+        "k": 20480
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx950",
+        "hardware": "MI355X"
+      }
+    ],
+    "entry_point": "kernel.py::run",
+    "sources": []
+  }
+}

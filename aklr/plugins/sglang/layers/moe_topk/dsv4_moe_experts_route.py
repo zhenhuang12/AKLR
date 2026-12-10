@@ -41,6 +41,7 @@ from aklr.core.runtime.dispatch import FallbackReason
 from aklr.plugins.aiter.provider.fused_moe.api import fused_moe
 from aklr.plugins.sglang.hook import sglang_route
 from aklr.plugins.sglang.layers import switch
+from aklr.plugins.sglang.versions import DSV41_MODEL_IMAGE
 
 __all__ = ["ENV_MOE_EXPERTS", "stand_aside"]
 
@@ -136,7 +137,9 @@ def _falls_back(self, runner_input, quant_info, hooks) -> bool:
     )
 
 
-@sglang_route("sglang.srt.layers.moe.moe_runner.aiter.AiterRunnerCore.run", versions=("0.5.23",))
+@sglang_route(
+    "sglang.srt.layers.moe.moe_runner.aiter.AiterRunnerCore.run", versions=("0.5.23", DSV41_MODEL_IMAGE)
+)
 def _aiter_runner_run(self, runner_input, quant_info, running_state, hooks=None):
     """DeepSeek-V4.1's MoE experts as one ``fused_moe`` op call, returned as an
     ``AiterRunnerOutput``; every other call of sglang's aiter runner stays on sglang."""
