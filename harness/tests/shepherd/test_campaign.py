@@ -18,7 +18,7 @@ SCHEMA = "aklr/plugins/aiter/provider/gemm/impls/flydsl/name/abc.json"
 IMAGE = "registry.example/aiter@sha256:" + "a" * 64
 TOKEN = "github-token"
 CONFIG = {
-    "runner": {},
+    "runner": {"url": "https://safe.example/"},
     "campaign": {"image": IMAGE, "timeout_minutes": 480},
     "runtime": {
         "hyperloom_sha": "f" * 40,
@@ -66,6 +66,9 @@ class Fake(BaseHTTPRequestHandler):
             return self.answer(200, {"object": {"sha": sha}}) if sha else self.answer(404, {})
         if path == "/actions/workflows/shepherd-campaign.yml/runs":
             return self.answer(200, {"workflow_runs": state["runs"]})
+        if path.startswith("/actions/runs/") and path.endswith("/jobs"):
+            steps = [{"name": name} for name in state["steps"].get(path.split("/")[3], [])]
+            return self.answer(200, {"jobs": [{"name": "campaign", "steps": steps}]})
         if path.startswith("/actions/runs/") and path.endswith("/artifacts"):
             run = path.split("/")[3]
             found = [{"id": int(run), "name": name, "size_in_bytes": len(state["zips"].get(run, b""))}
@@ -85,6 +88,7 @@ def fake():
         "issue": {"state": "open", "labels": [{"name": "shepherd:running"}]},
         "branches": {"shepherd/5-abc": "c" * 40},
         "runs": [],
+        "steps": {},
         "artifacts": {},
         "zips": {},
     }
@@ -293,6 +297,13 @@ def test_results_write_what_each_completed_campaign_returned_and_index_every_run
         a_run(72, conclusion="failure"),
         a_run(73, issue="6"),
     ]
+    fake.state["runs"] += [a_run(74, status="in_progress"), a_run(75, status="queued")]
+    pod = "shepherd-campaign-b6c13d-36b05496-bf25l"
+    fake.state["steps"] = {
+        "70": [f"Pod {pod}"],
+        "71": ["Set up job", f"Pod {pod}"],
+        "74": ["Pod ", "Pod a); x"],
+    }
     fake.state["artifacts"] = {"70": ["campaign"], "73": ["other", "campaign"]}
     fake.state["zips"] = {
         "70": zipped({**files, "run.sh": "id\n", "../escape": "x", "sub/result.json": "{}"}),
@@ -302,7 +313,9 @@ def test_results_write_what_each_completed_campaign_returned_and_index_every_run
     done = run(fake, repo, "results", out)
     assert done.returncode == 0, done.stderr
     index = json.loads((out / "index.json").read_text())["campaigns"]
-    assert sorted(index) == ["70", "71", "72", "73"]
+    assert sorted(index) == ["70", "71", "72", "73", "74", "75"]
+    assert index["71"]["pod"] == f"https://safe.example/training/detail?id={pod}"
+    assert [index[name]["pod"] for name in ("70", "74", "75")] == [None, None, None]
     assert index["70"]["returned"] == ["result.json", "changes.patch", "log_tail.txt"]
     assert (index["70"]["issue"], index["70"]["conclusion"], index["70"]["failed"]) == ("5", "success", None)
     assert sorted(path.name for path in (out / "70").iterdir()) == sorted(files)

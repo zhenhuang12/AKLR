@@ -249,7 +249,7 @@ def test_the_playbook_runs_on_a_timer_while_a_request_runs_and_starts_campaigns_
     assert steps.index(RESULTS) < steps.index("Execute Claude Code CLI")
     assert "/tmp/gh-aw/agent/shepherd-campaigns" in prompt and "shepherd_campaign" in prompt
     assert "shepherd/<issue>-<slug>" in prompt and "push_to_pull_request_branch" in prompt
-    assert "workload" not in prompt.replace("`workloads[].axes`", "") and "SaFE" not in prompt
+    assert "workload" not in prompt.replace("`workloads[].axes`", "") and "[pod](<pod>)" in prompt
 
 
 def test_a_pass_that_a_campaign_wakes_queues_behind_the_running_one():
@@ -281,7 +281,10 @@ def test_a_campaign_runs_in_a_container_without_privileges_or_in_its_runners_pod
     assert campaign["runs-on"] == CAMPAIGN and set(campaign["permissions"].values()) == {"read"}
     names = [step.get("name") for step in campaign["steps"]]
     assert names.index("Check the campaign") < names.index("Run it without privileges")
-    check, container = campaign["steps"][1], campaign["steps"][2]
+    check, container = (
+        campaign["steps"][names.index(name)] for name in ("Check the campaign", "Run it without privileges")
+    )
+    assert names[1:3] == ["Find the runner's pod", "Pod ${{ steps.pod.outputs.workload }}"]
     assert 'campaign.py" check' in check["run"] and check["env"]["SHEPHERD_INPUTS"] == "${{ toJSON(inputs) }}"
     assert "inputs." not in json.dumps([step.get("run") for step in campaign["steps"]])
     run = container["run"]

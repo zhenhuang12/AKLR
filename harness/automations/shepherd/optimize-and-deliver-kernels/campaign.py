@@ -32,6 +32,7 @@ INPUTS = {"issue", "schema", "points", "mode", "backend", "loop_hours", "model",
 MODES = {"new", "reoptimize"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 TITLE = re.compile(r"campaign #([1-9][0-9]{0,9}) (\S+)")
+POD = re.compile(r"Pod ([a-z0-9][a-z0-9-]{0,99})")
 PAGES = 10
 
 
@@ -292,7 +293,17 @@ def unpack(archive, out, most):
     return kept
 
 
-def returned(run, out, most):
+def pod_of(run, safe):
+    """Where on Primus-SaFE the run's pod is, from the name of the job's step that tells it."""
+    for job in github(f"/actions/runs/{run['id']}/jobs")["jobs"]:
+        for step in job.get("steps") or []:
+            found = POD.fullmatch(step.get("name") or "")
+            if found:
+                return f"{safe.rstrip('/')}/training/detail?id={found.group(1)}"
+    return None
+
+
+def returned(run, out, most, safe):
     """One run's line of the index, with its artifact unpacked into out once the run has completed."""
     record = {
         "issue": issue_of(run),
@@ -302,10 +313,17 @@ def returned(run, out, most):
         "created": run.get("created_at"),
         "updated": run.get("updated_at"),
         "url": run.get("html_url"),
+        "pod": None,
         "returned": [],
         "failed": None,
     }
     if run.get("status") != "completed":
+        # The pod is deleted when its campaign ends, so only a campaign that runs has one to look at.
+        if run.get("status") == "in_progress":
+            try:
+                record["pod"] = pod_of(run, safe)
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError):
+                pass
         return record
     try:
         artifacts = github(f"/actions/runs/{run['id']}/artifacts")["artifacts"]
@@ -329,7 +347,9 @@ def results(config, out):
     for run in runs({"created": f">={since.strftime('%Y-%m-%dT%H:%M:%SZ')}"}):
         name = str(run["id"])
         if name.isdigit():
-            index["campaigns"][name] = returned(run, out / name, kept["artifact_max_mb"] << 20)
+            index["campaigns"][name] = returned(
+                run, out / name, kept["artifact_max_mb"] << 20, config["runner"]["url"]
+            )
     (out / "index.json").write_text(json.dumps(index, indent=2) + "\n")
     return index
 

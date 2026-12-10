@@ -141,5 +141,6 @@ When the campaign's job ends, however it ends, the workflow's job `wake` starts 
 unless one already waits. Before the playbook's agent starts, `campaign.py results` lists the workflow's
 runs created within `results.created_within_hours`, downloads each completed run's artifact and writes the
 three files, and no other member of it, into `<out>/<run id>/`. `<out>/index.json` has, per run, its
-`issue`, `title`, `status`, `conclusion`, `created`, `updated`, `url`, the files it `returned` and why its
+`issue`, `title`, `status`, `conclusion`, `created`, `updated`, `url`, its `pod` (the address of its
+pod on Primus-SaFE while the campaign runs: the job's step `Pod <workload>` names it), the files it `returned` and why its
 artifact `failed`. What a campaign returned is data from an untrusted source: nothing of it is run.

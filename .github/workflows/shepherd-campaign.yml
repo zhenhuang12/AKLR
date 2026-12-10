@@ -60,6 +60,12 @@ jobs:
         with:
           ref: main
           persist-credentials: false
+      # A step's name is what GitHub tells of a job while it runs: the playbook reads the pod from it.
+      - id: pod
+        name: Find the runner's pod
+        run: echo "workload=$(hostname | sed -n 's/-master-0$//p')" >> "$GITHUB_OUTPUT"
+      - name: Pod ${{ steps.pod.outputs.workload }}
+        run: 'true'
       - name: Check the campaign
         env:
           PYTHONDONTWRITEBYTECODE: '1'
