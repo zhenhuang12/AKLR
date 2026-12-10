@@ -383,8 +383,8 @@ jobs:
           GH_AW_PROMPT_CONTENT_0005: |
             ## The shepherd
 
-            A request is a GitHub issue a member labeled `shepherd`. Its status is one label, changed only through
-            `replace_label`:
+            A request is a GitHub issue a member labeled `shepherd`. The foreman replaces that label by the request's
+            status, which is one label, changed only through `replace_label`:
 
             | Label | The request |
             |---|---|
@@ -393,9 +393,9 @@ jobs:
             | `shepherd:needs-owner` | a question to its owner is on the issue |
             | `shepherd:done` | finished |
 
-            `replace_label` takes `item_number` (the issue), `label_to_remove` and `label_to_add`. Give the issue's
-            current status label as `label_to_remove`, and `shepherd:queued` when it has none: then the new label is
-            only added. When the issue already has the label you would add, do not call it: the call fails.
+            `replace_label` takes `item_number` (the issue), `label_to_remove` and `label_to_add`: the label the
+            issue has now and the one it gets. A `label_to_remove` the issue lacks is only not removed, and a
+            `label_to_add` it already has stays as it is.
 
             ## The request's file
 

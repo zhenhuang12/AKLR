@@ -24,15 +24,16 @@ or `shepherd:done`.
 
 - Editing the issue changes nothing until you label it `shepherd` again. A changed text starts the request over.
 - Labeling again without an edit means "go on".
+- While the label `shepherd` is on the issue, the foreman has not answered yet, or its run failed.
 - Closing the issue stops the request: the next pass marks it `done` and starts nothing more; a campaign
   that runs ends by itself. Open pull requests stay. Merging is always a person's.
 
 ## How a request runs
 
-1. **Entry.** The **foreman** (`workflows/foreman.md`) is triggered by the label (`label_command`, which removes
-   the label again), for members only (`roles`). Its agent reads the issue and chooses a **playbook**, a workflow
+1. **Entry.** The **foreman** (`workflows/foreman.md`) is triggered by the label (`label_command`), for members only (`roles`). Its agent reads the issue and chooses a **playbook**, a workflow
    for one kind of work, by the `description` each declares in its front matter: `optimize-and-deliver-kernels`
-   or the doctor, `diagnose-stops`. For the kernel playbook it sets `shepherd:running` (`replace-label`); a
+   or the doctor, `diagnose-stops`. It replaces the label `shepherd` by the request's status (`replace-label`), so the issue is never
+   without one: `shepherd:running` for the kernel playbook; a
    request for the doctor is not marked running, so the kernel playbook's passes do not pick it up. It
    comments its choice (`add-comment`) and starts the playbook with the issue's number (`dispatch-workflow`).
    When none fits it does the request itself and opens a draft pull request (`create-pull-request`).
@@ -83,7 +84,8 @@ kernel playbook fails, and by the foreman when a request asks why another stoppe
 with the `agentic-workflows` tool and the request's campaigns with its GitHub tools. A cause in the shepherd's
 own files (`harness/automations/shepherd/`, `harness/tests/shepherd/`) gets one draft pull request; a cause
 elsewhere gets a comment, or an issue titled `[shepherd-doctor]` when no request is involved. It changes no
-label: to go on, fix the cause or edit the issue, then label it again.
+label: to go on, fix the cause or edit the issue, then label it again. A foreman run that failed left
+the label `shepherd` on the issue: take it off first, since only putting it on starts the foreman.
 
 ## The parts
 

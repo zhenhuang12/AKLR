@@ -183,16 +183,20 @@ def test_a_playbook_is_a_flat_workflow_other_than_the_foreman_and_declares_itsel
 
 def test_the_foreman_is_the_members_entry_and_starts_a_playbook_through_gh_aw():
     front, prompt = source(FOREMAN)
-    assert front[True]["label_command"] == {"name": "shepherd", "events": ["issues"]}
+    assert front[True]["label_command"] == {"name": "shepherd", "events": ["issues"], "remove_label": False}
     assert "roles" not in front[True] and "bots" not in front[True]
     assert front[True]["workflow_dispatch"] is None
     outputs = front["safe-outputs"]
     assert outputs["dispatch-workflow"] == {"workflows": [PLAYBOOK, DOCTOR], "max": 1}
     assert outputs["create-pull-request"]["draft"] is True
     assert outputs["add-comment"]["target"] == "*" and outputs["replace-label"]["target"] == "*"
-    assert {"from": "shepherd:queued", "to": "shepherd:running"} in outputs["replace-label"][
-        "allowed-transitions"
-    ]
+    transitions = outputs["replace-label"]["allowed-transitions"]
+    statuses = {"shepherd:running", "shepherd:done", "shepherd:needs-owner", "shepherd:idle"}
+    assert {t["to"] for t in transitions if t["from"] == "shepherd"} == statuses
+    assert {t["from"] for t in transitions} == statuses | {"shepherd"} and {
+        t["to"] for t in transitions
+    } == statuses
+    assert outputs["replace-label"]["max"] == 2 and "queued" not in str(transitions)
     assert set(outputs) - {"report-failure-as-issue", "github-app", "threat-detection"} == {
         "add-comment",
         "replace-label",
@@ -205,7 +209,8 @@ def test_the_foreman_is_the_members_entry_and_starts_a_playbook_through_gh_aw():
     assert "inputs.item_number" in lock["concurrency"]["group"]
     assert "GH_AW_REQUIRED_ROLES: admin,maintainer,write" in yaml.safe_dump(lock["jobs"]["pre_activation"])
     assert "dispatch_workflow" in prompt and "replace_label" in prompt
-    assert "never `shepherd:running`" in prompt and "unless the issue has it already" in prompt
+    assert "never `shepherd:running`" in prompt and "`replace_label` from `shepherd` to the status" in prompt
+    assert "Remove trigger label" not in (LOCKS / f"{FOREMAN}.lock.yml").read_text()
 
 
 def test_the_only_comments_on_a_request_are_the_ones_the_shepherds_app_writes():
