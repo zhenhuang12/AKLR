@@ -146,7 +146,9 @@ workgroups against the 256 CUs (`low_cu_utilization.md`).
 
 **6. The grid passes a dispatch round.** A helper workgroup, a workgroup per item or a narrow tile takes the launch
 past 256 workgroups, or past the count its tile was sized for. Count the workgroups at the weak size; the time steps
-between the last size inside the round and the next.
+between the last size inside the round and the next. A helper workgroup can stop paying inside the round (the
+attention residual's, 2 rows: from 96 tokens, 192 workgroups, S28): time it on and off below the step
+too.
 
 | Kernel | Sizes | What the page says | Case |
 |---|---|---|---|
@@ -238,7 +240,7 @@ Each line names the case page and the statements taken from it; that page's evid
 - S25 cases/attn_residual_prefix_out_hidden7168.md: 1–4 rows at 8192 and 16384 tokens; 1–2 rows at 320–384 (its E1)
 - S26 cases/k3_bf16_short_k_large_m.md: N 1536 × K 128 at m ≤ 112 sits on the threshold (its E1, E2, E17)
 - S27 cases/a8w8_row_major_a_scale.md: N 4096 at m 1 is below 1.03; the baseline's copy at m ≥ 2; the kernel that stores nothing (its E1–E8)
-- S28 cases/attn_residual_inplace_prefix_hidden7168.md: the helper design at 130–240 tokens; the step at 516 (its E1)
+- S28 cases/attn_residual_inplace_prefix_hidden7168.md: the helper design at 130–240 tokens; the step at 516 (its E1); the helper paying nothing from 96 tokens with 2 rows (its E3)
 - S29 cases/a8w8_shuffled_b_n6144_n2048.md: N 6144 × K 4096 at m 168–200 (its E1)
 - S30 cases/dsa_indexer_prepare_gluon_dim6144.md: three key-only sizes below 1.05; two kernels at a size are not a ranking (its E1, E2)
 - S31 cases/paged_gqa_attention_triton_16_heads.md: the sizes under 1 and under 1.05; batch 98–122; the baseline's steps; batch 1–5; one token (its E1–E4)
