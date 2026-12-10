@@ -44,16 +44,17 @@ or `shepherd:done`.
    budget. It comments the gate and starts the campaigns at once.
 4. **Campaign.** The agent starts one **campaign** per target with `dispatch-workflow`: a run of the
    hand-written workflow `shepherd-campaign`, with the issue, the schema and a few plain inputs. Its job runs
-   on a just-in-time runner on a Spur node, one runner per GPU. A script,
+   on a one-time runner on a Spur node, one runner per GPU. A script,
    `optimize-and-deliver-kernels/campaign.py check`, checks the inputs against `RESOURCES.md` and the issue;
    then the job starts a container with no privilege, no host mount and no Docker socket, in which the
    campaign is prepared by a script, optimized by KernelForge's forge-loop under an agent, and checked by a
    script in a clone with no model access. The job keeps `result.json`, the log tail and the patch of the
    campaign's commits as the run's artifact. A campaign may carry `start_from`, its target's branch
    `shepherd/<issue>-<slug>`: it starts from that branch's tip and returns only what it adds.
-5. **Node.** Nothing holds a node while no campaign needs one. After each pass, the playbook's job `node`
-   asks Spur for a node when a campaign waits for a runner; the node registers a runner per GPU, a new one
-   after each campaign, and leaves when it is idle. [`RESOURCES.md`](RESOURCES.md) says how.
+5. **Runners.** Nothing holds a node while no campaign needs one. The campaign's `runs-on` names a GitHub
+   runner scale set; the runner autoscaler, a service on Spur's login node, registers a one-time runner
+   for each campaign that waits and asks Spur for a node when no card is free. A node runs one runner per
+   GPU, a new one after each campaign, and leaves when it is idle. [`RESOURCES.md`](RESOURCES.md) says how.
 6. **Judge.** A campaign's run ends by starting a pass of the playbook (`workflow_dispatch`, as the App);
    passes queue behind one another (`concurrency` with `queue: max`), and one also runs every hour while an
    issue is labeled `shepherd:running` (`schedule` with `skip-if-no-match`). Before its agent starts, a step
@@ -69,10 +70,12 @@ or `shepherd:done`.
 7. **Finish.** When nothing is left, the agent comments the outcome and sets `shepherd:done`, or `idle` when
    more could still pay.
 
-The agents hold no key and write only through gh-aw safe outputs. The Spur key is only in the playbook's job
-`node`, and opens one command on the login node. The credential that registers runners stays on Spur, with
-the account that runs the node. A campaign's container gets the model gateway's key and nothing of GitHub
-or Spur.
+The agents hold no key and write only through gh-aw safe outputs, and no workflow holds a key of Spur. The
+credential that registers runners is the autoscaler's, on Spur's login node. Spur's nodes share the
+account's home with the login node, so a process of that account on a node can read it: a runner gets a
+home and an environment of its own, and a campaign's container mounts nothing of the host and gets the
+model gateway's key and nothing of GitHub or Spur. Keeping the credential from the account's own node jobs
+would need the autoscaler on a host the nodes do not share a home with.
 
 ## When it stops
 
@@ -89,7 +92,7 @@ label: to go on, fix the cause or edit the issue, then label it again.
 |---|---|
 | [`workflows/`](workflows) | The foreman and the two playbooks, compiled to `.github/workflows/`. `shared/shepherd.md` is the engine, tools, App and the request's file, all three import it; `shared/output-style.md` is how they comment. |
 | [`RESOURCES.md`](RESOURCES.md) | The node, the campaign's image and the limits `campaign.py` checks; how a campaign runs and what it returns. |
-| [`optimize-and-deliver-kernels/`](optimize-and-deliver-kernels) | The kernel playbook's own code: `campaign.py` (checks a campaign, fetches what campaigns returned), `campaign/` (what a campaign runs in its container, with its agent's prompt `campaign.md`) and `node/` (the gate on Spur's login node and the node's runner loop). |
+| [`optimize-and-deliver-kernels/`](optimize-and-deliver-kernels) | The kernel playbook's own code: `campaign.py` (checks a campaign, fetches what campaigns returned), `campaign/` (what a campaign runs in its container, with its agent's prompt `campaign.md`) and `runner-autoscaler/` (the service on Spur's login node that gives each waiting campaign a runner, and the two scripts a node runs). |
 | `.github/workflows/shepherd-campaign.yml` | The campaign's workflow, written by hand: it has no agent of gh-aw's. |
 | [`compile_workflows.sh`](compile_workflows.sh) | Compiles the workflows. |
 
@@ -103,18 +106,11 @@ and actions write. Safe outputs act as the App, and the playbooks let its bot `a
 Then:
 
 - **Secrets.** `SHEPHERD_LLM_API_KEY` (the model gateway's subscription key, for the workflows' agents and
-  the campaigns), `SHEPHERD_APP_PRIVATE_KEY`, and `SHEPHERD_SPUR_SSH_KEY`, the private key the playbook's
-  job `node` reaches Spur's login node with.
-- **Variables.** `SHEPHERD_APP_ID`, `SHEPHERD_LLM_MODEL`, `SHEPHERD_LLM_BASE_URL` (the model gateway's URL
-  for a campaign), `SHEPHERD_SPUR_HOST` (`<user>@<login node>`) and `SHEPHERD_SPUR_KNOWN_HOSTS` (the login
-  node's host key, as a `known_hosts` line).
-- **Spur.** In the account's home on the login node, which the nodes share: `~/.shepherd/spur_gate.py` and
-  `~/.shepherd/node.sh`, copies of the files in `optimize-and-deliver-kernels/node/`, copied again after a
-  change to them, when no node job runs (a node reads `node.sh` from this home while it runs); the key's line in `~/.ssh/authorized_keys`, limited to the gate
-  (`from="<the runner's address>",command="python3 $HOME/.shepherd/spur_gate.py",restrict`); and `gh` logged
-  in as an account that administers the repository, since registering a runner needs that. A node needs
-  `docker`, `gh`, `curl`, `tar` and `python3`, and must reach GitHub, the image's registry and the model
-  gateway.
+  the campaigns), and `SHEPHERD_APP_PRIVATE_KEY`.
+- **Variables.** `SHEPHERD_APP_ID`, `SHEPHERD_LLM_MODEL` and `SHEPHERD_LLM_BASE_URL` (the model gateway's
+  URL for a campaign).
+- **Spur.** The runner autoscaler, see [The runner autoscaler](#the-runner-autoscaler). A node needs
+  `docker`, `curl`, `tar` and `python3`, and must reach GitHub, the image's registry and the model gateway.
 - **The image** (`campaign.image`) has `git`, `curl` and `python3`.
 - **Nothing running.** Merge a change to the shepherd when no campaign is `queued` or `in_progress` and no
   request is `shepherd:running`: a campaign started under the old design returns its results in a form the
@@ -127,8 +123,8 @@ The model gateway's URL is not a variable: `workflows/shared/shepherd.md` names 
 
 A self-hosted runner carries the label `aklr-shepherd`, and nothing else. Every job that runs a script of the
 shepherd's or calls a model runs on it, threat detection included; gh-aw's other housekeeping jobs run on
-GitHub's runners. It must reach GitHub, Spur's login node and the model gateway. A campaign's job runs
-elsewhere: on the just-in-time runners of a Spur node, labeled `shepherd-campaign`.
+GitHub's runners. It must reach GitHub and the model gateway. A campaign's job runs elsewhere: on the
+one-time runners of the scale set `shepherd-campaign`, on a Spur node.
 
 The runner is a container with its own `/tmp` and Docker, because gh-aw writes under `/tmp/gh-aw` and starts its
 sandbox and MCP gateway with Docker. Its image is not in this repository; whoever runs the runner keeps it. It is
@@ -148,6 +144,44 @@ its name as its one label, so a second container (`RUNNER_NAME=aklr-shepherd-2`,
 `aklr-shepherd-dind-2`) is given the label once it has registered:
 `gh api -X PUT repos/AMD-AGI/AKLR/actions/runners/<its id>/labels -f 'labels[]=aklr-shepherd'`. Stop a container
 with `docker stop`, not `docker rm -f`, or GitHub holds the runner's session for a while.
+
+## The runner autoscaler
+
+`optimize-and-deliver-kernels/runner-autoscaler/` is a Go program on GitHub's client for runner scale sets
+([`actions/scaleset`](https://github.com/actions/scaleset)), which is why it is the one part in Go. It runs
+on Spur's login node as a service of the account whose nodes run the campaigns.
+
+```sh
+cd harness/automations/shepherd/optimize-and-deliver-kernels/runner-autoscaler
+go test ./... && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o runner-autoscaler .
+scp runner-autoscaler run-node.sh run-card.sh ../../RESOURCES.md <login node>:.shepherd/
+scp shepherd-runner-autoscaler.service <login node>:.config/systemd/user/
+```
+
+On the login node, `~/.shepherd/runner-autoscaler.env` (mode 600) has:
+
+| Name | Value |
+|---|---|
+| `SHEPHERD_URL` | Where the scale set is registered: `https://github.com/AMD-AGI/AKLR`, or the organization's URL when the runner group is the organization's. |
+| `SHEPHERD_RUNNER_GROUP` | The scale set's runner group; `default` for the default one. |
+| `SHEPHERD_APP_CLIENT_ID`, `SHEPHERD_APP_INSTALLATION_ID`, `SHEPHERD_APP_PRIVATE_KEY_FILE` | A GitHub App that may register runners there: repository `Administration` write, or organization `Self-hosted runners` write. |
+| `GITHUB_TOKEN` | Instead of the App: a token of an account that administers the repository. |
+
+Then `systemctl --user enable --now shepherd-runner-autoscaler`, and `loginctl enable-linger` once so the
+service outlives the login. Its log is `~/.shepherd/logs/runner-autoscaler.log`; a node's is
+`~/.shepherd/logs/node-<job>.log`. Where several login nodes share the home, keep the service on one of
+them with a drop-in that has `ConditionHost=<that node>`. `~/.shepherd/exclude`, when it exists, is a list of nodes Spur is told
+to avoid (`-x`).
+
+The program makes the scale set `shepherd-campaign` when the group has none and never deletes it. After a
+change to `RESOURCES.md`'s `node`, copy it again and restart the service; after a change to `run-node.sh` or
+`run-card.sh`, copy them when no node job runs, since a node reads them from this home while it runs.
+
+**Limit who may use the runners.** In an organization, put the scale set in a runner group of its own that
+allows only this repository and only the workflow
+`AMD-AGI/AKLR/.github/workflows/shepherd-campaign.yml@refs/heads/main`, and give the group's name as
+`SHEPHERD_RUNNER_GROUP`. A repository of a personal account has only the default group, where every
+workflow of the repository may name the scale set in `runs-on`.
 
 ## Change the workflows
 

@@ -4,6 +4,7 @@
     "account": "amd-hyperloom",
     "qos": "amd-hyperloom-qos",
     "partition": "amd-spur-v2",
+    "count": 1,
     "gpus": "mi355x:8",
     "cards": 8,
     "cpus": 64,
@@ -47,11 +48,12 @@ credentials here.
 
 | Value | What it is |
 |---|---|
-| `node.account`, `node.qos`, `node.partition` | Where on Spur the node is asked for. |
+| `node.account`, `node.qos`, `node.partition` | Where on Spur a node is asked for. |
+| `node.count` | The most nodes that take campaigns at once. |
 | `node.gpus`, `node.cards`, `node.cpus`, `node.memory` | One whole MI355X node, and how many runners it holds: one per card, one campaign each. |
-| `node.minutes` | Spur's time limit of the node. |
-| `node.accept_minutes` | The node registers runners for new campaigns this long, so every campaign it takes ends before the node does: `minutes` less `campaign.timeout_minutes` and ten more. After it, the node removes its listening runners and the gate holds another node when campaigns wait. |
-| `node.idle_minutes` | The node leaves after this long without a running campaign. |
+| `node.minutes` | Spur's time limit of a node. |
+| `node.accept_minutes` | A node starts runners for new campaigns this long, so every campaign it takes ends before the node does: `minutes` less `campaign.timeout_minutes` and ten more. After it, the autoscaler asks for another node when campaigns wait. |
+| `node.idle_minutes` | A node leaves after this long without a running campaign. |
 | `campaign.image` | The image every campaign runs in, pinned by digest: AKLR's `aiter_image` in `stack.json`, which its GPU CI tests in. Change both together. |
 | `campaign.timeout_minutes` | The time a campaign has in its container, the runtime's setup and the checks after the loop included. The job's own limit in `shepherd-campaign.yml` is 20 minutes more. |
 | `runtime` | What the container installs: KernelForge at `hyperloom_sha`, Claude Code `claude_version`, the agents' `effort`. `plateau_rounds` rounds in a row without a gain end a campaign's loop. The baseline AITER is `stack.json`'s at the campaign's main commit. |
@@ -60,21 +62,27 @@ credentials here.
 | `results.created_within_hours` | The playbook fetches the campaigns created this many hours ago or later. |
 | `results.artifact_max_mb` | The largest artifact it downloads, packed or unpacked. |
 
-## The node
+## The runners
 
-A campaign's job runs on a runner with the label `shepherd-campaign`, and such runners exist only while a
-Spur node holds them. After each pass of the playbook, its job `node` counts the campaigns that wait for a
-runner; when there is one, it sends `node` above, with the repository's name, over SSH to the gate on Spur's
-login node, `optimize-and-deliver-kernels/node/spur_gate.py`, the forced command of the shepherd's key. The
-gate answers with the node job that is pending or running, or submits one: one node at a time. It takes
-only words and numbers, and builds the command line itself.
+A campaign's job has `runs-on: shepherd-campaign`. That is the name of a GitHub runner scale set, and
+`optimize-and-deliver-kernels/runner-autoscaler/` is the program that serves it: a service on Spur's login
+node, built on GitHub's client for scale sets, [`actions/scaleset`](https://github.com/actions/scaleset).
+Nothing of it runs in a workflow.
 
-The job runs `optimize-and-deliver-kernels/node/node.sh` on the node, as the Spur account, outside any
-container. Per card it registers a just-in-time runner with GitHub (`generate-jitconfig`, through the
-account's `gh`), which takes one campaign and is gone; then it registers the next, until the node takes no
-new campaign. The node leaves when it has been idle, or when it takes no new campaign and runs none, and
-then removes its runners and containers. A campaign whose node is lost fails; one that still waits gets a
-node from the next pass.
+- **The autoscaler** (`main.go`, `scaler.go`, `spur.go`) listens to the scale set. For each job GitHub
+  assigns to it, up to `node.cards` times `node.count`, it registers a one-time runner and keeps the
+  registration as a file in `~/.shepherd/registrations/waiting/`. When more registrations wait than the
+  nodes have free cards, and no node is pending, it submits a node job to Spur (`spur submit`, named
+  `shepherd-runners`) with the values of `node` above. It withdraws a registration no job waits for, and
+  removes the runners of a node that is gone.
+- **A node** runs `run-node.sh` as the Spur account, outside any container. Each card claims a waiting
+  registration by renaming it into `registrations/claimed/<node job>/`, and `run-card.sh` runs one runner
+  with it: in a home of its own under the node's `/tmp`, with an environment that holds nothing of the
+  account's. The runner takes one campaign and is gone; the card claims the next. The node leaves when it
+  has been idle, or when it takes no new campaign and runs none, and removes its containers.
+
+A campaign whose node is lost fails; one that still waits gets a runner on the next node. While the
+autoscaler is down, campaigns stay `queued` and are served when it is back: the scale set stays.
 
 ## The campaign
 

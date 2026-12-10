@@ -106,11 +106,11 @@ def test_no_job_on_the_shepherds_runner_runs_what_an_agent_left_in_its_checkout(
             assert names.index("Start from an empty workspace") < min(checkouts), name
 
 
-def test_the_shepherds_own_code_is_the_campaign_and_its_node():
+def test_the_shepherds_own_code_is_the_campaign_and_its_runner_autoscaler():
     code = sorted(
         str(path.relative_to(SHEPHERD))
         for path in SHEPHERD.rglob("*")
-        if path.is_file() and path.suffix in (".py", ".sh") and "__pycache__" not in path.parts
+        if path.is_file() and path.suffix in (".py", ".sh", ".go") and "__pycache__" not in path.parts
     )
     assert code == [
         "compile_workflows.sh",
@@ -120,8 +120,13 @@ def test_the_shepherds_own_code_is_the_campaign_and_its_node():
         "optimize-and-deliver-kernels/campaign/entrypoint.sh",
         "optimize-and-deliver-kernels/campaign/retry.sh",
         "optimize-and-deliver-kernels/campaign/run_campaign.sh",
-        "optimize-and-deliver-kernels/node/node.sh",
-        "optimize-and-deliver-kernels/node/spur_gate.py",
+        "optimize-and-deliver-kernels/runner-autoscaler/main.go",
+        "optimize-and-deliver-kernels/runner-autoscaler/run-card.sh",
+        "optimize-and-deliver-kernels/runner-autoscaler/run-node.sh",
+        "optimize-and-deliver-kernels/runner-autoscaler/scaler.go",
+        "optimize-and-deliver-kernels/runner-autoscaler/scaler_test.go",
+        "optimize-and-deliver-kernels/runner-autoscaler/spur.go",
+        "optimize-and-deliver-kernels/runner-autoscaler/spur_test.go",
     ]
     assert not (SHEPHERD / "scripts").exists()
 
@@ -130,9 +135,7 @@ def test_the_shepherds_own_code_is_the_campaign_and_its_node():
 def test_the_agent_writes_nothing_itself_and_holds_no_key_of_spur(path):
     jobs = compiled(path.stem)["jobs"]
     assert set(jobs["agent"]["permissions"].values()) == {"read"}
-    for name, job in jobs.items():
-        if "SHEPHERD_SPUR_SSH_KEY" in json.dumps(job):
-            assert (path.stem, name) == (PLAYBOOK, "node")
+    assert "SPUR" not in json.dumps(jobs) and "node" not in jobs
     for step in jobs["agent"]["steps"]:
         if step.get("name") == RESULTS:
             assert path.stem == PLAYBOOK
@@ -253,22 +256,6 @@ def test_a_pass_that_a_campaign_wakes_queues_behind_the_running_one():
         "cancel-in-progress": False,
         "queue": "max",
     }
-
-
-def test_the_playbook_asks_spur_for_a_node_after_its_agent_and_only_while_a_campaign_waits():
-    node = compiled(PLAYBOOK)["jobs"]["node"]
-    assert "safe_outputs" in node["needs"] and node["runs-on"] == "aklr-shepherd"
-    assert node["permissions"] == {"actions": "read", "contents": "read"}
-    names = [step.get("name") for step in node["steps"]]
-    checkout = next(step for step in node["steps"] if "actions/checkout" in step.get("uses", ""))
-    assert names.index("Start from an empty workspace") < node["steps"].index(checkout)
-    assert checkout["with"] == {"ref": "main", "persist-credentials": False}
-    (ask,) = [step for step in node["steps"] if "SHEPHERD_SPUR_SSH_KEY" in json.dumps(step)]
-    assert f"workflows/{CAMPAIGN}.yml/runs" in ask["run"] and "[[ $waiting -gt 0 ]] || exit 0" in ask["run"]
-    assert "StrictHostKeyChecking=yes" in ask["run"] and ask["run"].rstrip().splitlines()[
-        -1
-    ].lstrip().startswith('"$SHEPHERD_SPUR_HOST" node')
-    assert "SHEPHERD_SPUR_SSH_KEY" not in ask["run"].replace('"$SHEPHERD_SPUR_SSH_KEY" >', "")
 
 
 def test_a_campaign_runs_in_a_container_without_privileges_and_wakes_the_playbook():
