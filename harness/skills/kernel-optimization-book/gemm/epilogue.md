@@ -226,6 +226,8 @@ Recorded once on kernels outside this repository; measure before acting.
 - §5. *(field, E54)* HIP C-store microbenchmark: `nt` cost 42–187% at 2 B per lane, ranged 38% faster to 30% slower at
   4 B; `sc0` within ±1.4%. *(field, E32)* A dense MXFP4 GEMM whose A and B fit the LLC and C did not: `nt` won all 10
   shapes by up to 6.4%; *(field, E34)* another such GEMM showed no policy spread, so LLC fit alone does not predict it.
+- §5. *(field, E92)* On an attention-residual kernel, `nt` added to a write-once bf16 output's `sc1` store read
+  1.022–1.029× at 420–448 MiB written a call and cost 0.2–2.8% at 28–224 MiB, timed behind a cache flush: race it per size.
 - §5. *(field, E24)* `nt` on byte-granular E8M0 scale stores cost 15–40% in MXFP8 casts.
 
 ## Evidence
@@ -282,3 +284,4 @@ Recorded once on kernels outside this repository; measure before acting.
 - E89 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, the ruler of E58] 8 B C stores from an in-order B fill over 16 B stores from a row-permuted fill: m=16 (16×64) 0.9921, m=64 (32×64) 1.0557, m=128 (64×64) 1.1706; same-arm control 1.0003 (bf16 GEMM N=7168, K=512, C 0.2 / 0.9 / 1.8 MiB) check: checks/gemm__epilogue__03_3_store_classes_from_free_to_expensive/check_9.py
 - E90 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, the ruler of E58] C staged through LDS over a register-direct C store fed by a row-permuted B fill: N=7168 m=1024 1.0037, m=4096 1.0078; N=3584 m=256 (64×64) 0.9973, m=1024 (128×128, the direct arm with the last-K overlap) 1.0184; same-arm control 1.0000 (bf16 GEMMs, K=512, C 1.8–56 MiB) check: checks/gemm__epilogue__03_3_store_classes_from_free_to_expensive/check_5.py
 - E91 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, the ruler of E58] no pad over the `s_nop` pad after the asm MFMAs 1.0026, same-arm control 1.0008; output elements differing bitwise, no pad against padded: 0 in 15 calls (bf16 GEMM N=3648, K=7168, m=16384, 256×320 tiles, 16 asm-MFMA fragments a wave) check: checks/gemm__epilogue__04_4_overlap_the_store_with_the_last_mfmas/check_3.py
+- E92 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, one GPU, N=3–5 paired rounds of a per-kernel CUDA-graph timer with a cache flush before each call, median] only the in-place output store's aux changed, `sc1 nt` (18) over `sc1` (16), the other output `sc1`: 161.8 → 158.3 µs at 15360 tokens, 172.6 → 167.7 at 16384 (420 / 448 MiB written a call); 0.2–2.8% slower at 1024–8192 tokens (28–224 MiB) (FlyDSL attention residual, hidden 7168, bf16, prefix + addend stored back in place, 1 of 8 bank rows scored, norm, persistent grid of 256 workgroups); unverified

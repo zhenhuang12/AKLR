@@ -77,6 +77,8 @@ at 406–600 tokens `kernel_3.py` with its share path off (§ Counter-signals).
   sum's barrier.
 - **Packed rows** are stored for 7 and 8 rows only; `kernel_2.py` leaves 5 rows unpacked on the claimed walk as faster.
   8 rows, addend, no norm weight is `kernel_4.py`'s lowest: 1.155–1.315 at 1024–16384 *(field, E1)*.
+- **`kernel_5.py`'s static walk leaves the first token's loads unfenced** (`if not static`): LLVM issues them after
+  the empty-workgroup branch, split by scalar work. Fence every walk, as the other files do (§ Unverified records).
 - **3–125 tokens sit near the profiled-clock floor:** 4.08–9.89 µs stored *(field, E1)*, an empty kernel reads about
   4 µs ([pitfalls/profiled_timer_floor](../pitfalls/profiled_timer_floor.md)).
 - **Helpers rest on unmeasured placement and timing:** a helper helps only on the token's XCD and if its requests go out
@@ -285,7 +287,13 @@ addend; 6.86–9.89 against
 the 2026-12 re-measure `kernel_5.py`'s text stores 1.347–1.81 there with 1–2 rows and no addend, in definitions this
 page does not count), the helper and walk thresholds as separate arms.
 
+## Unverified records
+
+- `kernel_5.py` with its static walk's first loads fenced, 1 row with addend and norm: 2.6% / 0.8% / 0.9% faster
+  at 1024 / 8192 / 16384 tokens *(field, E3)*.
+
 ## Evidence
 
 - E1 [2026-12, gfx950 (MI355X), FlyDSL 0.4.2 or later as the kernels require (0.3.2 or later for the 24 kernels of 3–12 tokens; the version of the runs is not recorded), N=1, the speedup over the baseline and the kernel time stored with each of the 192 kernels, one run per kernel; the ruler's settings are not stored] hidden 7168, 8 bank rows, `score_eps` and `norm_eps` 1e-5 (0 where no norm weight), baseline vLLM's Triton kernel with its launch configuration; 3963 stored sizes, 267 below 1.05 and 162 below 1: 265 and 161 on the 14-wave helper design (253 and 161 at 130–240 tokens, 12 and 0 at 516–600 with 3 rows), two and one on the fp8 walk's first version; per design, size band and variant as in § Result and § Counter-signals; accuracy passed at every size
 - E2 [2026-12, gfx950 (MI355X), FlyDSL 0.4.2 or later (the version of the runs is not recorded), N=1, stored with two of the 34 kernels of `kernel_6.py`, one run per kernel] tokens: speedup (µs): 1 row, no addend 16: 1.657 (4.31); 120: 1.615 (4.61); 500: 1.431 (7.79); 1024: 1.576 (11.5); 2048: 0.96 (30.2); no row scored, addend and bank write 120: 1.133 (4.28); 500: 1.039 (8.3); accuracy passed at every size
+- E3 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, one GPU, N=3–5 paired rounds of a per-kernel CUDA-graph timer with a cache flush before each call, median; final ISA of both builds compared] `kernel_5.py`'s static walk with `sched_barrier(0)` after the first token's loads over without: 13.77 → 13.41 µs (1024 tokens), 84.80 → 84.14 (8192), 168.8 → 167.3 (16384), faster at all 13 sizes of 1024–16384; ISA without the fence: the six prologue loads after the `s_cbranch` of the empty-workgroup test, in two groups of three 15 scalar instructions apart; with it all six before that branch; 62 VGPRs in both, `s_waitcnt` 18 → 15 (1 of 8 bank rows scored, addend, norm, bf16 out, hidden 7168, grid 256); unverified
