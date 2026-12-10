@@ -17,7 +17,10 @@ def test_the_node_side_asks_github_for_nothing_and_a_runner_has_a_home_and_an_en
     for text in (node, card):
         assert "gh " not in text and "api.github.com" not in text and "generate-jitconfig" not in text
         assert "docker run" not in text and "--privileged" not in text
-    assert 'mv -n "$file" "$claimed/"' in node and 'rm -rf "$root" "$claimed"' in node
+    assert (
+        'mv -n "$file" "$claimed/"' in node and 'rm -rf "$root"\n' in node and 'rm -rf "$claimed"' not in node
+    )
+    assert 'if busy || [[ -e $root/claim ]]; then rm -f "$root/claim"; idle=0;' in node
     assert 'home=$(mktemp -d "$root/runner.XXXXXX")' in card and "trap 'rm -rf \"$home\"' EXIT" in card
     assert 'env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$home" SHEPHERD_CARD="$card"' in card
     assert 'ACTIONS_RUNNER_INPUT_JITCONFIG="$jit" ./run.sh' in card and "--jitconfig" not in card

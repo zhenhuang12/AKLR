@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The node job: on each card, claim a waiting registration and run one runner with it, again and again.
-# The registrations are the runner-autoscaler's; a claimed one stays in $claimed until its runner ends.
+# The registrations are the runner-autoscaler's; a claimed one stays in $claimed until its runner ends, and
+# what is left there when the node leaves tells the autoscaler which runners to remove from GitHub.
 # The node leaves when no campaign has run for IDLE_MINUTES, or when it takes no new one and runs none.
 set -uo pipefail
 : "${SHEPHERD:?}" "${CARDS:?}" "${IDLE_MINUTES:?}" "${ACCEPT_MINUTES:?}" "${MINUTES:?}" "${SLURM_JOB_ID:?}"
@@ -21,7 +22,7 @@ leave() {
   pkill -TERM -u "$(id -u)" -f "$root/" 2> /dev/null
   kill $(jobs -p) 2> /dev/null; wait
   docker ps -aq --filter label=shepherd=campaign | xargs -r docker rm -f > /dev/null 2>&1
-  rm -rf "$root" "$claimed"
+  rm -rf "$root"
   log "the node is released"
 }
 trap leave EXIT
@@ -42,6 +43,7 @@ card() {
       [[ -f $file ]] && mv -n "$file" "$claimed/" 2> /dev/null && [[ ! -e $file ]] && name=${file##*/} && break
     done
     if [[ -z $name ]]; then sleep 10; continue; fi
+    touch "$root/claim"
     log "card $card: runner $name starts"
     bash "$SHEPHERD/run-card.sh" "$card" "$claimed/$name" "$root" > "$root/card$card.log" 2>&1
     log "card $card: runner $name ended with $?"
@@ -53,7 +55,8 @@ for (( c = 0; c < CARDS; c++ )); do card "$c" & done
 idle=0
 while (( $(date +%s) < started + MINUTES * 60 - 300 )); do
   sleep 30
-  if busy; then idle=0; else idle=$(( idle + 30 )); fi
+  # A runner that was just claimed has no worker yet: the claim itself restarts the idle time.
+  if busy || [[ -e $root/claim ]]; then rm -f "$root/claim"; idle=0; else idle=$(( idle + 30 )); fi
   if (( idle >= IDLE_MINUTES * 60 )); then log "idle for $IDLE_MINUTES minutes"; break; fi
   if ! accepts && ! busy; then log "takes no new campaign and runs none"; break; fi
 done
