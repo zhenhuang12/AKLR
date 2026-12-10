@@ -51,7 +51,7 @@ sources:
 > activation, stage 2 the down projection with the routing weights. FlyDSL facts are for v0.3.2 (`kernels/moe/`); the
 > copies the baseline aiter ships differ in places (`../flydsl/moe.md` § grouped_sorted_tokens §1). "BM" in FlyDSL's
 > code is tile-M. On this page a gap under 2% is no difference and a 2–5% gain is to be re-timed at your shape (§8).
-> Lines without a check (E7, E15, E20, E23, E25, E26, E28, E31, E32, E37–E40, E46) are single field records: direction
+> Lines without a check (E7, E15, E20, E23, E25, E26, E28, E31, E32, E37–E40, E46, E64) are single field records: direction
 > only. aiter's FlyDSL MoE families: `../flydsl/kernels/flydsl_kernel_library.md`; a worked case: `few_tokens.md`; the
 > other grouped-GEMM cards apply to these GEMMs where they treat the NT layout (`INDEX.md` § Techniques that apply).
 
@@ -149,8 +149,9 @@ In FlyDSL: `../flydsl/moe.md` § grouped_sorted_tokens §2.
   `mxfp_moe/gemm1.py:120-121`): M-fastest cost 2.0% at one of five token counts *(field, E6)*.
 - **Deal M-blocks round-robin over the XCDs, all of an M-block's N tiles on one XCD, once experts hold tens of
   routes:** against the hardware order, no difference up to 15.9 routes per expert, 5.0% faster at 48.8
-  *(field, E21)*. aiter's contiguous-chunk + `GROUP_M` remap (`xcd_swizzle` 8) was 12.0–19.7% behind it from 893
-  tokens up *(field, E21)*: leave it off.
+  *(field, E21)*. aiter's contiguous-chunk + `GROUP_M` remap (`xcd_swizzle` 8) was 12.0–19.7% behind it at 893–2732
+  tokens *(field, E21)*: replace it there, but do not drop to the hardware order at 9397–16384, which took 1.74–1.95×
+  the stage-1 time of either remap *(field, E50)*.
 - **Padding rows that all read one row cost nothing to read:** sending them out of range was within 0.2%
   *(field, E48)*. Distinct-row padding: § Unverified records.
 
@@ -295,10 +296,12 @@ In FlyDSL: `../flydsl/moe.md` § grouped_sorted_tokens §6.
   *(field, E31)*.
 - §4: a software L2 prefetch of the weights lost 7.5–9.4% *(field, E38)*; warming w2 from spare stage-1 workgroups
   slowed stage 1 more than it sped stage 2 *(field, E28)*.
+- §3: at 8192–8832 tokens (146–158 routes per expert) the hardware order took 1.43–1.44× the call's time
+  of the valid-block bijection, whose M-groups of 1–8 lay within 2.1% of each other *(field, E64)*.
 - §6: with all 16 routes local at 9397–16384 tokens the atomic stage 2 was 31–42% slower than split + reduce
-  *(field, E23)*. Under an SQNR bar the route rows can be MXFP4 (`v_cvt_scalef32_pk_fp4_bf16` /
-  `v_cvt_scalef32_pk_f32_fp4`): +10.35%, 17.97 dB against a 13 dB bound *(field, E39)*. Keep the reduce its own
-  launch on the same stream: folded by last arrival or on a second stream it lost *(field, E40)*.
+  *(field, E23)*, 49–54% at 8192–8832 against MXFP6 route rows *(field, E64)*. Under an SQNR bar the route rows can
+  be MXFP4 (`v_cvt_scalef32_pk_fp4_bf16` / `v_cvt_scalef32_pk_f32_fp4`): +10.35%, 17.97 dB against a 13 dB bound
+  *(field, E39)*. Keep the reduce its own launch on the same stream: folded by last arrival or on a second stream it lost *(field, E40)*.
 - §7: merging two sorting phases into one kernel gained 1.08% *(field, E15)*; one wave per expert instead of one
   workgroup took a sort kernel from 7.3–7.8 to 6.5 µs *(field, E20)*; deleting phases took another to 5.32 µs against
   a 4.4 µs floor, its loads, quant and zeroing alone, on the earlier timer whose own floor was about 4 µs
@@ -351,5 +354,6 @@ tokens; the ruler is the per-kernel CUDA-graph timer (`../gemm/measurement.md` �
 - E61 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, kernel time of CUDA-graph replays with the cache flushed before each call, 16 paired rounds per process, run again on a second GPU] whole call with aiter's sort launched once more against without: 41.91 → 50.20 µs at n_tokens 8, 124.59 → 132.72 at 64, 366.33 → 374.68 at 128, 458.02 → 471.88 at 1024 (2 sort kernels), 592.03 → 616.14 at 4096 (4 kernels); per sort kernel 4.14 / 4.06 / 4.20 / 6.90 / 5.95 µs; a near-empty kernel node 4.04 / 3.91 / 4.00 / 4.43 / 4.47 µs; on 513 experts, top-11, model dim 4096, inter 512 at 64 tokens 207.61 → 216.38, 4.41 µs per kernel (a4w4 FlyDSL fused MoE, model dim 6144, 257 experts, top-9, inter 256, per-1×32 scales); over every GPU's runs the call with the extra sort over without 1.766 / 1.195 / 1.063 / 1.023 / 1.030 / 1.040 at n_tokens 1 / 8 / 64 / 128 / 1024 / 4096, 1.042 on 513 experts check: checks/moe__grouped_sorted_tokens__07_7_the_small_kernels_around_the_gemms/check_1.py
 - E62 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, kernel time of CUDA-graph replays with the cache flushed before each call, 16 paired rounds per process, run again on a second GPU] whole call, stage-1 W1 cached / non-temporal: 62.62 / 61.12 µs at n_tokens 8, 260.91 / 248.43 at 112, 352.37 / 332.87 at 893, 389.37 / 378.69 at 2732, 566.96 / 583.89 at 4096, 562.28 / 660.77 at 6144, 733.36 / 879.44 at 9397, 1144.72 / 1359.25 at 16384; stage-2 W2 cached / non-temporal: 61.79 / 61.12, 253.71 / 248.43, 343.02 / 332.87, 391.88 / 378.69, 559.26 / 583.89, 562.28 / 579.49, 733.36 / 764.53, 1144.72 / 1190.03; same arm under two labels within 0.11%, per-process medians of one build 0.04–0.32% apart over 3 processes (FlyDSL fused MoE SiTUv2, fp8 activations × MXFP4 weights, model dim 3584, inter 3072, top-16, 112 of 896 experts local; tile-M 32 up to 893 tokens, 64 above); over every GPU's runs, time with non-temporal over time with cached W1 0.976 / 0.949 / 0.945 / 0.968 / 1.030 / 1.176 / 1.200 / 1.188 and W2 0.987 / 0.976 / 0.970 / 0.968 / 1.040 / 1.031 / 1.043 / 1.040 at 8 / 112 / 893 / 2732 / 4096 / 6144 / 9397 / 16384 check: checks/moe__grouped_sorted_tokens__08_8_measuring_at_a_few_tokens_per_call/check_1.py
 - E63 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, kernel time of CUDA-graph replays with the cache flushed before each call, 16 paired rounds per process, run again on a second GPU] whole call, atomic bf16 stage 2 / MXFP8 route rows + reduce / bf16 route rows + reduce: 448 of 896 experts local (8 local routes per token) 1427.74 / 1559.11 / 1645.08 µs at n_tokens 2732; all 896 local (16 local routes) 2677.63 / 2706.36 / 2804.17 at 2732 and 10862.59 / 11039.46 / 11536.22 at 16384; the atomic arm with the reduce arms' plain knobs within 0.2% of the tuned one; same-arm control 1.0002 (FlyDSL fused MoE SiTUv2, fp8 activations × MXFP4 weights, model dim 3584, inter 3072, top-16, only stage 2's epilogue swapped); over every GPU's runs MXFP8 rows over atomic 1.087 with 8 local and 1.009 / 1.016 at 2732 / 16384 with 16 local; bf16 rows over atomic 1.146 with 8 local and 1.044 / 1.061 with 16 local check: checks/moe__grouped_sorted_tokens__06_6_stage_2_atomics_or_split_reduce/check_2.py
+- E64 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1 per arm, median of 30 CUDA-graph replays per workload with the cache flush taken out, whole call (sort, quantization, stage 1, stage 2, reduce); five repeat readings of one build spread 0.6%; not run on a second GPU] whole call, ms at n_tokens 8192 / 8832 (146 / 158 routes per expert): stage-1 hardware order 1.108 / 1.149 against the bijection over the valid M-blocks with M-groups of 1 / 2 / 3 / 4 / 8: 0.767 / 0.804, 0.779 / 0.810, 0.769 / 0.803, 0.780 / 0.813, 0.783 / 0.815; stage 2 atomic bf16 against MXFP6 route rows + reduce: 1.158 / 1.237 against 0.777 / 0.803 (atomic with its default knobs 1.159 / 1.234) (FlyDSL fused MoE SiTUv2, MXFP8 activations × MXFP4 weights, model dim 3584, 896 experts, top-16, inter 384, sort block 64, stage 1 64×256×128, stage 2 64×256×128)
 - S1 ROCm/aiter@dbd8bf5:aiter/ops/flydsl/kernels/mixed_moe_gemm_2stage_common.py:748 stage 1's wait before each K step's barrier is `rocdl.s_waitcnt` on `tile_m // 32 // fp4_ratio + tile_n // 32 * gui_ratio * body_b_load_mult` (:1645), `fp4_ratio` being 2 for fp4 activations and 1 otherwise (:439); with heterogeneous weights under the async copy the barrier drains fully instead (:1643)
 - S2 the 257-expert large-m kernels of the case page (no public copy) build their stage 1 with copies of that builder that keep this count (two edited copies of the inter-512 kernel add the loads their own change leaves pending), MXFP4 activations, at 32-row tiles at 512 tokens, 64 at 1024, and 64 (inter 256) or 128 and 192 (inter 512) at 2048 and 4096
