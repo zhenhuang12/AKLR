@@ -1,13 +1,14 @@
-"""A request's campaigns, each one run of the workflow shepherd-campaign: check the campaign a run was
-dispatched with, or fetch what the runs returned.
+"""A request's campaigns, each run of the workflow shepherd-campaign one of them or the few that share its
+pod: check the campaigns a run was dispatched with, or fetch what the runs returned.
 
     campaign.py check   --config RESOURCES.md --out DIR
     campaign.py results --config RESOURCES.md --out DIR
 
 check reads the run's inputs from SHEPHERD_INPUTS (JSON), the issue and the branch a campaign starts from on
 GitHub (GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN), and the target schema from the checkout
-of main that holds --config. It writes DIR/spec.json and DIR/container.env, or prints {"refused": [reasons]}
-and exits 1. results writes each run's artifact `campaign` into DIR/<run id>/ and DIR/index.json.
+of main that holds --config. It writes DIR/container.env and the campaign's DIR/spec.json, or, for the campaigns
+the input `targets` lists, DIR/<n>/spec.json each; or it prints {"refused": [reasons]} and exits 1. results
+writes each run's artifact `campaign` into DIR/<run id>/ and DIR/index.json.
 """
 
 import argparse
@@ -28,10 +29,11 @@ WORKFLOW = "shepherd-campaign.yml"
 ARTIFACT = "campaign"
 RETURNED = ("result.json", "changes.patch", "log_tail.txt")
 RUNNING = "shepherd:running"
-INPUTS = {"issue", "schema", "points", "mode", "backend", "loop_hours", "model", "start_from"}
+TARGET = ("schema", "points", "mode", "backend", "loop_hours", "start_from")
+INPUTS = {"issue", "model", "targets", *TARGET}
 MODES = {"new", "reoptimize"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-TITLE = re.compile(r"campaign #([1-9][0-9]{0,9}) (\S+)")
+TITLE = re.compile(r"campaign #([1-9][0-9]{0,9}) (\S+)(?: x([1-9]))?")
 POD = re.compile(r"Pod ([a-z0-9][a-z0-9-]{0,99})")
 PAGES = 10
 JOB = "campaign"
@@ -94,9 +96,15 @@ def issue_of(run):
     return found.group(1) if found else None
 
 
+def campaigns_of(run):
+    """How many campaigns the run has: its title says so when they are several."""
+    found = TITLE.match(run.get("display_title") or "")
+    return int(found.group(3) or 1) if found else 0
+
+
 def campaign_of(inputs):
-    """The campaign the run's inputs name, each input a string as workflow_dispatch gives it."""
-    reasons = [f"has the input {name!r}, which is not a campaign's" for name in sorted(set(inputs) - INPUTS)]
+    """The one campaign the run's inputs name, each input a string as workflow_dispatch gives it."""
+    reasons = []
     value = {name: (inputs.get(name) or "").strip() for name in INPUTS}
     value["schema"] = inputs.get("schema") or ""  # as the run's title has it, which is what the limit counts
     points, hours = None, None
@@ -120,6 +128,62 @@ def campaign_of(inputs):
         "start_from": value["start_from"] or None,
     }
     return campaign, reasons
+
+
+def campaign_of_item(item, model):
+    """One campaign of the input `targets`: an object with a campaign's inputs as JSON has them."""
+    if not isinstance(item, dict):
+        return None, ["is not an object"]
+    reasons = [f"has {name!r}, which is not a campaign's" for name in sorted(set(item) - set(TARGET))]
+    text = {}
+    for name in ("schema", "mode", "backend"):
+        text[name] = item.get(name) if isinstance(item.get(name), str) else ""
+        if not isinstance(item.get(name), str):
+            reasons.append(f"{name} is not a string")
+    hours, branch = item.get("loop_hours"), item.get("start_from")
+    if hours is not None and (isinstance(hours, bool) or not isinstance(hours, (int, float))):
+        reasons.append(f"loop_hours {hours!r} is not a number")
+        hours = None
+    if branch is not None and not isinstance(branch, str):
+        reasons.append("start_from is not a string")
+        branch = None
+    campaign = {
+        "target": {"schema": text["schema"], "points": item.get("points")},
+        "mode": text["mode"],
+        "backend": text["backend"],
+        "loop_hours": hours,
+        "model": model,
+        "start_from": branch or None,
+    }
+    return campaign, reasons
+
+
+def campaigns_in(inputs, per_pod):
+    """The campaigns the run's inputs name: one, or the ones of `targets` that share the run's pod."""
+    reasons = [f"has the input {name!r}, which is not a campaign's" for name in sorted(set(inputs) - INPUTS)]
+    listed = (inputs.get("targets") or "").strip()
+    if not listed:
+        campaign, more = campaign_of(inputs)
+        return [campaign], reasons + more
+    given = sorted(name for name in TARGET if (inputs.get(name) or "").strip())
+    if given:
+        reasons.append(f"has targets and {', '.join(given)}: a run with targets gives each campaign's there")
+    try:
+        items = json.loads(listed)
+    except ValueError:
+        items = None
+    if not isinstance(items, list) or not 1 <= len(items) <= per_pod["max"]:
+        return [], reasons + [f"targets is not a JSON list of 1 to {per_pod['max']} campaigns"]
+    campaigns = []
+    for place, item in enumerate(items):
+        campaign, more = campaign_of_item(item, (inputs.get("model") or "").strip())
+        reasons += [f"targets[{place}] {reason}" for reason in more]
+        if campaign:
+            campaigns.append(campaign)
+    targets = [json.dumps(campaign["target"], sort_keys=True) for campaign in campaigns]
+    if len(set(targets)) != len(targets):
+        reasons.append("targets names a target twice")
+    return campaigns, reasons
 
 
 def target_branch(issue):
@@ -201,40 +265,49 @@ def git(root, *args):
 
 
 def check(config, inputs, root, out):
-    """Write the spec and the container's environment of the campaign this run was dispatched with."""
+    """Write the specs and the container's environment of the campaigns this run was dispatched with."""
     limits, run = config["limits"], os.environ["GITHUB_RUN_ID"]
     issue = inputs.get("issue") or ""
     if not re.fullmatch(r"[1-9][0-9]{0,9}", issue):
         raise Refused([f"the issue {issue!r} is not a number"])
-    campaign, reasons = campaign_of(inputs)
+    campaigns, reasons = campaigns_in(inputs, limits["campaigns_per_pod"])
+    several = bool((inputs.get("targets") or "").strip())
     request = github(f"/issues/{issue}")
     if request.get("state") != "open":
         reasons.append(f"issue #{issue} is {request.get('state')}, not open")
     if RUNNING not in [label["name"] for label in request.get("labels", [])]:
         reasons.append(f"issue #{issue} does not have the label {RUNNING}")
-    tip = branch_tip(issue, campaign["start_from"])
-    reasons += campaign_refusals(campaign, limits, root, issue, tip)
-    earlier = [found for found in runs({}) if issue_of(found) == issue and str(found["id"]) != run]
-    if len(earlier) >= limits["campaigns_per_request"]:
+    tips = [branch_tip(issue, campaign["start_from"]) for campaign in campaigns]
+    for place, (campaign, tip) in enumerate(zip(campaigns, tips)):
+        found = campaign_refusals(campaign, limits, root, issue, tip)
+        reasons += [f"targets[{place}] {reason}" for reason in found] if several else found
+    earlier = sum(
+        campaigns_of(found) for found in runs({}) if issue_of(found) == issue and str(found["id"]) != run
+    )
+    if earlier + max(len(campaigns), 1) > limits["campaigns_per_request"]:
         reasons.append(
-            f"issue #{issue} has {len(earlier)} campaigns, limits.campaigns_per_request is "
-            f"{limits['campaigns_per_request']}"
+            f"issue #{issue} has {earlier} campaigns"
+            + (f" and this run {len(campaigns)} more" if several else "")
+            + f", limits.campaigns_per_request is {limits['campaigns_per_request']}"
         )
     if reasons:
         raise Refused(reasons)
-    spec = {
-        "id": f"c{run}",
-        "issue": issue,
-        **campaign,
-        "loop_hours": limits["loop_hours"]["default"]
-        if campaign["loop_hours"] is None
-        else campaign["loop_hours"],
-        "plateau_rounds": config["runtime"]["plateau_rounds"],
-    }
-    if campaign["start_from"] is not None:
-        spec["start_from"] = {"branch": campaign["start_from"], "sha": tip}
-    else:
-        del spec["start_from"]
+    specs = []
+    for place, (campaign, tip) in enumerate(zip(campaigns, tips)):
+        spec = {
+            "id": f"c{run}-{place}" if several else f"c{run}",
+            "issue": issue,
+            **campaign,
+            "loop_hours": limits["loop_hours"]["default"]
+            if campaign["loop_hours"] is None
+            else campaign["loop_hours"],
+            "plateau_rounds": config["runtime"]["plateau_rounds"],
+        }
+        if campaign["start_from"] is not None:
+            spec["start_from"] = {"branch": campaign["start_from"], "sha": tip}
+        else:
+            del spec["start_from"]
+        specs.append(spec)
     runtime = config["runtime"]
     env = {
         "SHEPHERD_IMAGE": config["campaign"]["image"],
@@ -245,10 +318,14 @@ def check(config, inputs, root, out):
         "CLAUDE_VERSION": runtime["claude_version"],
         "EFFORT": runtime["effort"],
     }
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "spec.json").write_text(json.dumps(spec) + "\n")
+    if len(specs) > 1:  # the pod's campaigns compile side by side on the pod's CPUs
+        env["MAX_JOBS"] = str(max(1, int(config["runner"]["cpu"]) // len(specs)))
+    for place, spec in enumerate(specs):
+        folder = out / str(place) if several else out
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "spec.json").write_text(json.dumps(spec) + "\n")
     (out / "container.env").write_text("".join(f"{name}={value}\n" for name, value in env.items()))
-    return spec
+    return specs if several else specs[0]
 
 
 def download(path, most):
@@ -273,21 +350,23 @@ def download(path, most):
     return data
 
 
-def unpack(archive, out, most):
-    """Write the files a campaign returns, and no other member of the zip, into out."""
+def unpack(archive, out, most, per_pod):
+    """Write the files a run's campaigns returned, and no other member of the zip, into out: the one
+    campaign's there, the nth of several in out/<n>/. `most` is what one campaign's files may take."""
     kept = []
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as packed:
             members = {member.filename: member for member in packed.infolist() if not member.is_dir()}
-            if sum(members[name].file_size for name in RETURNED if name in members) > most:
-                raise ValueError(f"the artifact unpacks to more than {most} bytes")
-            out.mkdir(parents=True, exist_ok=True)
-            for name in RETURNED:
-                if name in members:
+            for folder in ["", *(f"{place}/" for place in range(per_pod))]:
+                names = [folder + name for name in RETURNED if folder + name in members]
+                if sum(members[name].file_size for name in names) > most:
+                    raise ValueError(f"the artifact unpacks to more than {most} bytes for one campaign")
+                for name in names:
                     with packed.open(members[name]) as file:
                         data = file.read(most + 1)
                     if len(data) > most:
                         raise ValueError(f"{name} is larger than {most} bytes")
+                    (out / folder).mkdir(parents=True, exist_ok=True)
                     (out / name).write_bytes(data)
                     kept.append(name)
     except zipfile.BadZipFile as error:
@@ -312,7 +391,7 @@ def pod_of(job, safe):
     return None
 
 
-def returned(run, out, most, safe):
+def returned(run, out, most, safe, per_pod):
     """One run's line of the index, with its artifact unpacked into out once the run has completed."""
     record = {
         "issue": issue_of(run),
@@ -343,9 +422,10 @@ def returned(run, out, most, safe):
         if not found:
             record["failed"] = "the run has no artifact"
             return record
-        if found[0]["size_in_bytes"] > most:
-            raise ValueError(f"the artifact is larger than {most} bytes")
-        record["returned"] = unpack(download(f"/actions/artifacts/{found[0]['id']}/zip", most), out, most)
+        if found[0]["size_in_bytes"] > most * per_pod:
+            raise ValueError(f"the artifact is larger than {most * per_pod} bytes")
+        packed = download(f"/actions/artifacts/{found[0]['id']}/zip", most * per_pod)
+        record["returned"] = unpack(packed, out, most, per_pod)
     except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
         record["failed"] = f"{type(error).__name__}: {error}"[:1000]
     return record
@@ -360,7 +440,11 @@ def results(config, out):
         name = str(run["id"])
         if name.isdigit():
             index["campaigns"][name] = returned(
-                run, out / name, kept["artifact_max_mb"] << 20, config["runner"]["url"]
+                run,
+                out / name,
+                kept["artifact_max_mb"] << 20,
+                config["runner"]["url"],
+                config["limits"]["campaigns_per_pod"]["max"],
             )
     (out / "index.json").write_text(json.dumps(index, indent=2) + "\n")
     return index
@@ -387,7 +471,7 @@ def main(argv):
     except Refused as refused:
         print(json.dumps({"refused": refused.args[0]}))
         return 1
-    print(json.dumps({"campaign": spec}))
+    print(json.dumps({"campaigns" if isinstance(spec, list) else "campaign": spec}))
     return 0
 
 

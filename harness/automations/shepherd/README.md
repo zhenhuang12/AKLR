@@ -44,7 +44,9 @@ the doctor is looking), `shepherd:needs-owner` (the doctor's question for you) o
    some of their Points), the rows a result has to reach (`performance` `speedup` `at_least` 1.2, say) and a
    budget. It comments the gate and starts the campaigns at once.
 4. **Campaign.** The agent starts one **campaign** per target with `dispatch-workflow`: a run of the
-   hand-written workflow `shepherd-campaign`, with the issue, the schema and a few plain inputs. Its job runs
+   hand-written workflow `shepherd-campaign`, with the issue, the schema and a few plain inputs. A request
+   that asks for it ("4 campaigns in one pod") gets runs of up to four campaigns each, which share the
+   run's pod and take turns on its GPU. Its job runs
    on a one-time runner in a pod of its own on Primus-SaFE, with one GPU. A script,
    `optimize-and-deliver-kernels/campaign.py check`, checks the inputs against `RESOURCES.md` and the issue;
    then, in that pod, which is a container of the campaign's image, as a user
@@ -124,7 +126,7 @@ Then:
     URL for a campaign).
 - **Primus-SaFE.** The runner autoscaler, see [The runner autoscaler](#the-runner-autoscaler). A pod must
   reach GitHub and the model gateway.
-- **The image** (`campaign.image`) has `git`, `curl`, `tar`, `sha256sum`, `setpriv`, `python3` and the libraries
+- **The image** (`campaign.image`) has `git`, `curl`, `tar`, `sha256sum`, `setpriv`, `flock`, `python3` and the libraries
   GitHub's runner needs.
 - **Nothing running.** Merge a change to the shepherd when no campaign is `queued` or `in_progress` and no
   request is `shepherd:running`: a campaign started under the old design returns its results in a form the

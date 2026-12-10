@@ -250,6 +250,10 @@ def test_the_playbook_runs_on_a_timer_while_a_request_runs_and_starts_campaigns_
     assert "/tmp/gh-aw/agent/shepherd-campaigns" in prompt and "shepherd_campaign" in prompt
     assert "shepherd/<issue>-<slug>" in prompt and "push_to_pull_request_branch" in prompt
     assert "workload" not in prompt.replace("`workloads[].axes`", "") and "[pod](<pod>)" in prompt
+    # Campaigns share a pod only when the request asks: then one call has the group's targets.
+    assert "`campaigns_per_pod`, at most `limits.campaigns_per_pod.max`" in prompt
+    assert "with `issue`, `model` and `targets`, and none of the\n   other arguments" in prompt
+    assert "`<run id>/<n>/`" in prompt
 
 
 def test_a_pass_that_a_campaign_wakes_queues_behind_the_running_one():
@@ -276,7 +280,21 @@ def test_a_campaign_runs_in_a_container_without_privileges_or_in_its_runners_pod
         "loop_hours",
         "model",
         "start_from",
+        "targets",
     }
+    assert {
+        name for name, value in workflow[True]["workflow_dispatch"]["inputs"].items() if value["required"]
+    } == {
+        "issue",
+        "model",
+    }
+    # The title is what the limit counts a run's campaigns from: it holds as many as a pod may have.
+    manual = (SHEPHERD / "RESOURCES.md").read_text().removeprefix("---\n").split("\n---\n", 1)[0]
+    most = json.loads(manual)["limits"]["campaigns_per_pod"]["max"]
+    title = workflow["run-name"]
+    assert f"fromJSON(inputs.targets)[{most - 1}] && {most} ||" in title and f"[{most}]" not in title
+    assert title.startswith("campaign #${{ inputs.issue }} ${{ inputs.targets && format('{0} x{1}',")
+    assert title.endswith("|| inputs.schema }}")
     campaign, wake = workflow["jobs"]["campaign"], workflow["jobs"]["wake"]
     assert campaign["runs-on"] == CAMPAIGN and set(campaign["permissions"].values()) == {"read"}
     names = [step.get("name") for step in campaign["steps"]]
@@ -300,9 +318,18 @@ def test_a_campaign_runs_in_a_container_without_privileges_or_in_its_runners_pod
     assert "work=$(mktemp -d /tmp/shepherd-campaign.XXXXXX)" in pod and "RUNNER_TEMP" not in pod
     assert 'chown -R 65534:65534 "$work"' in pod and "(( gpus == 1 ))" in pod
     assert (
-        "HOME=$work INPUT=$work/campaign OUTPUT=$left B=$work/b setpriv --reuid 65534 --regid 65534" in pod
+        "HOME=$own INPUT=$own/campaign OUTPUT=$own/out B=$own/b setpriv --reuid 65534 --regid 65534" in pod
         and "--bounding-set -all --inh-caps -all --no-new-privs" in pod
     )
+    # One campaign has the pod's directory; several have one each, one runtime and the GPU's lock.
+    assert 'specs=("$dir/spec.json") owns=("$work") keeps=("$dir/out")' in pod
+    assert (
+        'specs=("$dir"/[0-9]/spec.json)' in pod and 'owns+=("$work/$place") keeps+=("$dir/out/$place")' in pod
+    )
+    assert "export RUNTIME=$work/runtime SHEPHERD_GPU_LOCK=$work/gpu.lock" in pod
+    assert pod.index("export RUNTIME=") < pod.index("chown -R") < pod.index("setpriv")
+    assert 'wait "$pid" || code=$?' in pod and 'mv "$file" "${keeps[place]}/$name"' in run
+    assert "a runner with Docker runs one campaign" in run.split("else\n", 1)[0]
     assert 'done < "$dir/container.env"' in pod
     assert run.index("\nfi\n") < run.index("[[ -f $file && ! -L $file ]]")
     assert "SHEPHERD_APP" not in json.dumps(campaign) and "SPUR" not in text and "SAFE" not in text
@@ -325,11 +352,18 @@ def test_a_campaign_puts_its_run_into_the_playbooks_comment_as_soon_as_it_is_dis
     assert job["concurrency"] == {"group": "shepherd-track", "cancel-in-progress": False, "queue": "max"}
     token, link = job["steps"]
     assert {key for key in token["with"] if key.startswith("permission-")} == {"permission-issues"}
-    assert link["env"] == {"ISSUE": "${{ inputs.issue }}", "SCHEMA": "${{ inputs.schema }}"}
+    assert link["env"] == {
+        "ISSUE": "${{ inputs.issue }}",
+        "SCHEMA": "${{ inputs.schema }}",
+        "TARGETS": "${{ inputs.targets }}",
+    }
     script = link["with"]["script"]
     assert "${{" not in script and "updateComment" in script and "createComment" not in script
     placeholder = f"/actions/workflows/{CAMPAIGN}.yml#"
-    assert placeholder + "${SCHEMA})" in script and placeholder + "<schema>)" in source(PLAYBOOK)[1]
+    assert placeholder + "${schema})" in script and placeholder + "<schema>)" in source(PLAYBOOK)[1]
+    assert (
+        "JSON.parse(TARGETS).map(target => target.schema)" in script and "if (!left.length) return;" in script
+    )
     assert f"/{PLAYBOOK} `" in script
 
 

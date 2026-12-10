@@ -2,15 +2,17 @@
 set -euo pipefail
 # shellcheck disable=SC1091
 source "$(dirname "$0")/retry.sh"
-export HOME=$B/home
+# The runtime goes into the campaign's own folder, or into the one the pod's campaigns share.
+RUNTIME=${RUNTIME:-$B}
+export HOME=$RUNTIME/home
 mkdir -p "$HOME"
 
 echo "== $REPOSITORY at $MAIN_SHA"
-clone_aklr() { rm -rf "$B/aklr" && git clone -q "https://github.com/$REPOSITORY.git" "$B/aklr"; }
+clone_aklr() { rm -rf "$RUNTIME/aklr" && git clone -q "https://github.com/$REPOSITORY.git" "$RUNTIME/aklr"; }
 retry clone_aklr
-git -C "$B/aklr" checkout -q --force "$MAIN_SHA"
-AITER_SHA=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["aiter"])' "$B/aklr/stack.json")
-export AITER_USE_SYSTEM_TRITON=1 AITER_JIT_DIR=$B/aiter-jit GPU_ARCHS=gfx950
+git -C "$RUNTIME/aklr" checkout -q --force "$MAIN_SHA"
+AITER_SHA=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["aiter"])' "$RUNTIME/aklr/stack.json")
+export AITER_USE_SYSTEM_TRITON=1 AITER_JIT_DIR=$RUNTIME/aiter-jit GPU_ARCHS=gfx950
 export PATH=$HOME/.local/bin:$PATH
 
 echo "install claude $CLAUDE_VERSION hyperloom $HYPERLOOM_SHA aiter $AITER_SHA image ${SHEPHERD_IMAGE:-}"
@@ -19,23 +21,23 @@ install_claude() { curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_VE
 retry install_claude
 
 echo "== KernelForge at $HYPERLOOM_SHA"
-mkdir -p "$B/hl" && git -C "$B/hl" init -q
-retry git -C "$B/hl" fetch -q --depth=1 https://github.com/AMD-AGI/Hyperloom.git "$HYPERLOOM_SHA"
-git -C "$B/hl" checkout -q FETCH_HEAD
+mkdir -p "$RUNTIME/hl" && git -C "$RUNTIME/hl" init -q
+retry git -C "$RUNTIME/hl" fetch -q --depth=1 https://github.com/AMD-AGI/Hyperloom.git "$HYPERLOOM_SHA"
+git -C "$RUNTIME/hl" checkout -q FETCH_HEAD
 
 echo "== a venv over the image's packages"
 image_site=$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
-python3 -m venv "$B/venv"
-venv_site=$("$B/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+python3 -m venv "$RUNTIME/venv"
+venv_site=$("$RUNTIME/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 echo "import site; site.addsitedir(\"$image_site\")" > "$venv_site/image.pth"
 image_triton=$(python3 -c 'import triton; print(triton.__version__)')
 image_flydsl=$(python3 -c 'import flydsl; print(flydsl.__version__)' 2> /dev/null || echo none)
 # shellcheck disable=SC1091
-source "$B/venv/bin/activate"
+source "$RUNTIME/venv/bin/activate"
 retry pip install -q "amd-aiter @ git+https://github.com/ROCm/aiter.git@$AITER_SHA"
-retry pip install -q -e "$B/aklr"
+retry pip install -q -e "$RUNTIME/aklr"
 retry pip install -q "ruff==0.15.12"
-retry pip install -q -e "$B/hl[forge]"
+retry pip install -q -e "$RUNTIME/hl[forge]"
 
 echo "== the model answers"
 claude --version
@@ -52,9 +54,9 @@ print("flydsl", flydsl.__version__, "(image: $image_flydsl)", "cards", torch.cud
 import aklr.plugins.aiter.provider.gemm.baseline  # noqa: F401
 PY
 python -m kernelforge.cli forge-loop --help > /dev/null
-python "$B/aklr/harness/scripts/forge_task" prepare --help > /dev/null
-mkdir -p "$B/review_guide"
-cp "$B/aklr/harness/skills/kernel-optimization-book/flydsl/guides.md" "$B/review_guide/"
+python "$RUNTIME/aklr/harness/scripts/forge_task" prepare --help > /dev/null
+mkdir -p "$RUNTIME/review_guide"
+cp "$RUNTIME/aklr/harness/skills/kernel-optimization-book/flydsl/guides.md" "$RUNTIME/review_guide/"
 retry curl -sSfL https://raw.githubusercontent.com/ROCm/FlyDSL/v0.3.2/.claude/skills/kernel-code-cleanup/SKILL.md \
-  -o "$B/review_guide/flydsl_code_cleanup.md"
+  -o "$RUNTIME/review_guide/flydsl_code_cleanup.md"
 echo "== bootstrap ok"

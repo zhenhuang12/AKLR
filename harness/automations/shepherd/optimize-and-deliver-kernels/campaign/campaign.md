@@ -16,9 +16,14 @@ you; do not repeat its work.
   with `start_from`, against the schema's kernel at `$START`. AKLR's verdict is validate against `$BASE`
   either way. `HIP_VISIBLE_DEVICES` is already your card: pass KernelForge no `--gpu`, `--gpus` or
   `--gpu-pool`.
+- `$SHEPHERD_GPU_LOCK`, when it is set: other campaigns share your card, and a file lock gives it to one
+  at a time. The task's driver takes the lock itself, so never wrap the driver, the loop or forge-finalize.
+  Run a GPU command of your own that is not the driver under it, step 5's validate among them:
+  `flock "$SHEPHERD_GPU_LOCK" python -m aklr validate ...`. A measurement may wait for its turn; that is
+  not a hang.
 - `$LOOP_MAX_HOURS`: the most the loop may run. `$EFFORT`: the agents' reasoning effort.
 - `$ENDED`: the file you write, once the loop has ended, with one word for why it ended (below).
-- `$B/review_guide/`: the two review guides forge-finalize takes.
+- `$RUNTIME/review_guide/`: the two review guides forge-finalize takes.
 
 ## What to do
 
