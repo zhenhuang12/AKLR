@@ -40,9 +40,9 @@ def clone(tmp_path, sources=()):
     root = tmp_path / "clone"
     (root / SCHEMA).parent.mkdir(parents=True)
     workloads = [{"axes": {"m": m}, "speedup": 2.0, "microseconds": 9.0} for m in (1, 2, 512)]
-    (root / SCHEMA).write_text(json.dumps({"kernel": {"sources": list(sources)}, "workloads": workloads}))
-    for name in sources:
-        (root / SCHEMA).with_name(name).write_text("# kernel\n")
+    # A schema holds its kernel's sources inline, as on main: {path, content}, no file beside it.
+    inline = [{"path": name, "content": f"# {name}\n"} for name in sources]
+    (root / SCHEMA).write_text(json.dumps({"kernel": {"sources": inline}, "workloads": workloads}))
     git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t"]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "add", "."], check=True)
@@ -71,11 +71,12 @@ def test_the_schema_file_holds_the_targets_points_and_no_measurement(tmp_path):
 
 
 def test_a_reoptimization_starts_from_the_kernel_the_schema_has(tmp_path):
-    root, _ = clone(tmp_path, sources=["kernel.py"])
+    root, _ = clone(tmp_path, sources=["kernel.py", "lib/util.py"])
     run("schema", spec(tmp_path), root, tmp_path / "new", code=2)
     path = Path(run("schema", spec(tmp_path, mode="reoptimize"), root, tmp_path / "t").strip())
     assert json.loads(path.read_text())["kernel"]["sources"] == []
-    assert (tmp_path / "t/starting_kernel/kernel.py").read_text() == "# kernel\n"
+    assert (tmp_path / "t/starting_kernel/kernel.py").read_text() == "# kernel.py\n"
+    assert (tmp_path / "t/starting_kernel/lib/util.py").read_text() == "# lib/util.py\n"
 
 
 def test_env_is_the_specs_values_as_shell_assignments(tmp_path):
