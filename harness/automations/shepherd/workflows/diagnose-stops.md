@@ -63,6 +63,10 @@ if: github.event.inputs.issue != '' || needs.pre_activation.outputs.has_failure 
 imports: [shared/shepherd.md, shared/output-style.md]
 inlined-imports: true
 
+environment:
+  name: shepherd
+  deployment: false
+
 runs-on: aklr-shepherd
 timeout-minutes: 30
 

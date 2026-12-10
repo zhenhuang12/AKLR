@@ -369,6 +369,21 @@ def test_the_doctor_looks_for_failed_shepherd_runs_on_a_timer_and_starts_its_age
     assert "agenticworkflows" in (LOCKS / f"{DOCTOR}.lock.yml").read_text()
 
 
+def test_every_job_that_reads_a_secret_or_a_variable_of_the_shepherds_is_in_its_environment():
+    environment = {"name": "shepherd", "deployment": False}
+    workflows = [compiled(path.stem) for path in SOURCES]
+    workflows.append(yaml.safe_load((LOCKS / f"{CAMPAIGN}.yml").read_text()))
+    for path in SOURCES:
+        assert source(path.stem)[0]["environment"] == environment
+    for workflow in workflows:
+        assert "SHEPHERD_" not in json.dumps({key: value for key, value in workflow.items() if key != "jobs"})
+        for name, job in workflow["jobs"].items():
+            reads = "secrets.SHEPHERD_" in json.dumps(job) or "vars.SHEPHERD_" in json.dumps(job)
+            assert not reads or job.get("environment") == environment, name
+    campaign = workflows[-1]["jobs"]
+    assert all(job["environment"] == environment for job in campaign.values()) and len(campaign) == 3
+
+
 @pytest.mark.parametrize("path", SOURCES, ids=lambda path: path.stem)
 def test_every_request_has_one_file_in_the_shared_repo_memory_and_detection_runs_on_the_shepherds_runner(
     path,

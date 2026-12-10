@@ -109,10 +109,15 @@ and actions write. Safe outputs act as the App, and the playbooks let its bot `a
 (`on.bots`). The repository must be readable without credentials: a campaign clones it anonymously over https.
 Then:
 
-- **Secrets.** `SHEPHERD_LLM_API_KEY` (the model gateway's subscription key, for the workflows' agents and
-  the campaigns), and `SHEPHERD_APP_PRIVATE_KEY`.
-- **Variables.** `SHEPHERD_APP_ID`, `SHEPHERD_LLM_MODEL` and `SHEPHERD_LLM_BASE_URL` (the model gateway's
-  URL for a campaign).
+- **The environment `shepherd`** (Settings → Environments) holds the shepherd's secrets and variables, as
+  `bot`, `agentx-bot` and `e2e-perf-bot` hold those of the other workflows: every job that reads one names
+  it (`environment: {name: shepherd, deployment: false}`, so a run leaves no deployment record). Limit its
+  deployment branches to `main`. Give it no required reviewers and no wait timer: one run has several jobs
+  in the environment, and each would wait.
+  - Secrets: `SHEPHERD_LLM_API_KEY` (the model gateway's subscription key, for the workflows' agents and
+    the campaigns), and `SHEPHERD_APP_PRIVATE_KEY`.
+  - Variables: `SHEPHERD_APP_ID`, `SHEPHERD_LLM_MODEL` and `SHEPHERD_LLM_BASE_URL` (the model gateway's
+    URL for a campaign).
 - **Primus-SaFE.** The runner autoscaler, see [The runner autoscaler](#the-runner-autoscaler). A pod must
   reach GitHub and the model gateway.
 - **The image** (`campaign.image`) has `git`, `curl`, `tar`, `sha256sum`, `setpriv`, `python3` and the libraries

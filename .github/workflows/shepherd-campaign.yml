@@ -52,6 +52,9 @@ jobs:
   # has this campaign's placeholder, this puts the run, once.
   track:
     runs-on: aklr-shepherd
+    environment:
+      name: shepherd
+      deployment: false
     timeout-minutes: 10
     permissions: {}
     concurrency:
@@ -103,6 +106,9 @@ jobs:
             core.warning(`no comment on #${ISSUE} has the placeholder of ${SCHEMA}`);
   campaign:
     runs-on: shepherd-campaign
+    environment:
+      name: shepherd
+      deployment: false
     timeout-minutes: 500
     permissions:
       contents: read
@@ -200,6 +206,9 @@ jobs:
     needs: [campaign]
     if: always()
     runs-on: aklr-shepherd
+    environment:
+      name: shepherd
+      deployment: false
     timeout-minutes: 10
     permissions: {}
     steps:
