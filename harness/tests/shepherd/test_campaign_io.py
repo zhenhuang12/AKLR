@@ -40,9 +40,9 @@ def clone(tmp_path, sources=()):
     root = tmp_path / "clone"
     (root / SCHEMA).parent.mkdir(parents=True)
     workloads = [{"axes": {"m": m}, "speedup": 2.0, "microseconds": 9.0} for m in (1, 2, 512)]
-    (root / SCHEMA).write_text(json.dumps({"kernel": {"sources": list(sources)}, "workloads": workloads}))
-    for name in sources:
-        (root / SCHEMA).with_name(name).write_text("# kernel\n")
+    # A schema holds its kernel's files inline, as every schema on main does.
+    inline = [{"path": name, "content": "# kernel\n"} for name in sources]
+    (root / SCHEMA).write_text(json.dumps({"kernel": {"sources": inline}, "workloads": workloads}))
     git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t"]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "add", "."], check=True)

@@ -1,7 +1,6 @@
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import time
@@ -34,8 +33,8 @@ def schema_file(spec, clone, out):
             raise ValueError("mode reoptimize needs a schema that has a kernel")
         kernel = out / "starting_kernel"
         kernel.mkdir(parents=True)
-        for name in sources:
-            shutil.copy(source.parent / name, kernel / Path(name).name)
+        for file in sources:  # each {path, content}: the schema holds its kernel's files inline
+            (kernel / Path(file["path"]).name).write_text(file["content"])
         schema["kernel"]["sources"] = []
     elif schema["kernel"]["sources"]:
         raise ValueError("mode new needs a schema without a kernel")
