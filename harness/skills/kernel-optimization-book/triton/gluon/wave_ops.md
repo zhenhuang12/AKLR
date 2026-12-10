@@ -187,7 +187,7 @@ The kernels prescale by an exact power of two and pass `1.0`: `even, odd = gl.sp
 ### 3.2 fp32 → e4m3: `v_cvt_scalef32_pk_fp8_f32`
 Triton's `.to(gl.float8e4nv)` emits this same instruction, plus `s_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), 1`
 before the cast-containing function's first VALU (a noinline callee's, not the kernel entry's) *(field, E7)*. The asm
-convert adds no setreg, so with FP16_OVFL = 0, ±Inf and out-of-range values become NaN instead of ±448 (S24). Clamp first, as the
+convert adds no setreg, so with FP16_OVFL = 0, ±Inf and values above 464 become NaN instead of ±448 ((448, 464] still rounds to ±448: [numerics.md](../numerics.md) §2) (S24). Clamp first, as the
 Qwen3-Next GDN decode kernels' shared primitives do. `gl.clamp` to ±448 is one `v_med3_f32`, as the Qwen3.5 GDN decode writes in asm (a
 quiet NaN gives −448 *(field, E3)*; [numerics.md](../numerics.md) §6). Then convert to
 `BlockedLayout([2], [64], [NUM_WARPS], [0])`, split `first, second = gl.split(gl.reshape(values, (values.shape[0] // 2, 2)))` and call
@@ -378,7 +378,7 @@ Iterate a mask with `i = ffbl(m)`, then `m = m & m - 1` (DSA's live tiles); a 64
 on its halves. HIP's libdevice has `clz` (`v_ffbh_u32` and a `v_min`, compiled) and `popc`, no count of trailing zeros.
 
 ## 7. Mode bits: `s_setreg` and FP16_OVFL
-- **The bit.** MODE[23] FP16_OVFL (S53). With 1, fp32 → fp8 saturates finite out-of-range values to ±448, and the scaled converts (`v_cvt_scalef32_pk_fp8_f32`, `v_cvt_scalef32_sr_fp8_f32`) also turn ±Inf into ±448, but the non-scaled `v_cvt_pk_fp8_f32` and `v_cvt_sr_fp8_f32` still give NaN for ±Inf; with 0, all four give NaN *(field, E3, E20)*.
+- **The bit.** MODE[23] FP16_OVFL (S53). With 1, fp32 → fp8 saturates finite values above 464 to ±448 ([numerics.md](../numerics.md) §2), and the scaled converts (`v_cvt_scalef32_pk_fp8_f32`, `v_cvt_scalef32_sr_fp8_f32`) also turn ±Inf into ±448, but the non-scaled `v_cvt_pk_fp8_f32` and `v_cvt_sr_fp8_f32` still give NaN for ±Inf; with 0, all four give NaN *(field, E3, E20)*.
   Tested fp16-result instructions overflowed to ±65504 with 1, ±Inf with 0; fp32 add/mul stayed ±Inf *(field, E7)*.
 - **MFMA.** The tested bf16 and scaled F8F6F4 MFMAs overflowed to ±FLT_MAX with 1, ±Inf with 0; the fp32 MFMAs
   returned ±Inf in both *(field, E3, E7)*; f16 and non-scaled fp8 MFMAs are untested. The assembler rejected the

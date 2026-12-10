@@ -8,6 +8,7 @@ gens: [gfx950]
 triton: 3.8.0
 sources:
   - cases/a8w8_gluon_n3072_n7168.md
+  - cases/attn_residual_inplace_prefix_hidden7168.md
   - cases/bf16_triton_small_m.md
   - cases/bmm_bf16_output_gate_gluon.md
   - cases/dsa_indexer_prepare_gluon_dim6144.md
@@ -126,7 +127,7 @@ next block-fp8 linear; 16 MoE kernels quantize their own GEMM inputs per 1×128 
 |---|---|
 | a division per value: `gl.div_rn(x, s)` or `x / s` | correctly rounded |
 | one reciprocal per group: `x * gl.div_rn(1.0, s)` | one more rounding: a code can move at a tie |
-| `v_rcp_f32` refined, then `x * r` (MiniMax-M2 fp8) | an extra rounding can move a code |
+| `v_rcp_f32` refined, then `x * r` (MiniMax-M2 fp8) | an extra rounding can move a code; refined by one `r = fma(fma(-s, r, 1), r, r)`, r is `fl(1/s)` for every finite amax, the second's bits in 3 VALU against 11 *(field, E25)* |
 | `v_rcp_f32` + Newton step, then `q = x · r` corrected by `fma(fma(-s, q, x), r, q)` | matched IEEE division on all tested values near e4m3 midpoints, no proof *(field, E10)* |
 
 All four pass their bounds *(field, E1)*. Default to the second: 236 against 550 VALU on 16 × 128 *(field, E10)*, a
@@ -145,6 +146,8 @@ failed a bias test *(field, E10)*. Where the reference's code is 0 or subnormal,
 **Saturation and clamping.**
 - Clamp to ±448 before converting: `gl.clamp` is one `v_med3_f32` (S22). The 16 MoE quantizers skip the clamp; with
   scale = amax/448 the overshoot is at most 448·2^-22 and Triton's cast stores 448 *(field, E10)*.
+- The clamp can go with FP16_OVFL clear too (FlyDSL, HIP, asm converts): with `fl(1/s)`, amax · r is at most 448 + 1
+  ulp over every finite fp32 amax (448 for bf16 amax), which converts to ±448 *(field, E25)*; a NaN x stays NaN.
 - With a NaN operand `v_med3_f32` returns `min(min(x, lo), hi)` (S23): a quiet NaN clamps to −448, a signaling one to
   +448; `torch.clamp` keeps the NaN. Where a NaN must reach the output, pass
   `propagate_nan=tl.PropagateNan.ALL` (`import triton.language as tl`; Gluon does not re-export it) to `gl.clamp`,
@@ -152,8 +155,8 @@ failed a bias test *(field, E10)*. Where the reference's code is 0 or subnormal,
 
 **The convert.** `x.to(gl.float8e4nv)`, or `gl.store` into an E4M3FN pointer (S10), is
 `v_cvt_scalef32_pk_fp8_f32 …, 1.0`, RNE only (S25), and makes Triton set MODE.FP16_OVFL at function entry:
-`s_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), 1` (S22). Set, ±Inf and values above 448 convert to ±448; clear, to NaN
-(S26; [gluon/wave_ops.md](gluon/wave_ops.md) §7).
+`s_setreg_imm32_b32 hwreg(HW_REG_MODE, 23, 1), 1` (S22). Set, ±Inf and values above 448 convert to ±448; clear, ±Inf and
+values above 464 to NaN, while (448, 464] still rounds to ±448 *(field, E25)* (S26; [gluon/wave_ops.md](gluon/wave_ops.md) §7).
 - **Trap:** the set bit stays for the whole kernel and also saturates overflowing FP16 results, bf16 and scaled-e4m3
   MFMA results and bf16 converts to the finite maximum *(field, E10)* (S27), while the fp32-input
   `v_mfma_f32_16x16x4_f32` still returned ±Inf: a kernel with any Triton fp8 cast can return a finite maximum where the
@@ -411,6 +414,7 @@ Triton at v3.8.0 (`triton-lang/triton@c01b677`). "The ruler" is [tuning.md](tuni
 - E22 [2026-11, gfx950 (MI355X), Triton 3.8.0, N=7 rounds, the fused arm and the GEMM + standalone quantization kernel alternated AB/BA, a 1 GiB read before each call, event-timed, the median of the per-round ratios] fused over separate, plain Triton (`tl`) probes with the same quantization function: bf16 GEMM, N = K = 4096, a 128-column tile per group: M = 16 1.033, M = 512 0.989, M = 8192 0.987; outputs bit-identical (probe kernels, not library kernels)
 - E23 [2026-11, gfx950 (MI355X), Triton 3.8.0, N=1, a Gluon probe dividing each value by its own scale s = fl32(max(amax, fl32(1e-10)) · fl32(1/448)), default `denormal-fp-math-f32` (`ieee`); against fl32(fl64(x) / fl64(s)) on the host] the fourth form on 169.6M values (every bf16 |x| ≤ amax for amax in 31 binades, 100000 random fp32 groups of 128): 0 code mismatches for nonzero x; 420471 quotients one ulp off, all where |x| < 2^-100 or the quotient < 2^-126; x = −0 gave +0, code 0x00 against 0x80; `gl.div_rn` 0 mismatches (probe kernels, not library kernels)
 - E24 [2026-11, gfx950 (MI355X), Triton 3.8.0, N=1, 64 input sets drawn from the op's input distributions at 32 rows, the library kernel and a copy without the attention's bf16 rounding before the gate] scales' relative L2 against a float64 reference without that rounding, the copy's over the library kernel's: geometric mean 0.849, lower on 62 of 64 sets; both passed the accuracy check on all 64 sets (Qwen3.5 gated attention with an fp8 group-quantized output, the kernel for 32 rows)
+- E25 [2026-12, gfx950 (MI355X), HIP 7.15 (AMD clang 23), N=1, probe kernels on one GPU, FP16_OVFL clear (`.amdhsa_fp16_overflow 0`, no setreg), bits read back] s = fl32(max(a, 1e-10) · fl32(1/448)) for every positive finite fp32 a: `v_rcp_f32` then `fma(fma(-s, r, 1), r, r)` equal to the compiler's IEEE `1.0f / s` for all a, which compiled to 11 VALU (`v_div_scale_f32` ×2, `v_rcp_f32`, 6 FMA/mul, `v_div_fmas_f32`, `v_div_fixup_f32`); a · r at most 448.00003 (one ulp over 448; 3,738,739 values of a over 448), at most 448 for every bf16 a (computed on CPU with IEEE division); `v_cvt_pk_fp8_f32` and `v_cvt_scalef32_pk_fp8_f32 …, 1.0` gave 0x7E/0xFE for ±448.00003, ±455, ±464 and 0x7F/0xFF for ±464.00003, ±470, ±480, ±1000
 - S10 triton-lang/triton@c01b677:python/triton/language/semantic.py:1243 `store` casts the value to the pointer's element type; float downcasts default to RTNE (:824-826); `maximum` is `maxnumf` unless `propagate_nan=ALL` (:383-390), and `gl.max` reduces with it (`python/triton/language/standard.py:177-191`); atomics default to `ACQUIRE_RELEASE` (:975) at `GPU` scope (:990); a Python scalar of no higher kind than the tensor takes the tensor's type, fp32 only for `/` and `%` on fp16 and bf16 (:73-79); bf16 with bf16 gives bf16 except for `/` and `%` (:98-102); `sum` widens only integers narrower than 32 bits (`standard.py:270-281`, applied at :289-292)
 - S22 triton-lang/triton@c01b677:third_party/amd/lib/TritonAMDGPUToLLVM/ElementwiseOpToLLVM.cpp:451 `ClampFOp` → `v_med3`, a NaN select only for `PropagateNan::ALL` (:453-458); `adjustModeRegister` sets MODE bit 23 (fp16_ovfl) at the entry of a function marked by an fp8 cast (:487-496); `arith.divf` → LLVM `fdiv` (:74), `div_rn` too (:511); `gl.exp` → `llvm.exp2.f32(x · log2e)` (:277-283); `gl.exp2` → `llvm.amdgcn.exp2.f32` under FTZ (:312-313); `gl.rsqrt` → `llvm.amdgcn.rsq.f32` (:346); `gl.sqrt` → `llvm.amdgcn.sqrt.f32` without refinement (:387-417)
 - S23 hardware/gfx950/cdna4/ch12_11_vop3a_vop3b_instructions.md:2717 V_MED3_F32 returns `v_min3_f32` of its operands when one is NaN (:2717-2718), V_MIN3_F32 being `v_min_f32(v_min_f32(S0, S1), S2)` (:2655); V_CVT_SCALEF32_PK_FP4_F32 converts two values, round to nearest even, into one byte chosen by OPSEL[3:2], "Other destination bits are preserved" (:3915-3927)
