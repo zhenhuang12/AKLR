@@ -303,6 +303,7 @@ def test_results_write_what_each_completed_campaign_returned_and_index_every_run
         "70": [f"Pod {pod}"],
         "71": ["Set up job", f"Pod {pod}"],
         "74": ["Pod ", "Pod a); x"],
+        "75": [f"Pod {pod}"],
     }
     fake.state["artifacts"] = {"70": ["campaign"], "73": ["other", "campaign"]}
     fake.state["zips"] = {
@@ -314,8 +315,8 @@ def test_results_write_what_each_completed_campaign_returned_and_index_every_run
     assert done.returncode == 0, done.stderr
     index = json.loads((out / "index.json").read_text())["campaigns"]
     assert sorted(index) == ["70", "71", "72", "73", "74", "75"]
-    assert index["71"]["pod"] == f"https://safe.example/training/detail?id={pod}"
-    assert [index[name]["pod"] for name in ("70", "74", "75")] == [None, None, None]
+    assert index["70"]["pod"] == index["71"]["pod"] == f"https://safe.example/training/detail?id={pod}"
+    assert [index[name]["pod"] for name in ("72", "74", "75")] == [None, None, None]
     assert index["70"]["returned"] == ["result.json", "changes.patch", "log_tail.txt"]
     assert (index["70"]["issue"], index["70"]["conclusion"], index["70"]["failed"]) == ("5", "success", None)
     assert sorted(path.name for path in (out / "70").iterdir()) == sorted(files)

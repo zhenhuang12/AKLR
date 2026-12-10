@@ -146,34 +146,36 @@ func TestThereAreNeverMorePodsThanMost(t *testing.T) {
 	}
 }
 
-func TestAPodThatEndedIsDeletedWithItsRunnerAndReplacedWhileItsJobWaits(t *testing.T) {
+func TestAPodThatEndedStaysOnSaFEWithoutItsRunnerAndIsReplacedWhileItsJobWaits(t *testing.T) {
 	b := newBench()
 	b.assigned(t, 1)
 	first := b.runners.registered[0]
 	b.pods.phase(first, "Failed")
 	b.assigned(t, 1)
-	if !reflect.DeepEqual(b.runners.removed, []string{first}) || !reflect.DeepEqual(b.pods.deleted, []string{first}) {
+	b.assigned(t, 1)
+	if !reflect.DeepEqual(b.runners.removed, []string{first}) || len(b.pods.deleted) != 0 {
 		t.Fatalf("removed %v, deleted %v", b.runners.removed, b.pods.deleted)
 	}
-	if len(b.pods.pods) != 1 || len(b.runners.registered) != 2 {
+	if len(b.pods.pods) != 2 || len(b.runners.registered) != 2 {
 		t.Fatalf("pods %v", b.pods.pods)
 	}
 }
 
-func TestAPodWhoseRunnerGitHubDoesNotRemoveStaysForTheNextPoll(t *testing.T) {
+func TestAnEndedPodWhoseRunnerGitHubDoesNotRemoveIsTriedAgainOnTheNextPoll(t *testing.T) {
 	b := newBench()
 	b.assigned(t, 1)
 	first := b.runners.registered[0]
 	b.pods.phase(first, "Succeeded")
 	b.runners.busy = map[string]bool{first: true}
 	b.assigned(t, 0)
-	if len(b.pods.deleted) != 0 {
-		t.Fatal("the pod is deleted though its runner is still on GitHub")
+	if len(b.runners.removed) != 0 {
+		t.Fatalf("removed %v", b.runners.removed)
 	}
 	b.runners.busy = nil
 	b.assigned(t, 0)
-	if !reflect.DeepEqual(b.pods.deleted, []string{first}) {
-		t.Fatalf("deleted %v", b.pods.deleted)
+	b.assigned(t, 0)
+	if !reflect.DeepEqual(b.runners.removed, []string{first}) {
+		t.Fatalf("removed %v", b.runners.removed)
 	}
 }
 

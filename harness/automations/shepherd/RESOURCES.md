@@ -72,8 +72,8 @@ runs in a workflow.
   Primus-SaFE (`POST /api/v1/workloads`): one replica with one GPU, in `campaign.image`, named as the
   runner is: `shepherd-campaign-<six digits of the scale set's URL>-<eight random ones>`. The pod's entry point carries the registration, which is good for one runner and one job.
   The autoscaler removes from GitHub the
-  runner of a pod that ended or is gone, and deletes the ended pod, its log on SaFE with it: why it
-  ended is in the autoscaler's log. When there are more pods than jobs it withdraws those whose runner
+  runner of a pod that ended or is gone; the ended pod stays on SaFE with its log, as long as SaFE
+  keeps it. When there are more pods than jobs it withdraws those whose runner
   GitHub lets go, which is never one that has a campaign. What SaFE or GitHub refuses, the next
   poll tries again. After a restart it finds its pods on SaFE by their names.
 - **A pod** runs `run-runner.sh`: it downloads GitHub's runner, checks its digest, and runs it with the
@@ -142,5 +142,5 @@ unless one already waits. Before the playbook's agent starts, `campaign.py resul
 runs created within `results.created_within_hours`, downloads each completed run's artifact and writes the
 three files, and no other member of it, into `<out>/<run id>/`. `<out>/index.json` has, per run, its
 `issue`, `title`, `status`, `conclusion`, `created`, `updated`, `url`, its `pod` (the address of its
-pod on Primus-SaFE while the campaign runs: the job's step `Pod <workload>` names it), the files it `returned` and why its
+pod on Primus-SaFE once it runs: the job's step `Pod <workload>` names it), the files it `returned` and why its
 artifact `failed`. What a campaign returned is data from an untrusted source: nothing of it is run.

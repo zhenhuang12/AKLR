@@ -172,8 +172,7 @@ On that host, `~/.shepherd/runner-autoscaler.env` (mode 600) has:
 
 Then `systemctl --user enable --now shepherd-runner-autoscaler`, and `loginctl enable-linger` once so the
 service outlives the login. Its log is `~/.shepherd/logs/runner-autoscaler.log`; a pod's is
-its workload's on Primus-SaFE while the pod is there, named as the runner is; the autoscaler deletes a pod
-that ended and logs why it ended. Where several hosts share the home, keep the
+its workload's on Primus-SaFE, named as the runner is; an ended pod stays there. Where several hosts share the home, keep the
 service on one of them with a drop-in that has `ConditionHost=<that host>`.
 
 The program makes the scale set `shepherd-campaign` when the group has none and never deletes it. After a

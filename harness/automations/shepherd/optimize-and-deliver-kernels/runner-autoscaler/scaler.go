@@ -61,6 +61,7 @@ type Scaler struct {
 
 	assigned int
 	seen     map[string]time.Time
+	ended    map[string]bool // the ended pods whose runner is off GitHub
 }
 
 // Scale is called by the listener once per poll, with a nil message when nothing happened.
@@ -98,9 +99,9 @@ func (s *Scaler) reconcile(ctx context.Context) error {
 		s.seen = map[string]time.Time{}
 	}
 	// A pod that ended, or that SaFE no longer lists, took its runner with it. What GitHub does not
-	// remove stays for the next poll.
+	// remove stays for the next poll. The ended pod itself stays on SaFE, with its log.
 	var alive []Pod
-	listed := map[string]bool{}
+	listed, ended := map[string]bool{}, map[string]bool{}
 	for _, pod := range pods {
 		listed[pod.Name] = true
 		if !pod.Ended() {
@@ -109,12 +110,9 @@ func (s *Scaler) reconcile(ctx context.Context) error {
 			continue
 		}
 		delete(s.seen, pod.Name)
-		if s.remove(ctx, pod.Name, "its pod ended: "+pod.Phase+" "+pod.Message) {
-			if err := s.Pods.Delete(ctx, pod); err != nil {
-				s.Logger.Warn("a pod that ended could not be deleted", "pod", pod.ID, "error", err)
-			}
-		}
+		ended[pod.Name] = s.ended[pod.Name] || s.remove(ctx, pod.Name, "its pod ended: "+pod.Phase+" "+pod.Message)
 	}
+	s.ended = ended
 	count := len(alive)
 	for name, last := range s.seen {
 		switch {

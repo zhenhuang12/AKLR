@@ -317,13 +317,12 @@ def returned(run, out, most, safe):
         "returned": [],
         "failed": None,
     }
+    if run.get("status") != "queued":
+        try:
+            record["pod"] = pod_of(run, safe)
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError):
+            pass
     if run.get("status") != "completed":
-        # The pod is deleted when its campaign ends, so only a campaign that runs has one to look at.
-        if run.get("status") == "in_progress":
-            try:
-                record["pod"] = pod_of(run, safe)
-            except (RuntimeError, OSError, ValueError, KeyError, TypeError):
-                pass
         return record
     try:
         artifacts = github(f"/actions/runs/{run['id']}/artifacts")["artifacts"]
