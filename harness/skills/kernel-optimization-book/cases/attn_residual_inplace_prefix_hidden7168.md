@@ -80,10 +80,13 @@ at 406–600 tokens `kernel_3.py` with its share path off (§ Counter-signals).
 - **3–125 tokens sit near the profiled-clock floor:** 4.08–9.89 µs stored *(field, E1)*, an empty kernel reads about
   4 µs ([pitfalls/profiled_timer_floor](../pitfalls/profiled_timer_floor.md)).
 - **Helpers rest on unmeasured placement and timing:** a helper helps only on the token's XCD and if its requests go out
-  first (the sleep leaves about 0.3 µs, by the docstring); nor what they gain up to
-  125 tokens is measured. In `kernel_2.py` token t's helper for row j is workgroup
+  first (the sleep leaves about 0.3 µs, by the docstring). With 2 rows, a norm weight and no addend, `kernel_1.py`'s
+  helper saved 2.4–4.4% at 8–66 tokens and nothing from 96 (192 workgroups, inside one round) *(field, E3)*.
+  In `kernel_2.py` token t's helper for row j is workgroup
   tokens × (j + 1) + t, on the token's XCD class only where that is a multiple of 8 (`../gemm/schedule_and_locality.md`
   §2).
+- **The mix's norm from the rows' Gram** (cross products exchanged with the scores, no second exchange) was 2.2–7.1%
+  slower at 30–120 tokens with 2 rows *(field, E3)*; it moves cross-product FMAs and swaps ahead of the first barrier.
 - **Host work per call:** a `torch.zeros` counter where the walk claims; `kernel_3.py`'s workspace and tag zeroing;
   untimed, and graph replays leave it out ([pitfalls/eager_call_host_time](../pitfalls/eager_call_host_time.md)).
 - **State in place:** each call adds the addend to `prefix` again and the bank write overwrites a row; whether the
@@ -105,6 +108,8 @@ at 406–600 tokens `kernel_3.py` with its share path off (§ Counter-signals).
 - **Mix and norm:** a multiply and an FMA per row by scalar weights; Z is not divided out:
   rsqrt(Σ(mix / Z)² / D + ε) / Z = rsqrt(Σmix² / D + ε·Z²). The mix's sum of squares is the second exchange.
 - **Overflow:** `kernel_1.py` re-sums on values scaled by 2⁻⁹⁶ past float32 max; the others scale exponentials by 2⁻⁴.
+  Its two mid-path branches with results, made one result-less branch after the norm's exchange that reloads the rows
+  (the SGLang page's `kernel_1.py`), took 0.5–2.1% less time, bitwise equal, same 65 VGPRs: small *(field, E3)*.
 - **Launch:** `fx.Pointer` with `amdgpu-kernarg-preload-count` 8; an empty asm uses the two scalars early so their
   `s_load` waits under the data loads ([patterns/launch_floor_small_m](../patterns/launch_floor_small_m.md)).
 
@@ -283,9 +288,10 @@ vLLM's Triton time over the kernel's, as stored with each kernel, one run per ke
 addend; 6.86–9.89 against
 5.26–5.67 with 7–8 rows. Not timed: any port, the bf16 files at 126–399 tokens but `kernel_1.py` at 130–240 (since
 the 2026-12 re-measure `kernel_5.py`'s text stores 1.347–1.81 there with 1–2 rows and no addend, in definitions this
-page does not count), the helper and walk thresholds as separate arms.
+page does not count), the walk threshold as a separate arm, the helper threshold but with 2 rows.
 
 ## Evidence
 
 - E1 [2026-12, gfx950 (MI355X), FlyDSL 0.4.2 or later as the kernels require (0.3.2 or later for the 24 kernels of 3–12 tokens; the version of the runs is not recorded), N=1, the speedup over the baseline and the kernel time stored with each of the 192 kernels, one run per kernel; the ruler's settings are not stored] hidden 7168, 8 bank rows, `score_eps` and `norm_eps` 1e-5 (0 where no norm weight), baseline vLLM's Triton kernel with its launch configuration; 3963 stored sizes, 267 below 1.05 and 162 below 1: 265 and 161 on the 14-wave helper design (253 and 161 at 130–240 tokens, 12 and 0 at 516–600 with 3 rows), two and one on the fp8 walk's first version; per design, size band and variant as in § Result and § Counter-signals; accuracy passed at every size
 - E2 [2026-12, gfx950 (MI355X), FlyDSL 0.4.2 or later (the version of the runs is not recorded), N=1, stored with two of the 34 kernels of `kernel_6.py`, one run per kernel] tokens: speedup (µs): 1 row, no addend 16: 1.657 (4.31); 120: 1.615 (4.61); 500: 1.431 (7.79); 1024: 1.576 (11.5); 2048: 0.96 (30.2); no row scored, addend and bank write 120: 1.133 (4.28); 500: 1.039 (8.3); accuracy passed at every size
+- E3 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=5, one call's kernel time from a kernel trace of CUDA-graph replays, L2 and MALL flushed by a 1 GiB read before each call, median over the calls; 5 rounds alternating the arms, median of the rounds] hidden 7168, 8 bank rows, 2 scored, norm weight, no addend, no bank write, eps 1e-5, random bf16 inputs. µs, `kernel_1.py` / with one result-less overflow branch / that without the helper: 8 tokens 3.744 / 3.664 / 3.756; 30: 3.668 / 3.592 / 3.756; 66: 3.748 / 3.728 / 3.888; 80: 3.860 / 3.812 / 3.864; 96: 4.032 / 4.000 / 3.976; 120: 4.160 / 4.108 / 4.104; all three bitwise equal; 65 VGPRs (52 + 13 AGPRs, 56 + 9) in both final ISAs. The one-branch form with the helper to 90 tokens / that with the Gram norm (outputs apart by at most 0.0039): 30: 3.624 / 3.860; 66: 3.776 / 4.044; 96: 3.944 / 4.064; 120: 4.096 / 4.188 (8 tokens: 3.876 / 3.792, spread 3.45–4.25). A separate run on the same ruler, 20 readings an arm, one run each, agreed in sign: 3.780 → 3.752, 4.124 → 3.944, 4.368 → 4.312 µs at 8, 66, 120 for the one branch; without the helper 3.824, 4.064, 4.231; the Gram norm slower at all 24 sizes from 8 to 120 tokens (3.946 against 3.752 at 8, 4.333 against 4.231 at 120)
