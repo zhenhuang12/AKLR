@@ -55,7 +55,8 @@ or `shepherd:done`.
 5. **Runners.** Nothing holds a GPU while no campaign needs one. The campaign's `runs-on` names a GitHub
    runner scale set; the runner autoscaler, a service, registers a one-time runner for each campaign that
    waits and starts a one-GPU pod on Primus-SaFE for it. The pod ends with its campaign. [`RESOURCES.md`](RESOURCES.md) says how.
-6. **Judge.** A campaign's run ends by starting a pass of the playbook (`workflow_dispatch`, as the App);
+6. **Judge.** A campaign's run starts a pass of the playbook when its job has a pod (`workflow_dispatch`,
+   with the job's token) and when it ends (as the App);
    passes queue behind one another (`concurrency` with `queue: max`), and one also runs every hour while an
    issue is labeled `shepherd:running` (`schedule` with `skip-if-no-match`). Before its agent starts, a step
    runs `campaign.py results`, which downloads the artifacts of the campaigns of the last days to
@@ -103,7 +104,7 @@ Give the repository the runner (see [The runner](#the-runner)), the issue label 
 labels `shepherd-pr` (every shepherd kernel pull request carries it; `push-to-pull-request-branch` pushes only
 to a pull request with it) and `ci:gpu`, and a GitHub App installed on it with issues, pull requests, contents
 and actions write. Safe outputs act as the App, and the playbooks let its bot `aklr-shepherd[bot]` start them
-(`on.bots`). The repository must be readable without credentials: a campaign clones it anonymously over https.
+(`on.bots`); `optimize-and-deliver-kernels` also lets `github-actions[bot]`, which is who a job's own token is. The repository must be readable without credentials: a campaign clones it anonymously over https.
 Then:
 
 - **Secrets.** `SHEPHERD_LLM_API_KEY` (the model gateway's subscription key, for the workflows' agents and
