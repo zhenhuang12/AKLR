@@ -160,8 +160,8 @@
         "n_tokens": 1
       },
       "accuracy": "passed",
-      "speedup": 3.765,
-      "microseconds": 9.54
+      "speedup": 3.759,
+      "microseconds": 9.61
     }
   ],
   "layout_variants": {

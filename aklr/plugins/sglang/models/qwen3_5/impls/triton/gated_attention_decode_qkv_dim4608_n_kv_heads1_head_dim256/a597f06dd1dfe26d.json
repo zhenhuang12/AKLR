@@ -206,7 +206,7 @@
         "scale": 0.0625
       },
       "accuracy": "passed",
-      "speedup": 2.37,
+      "speedup": 2.362,
       "microseconds": 10.3
     }
   ],

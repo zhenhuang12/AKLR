@@ -125,7 +125,7 @@
       },
       "accuracy": "passed",
       "speedup": 1.068,
-      "microseconds": 11.2
+      "microseconds": 11.3
     }
   ],
   "layout_variants": {
