@@ -8,6 +8,7 @@ gens: [gfx950]
 flydsl: 0.3.2
 basis: "measured N=3 where E4–E10 are cited (flushed graph timer, rerun on a second GPU); the rest rests on the pages its S lines cite"
 sources:
+  - cases/attn_residual_inplace_prefix_hidden7168.md
   - cases/bf16_n6144_k16384_counter_fold.md
 ---
 
@@ -73,6 +74,11 @@ sources:
 
 - **An idle-device ruler.** A single-shape tuner on an idle GPU overvalues split-K when the real step keeps the CUs
   it would borrow busy (S15) *(field, E3)*; measure CU-fill levers under the real load mix.
+- **An idle-CU workgroup warming a worker's rows into L2 goes on the worker's XCD:** helper j of worker t at id
+  S · (j + 1) + t, S the worker count rounded up to 8 (`../gemm/schedule_and_locality.md` §2) *(field, E11)*.
+- **Workers reach their own path through one branch:** helper-role arithmetic ahead of the workers' first loads cost
+  1.6–3.0% on an attention-residual kernel of about 5 µs, against one `id ≥ workers` test with the dispatch inside
+  *(field, E11)* ([cases/attn_residual_inplace_prefix_hidden7168](../cases/attn_residual_inplace_prefix_hidden7168.md)).
 
 ## Evidence
 
@@ -84,6 +90,7 @@ sources:
 - E8 [2026-11, gfx950 (MI355X), Triton 3.8.0, N=3, flushed graph timer, rerun on a second GPU] zeroing + fp32 atomics + cast against fp32 partials + one fold launch, µs: 8×64×8192 split 16 12.95 / 8.59; 8×1024×1536 split 4 12.51 / 8.77 (split 1 9.75); 8×6144×16384 split 2 65.01 / 61.33, split 4 55.64 / 51.54; 64×512×512 split 4 12.60 / 8.67; 64×3584×512 split 2 13.84 / 9.12; 128×4096×4096 split 2 34.94 / 28.99; 256×4096×4096 split 2 39.80 / 32.08 (Triton bf16 split-K GEMM, 16×64×128 tiles at m 8, 64×64×64 above) check: checks/patterns__low_cu_utilization__03_candidate_techniques/check_1.py
 - E9 [2026-11, gfx950 (MI355X), Triton 3.8.0, N=3, flushed graph timer, rerun on a second GPU] split 1 / split s time with a fold launch at m = 8: 8×64×8192 (1 tile) split 16 5.05 (43.41 against 8.59 µs); 8×6144×16384 (96 tiles, split 1 reading B at 2.11 TB/s) split 2 1.559 (95.59 against 61.33 µs), split 4 1.854 (51.54 µs) (Triton bf16 split-K GEMM, 16×64×128 tiles) check: checks/patterns__low_cu_utilization__03_candidate_techniques/check_1.py
 - E10 [2026-11, gfx950 (MI355X), Triton 3.8.0, N=3, flushed graph timer, rerun on a second GPU] split 1 / split s time on short K, fold launch and zeroing + atomics + cast: 8×1024×1536 split 4 (3 K steps per split) 1.118 and 0.782; 64×512×512 split 4 (2 K steps) 0.803 and 0.549 (split 1 6.92 µs); 64×3584×512 split 2 (4 K steps) 0.781 and 0.514 (split 1 7.10 µs) (Triton bf16 split-K GEMM, 16×64×128 tiles at m 8, 64×64×64 at m 64) check: checks/patterns__low_cu_utilization__03_candidate_techniques/check_1.py
+- E11 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1–2 per arm, per-kernel time over CUDA-graph replays with a 1 GiB read flushing L2 and MALL before each call, median of 20 readings after 3 warm-up calls, arms timed one after another in one session] one token a workgroup plus helper workgroups that load the token's rows into L2 and end, µs at 4 / 8 / 10 / 12 / 16 tokens: helper stride = token count (every helper on its token's XCD at 8 and 16 only) 4.88 / 4.90 / 5.21 / 5.03 / 4.90–4.93; stride rounded up to 8, the helper dispatch ahead of the token's path (about 40 scalar instructions before the token's code in the final ISA at 8 tokens) 4.84–4.85 / 4.97–4.98 / 5.00–5.02 / 4.93–4.94 / 5.00; the same behind one `id ≥ tokens` branch 4.76 / 4.85 / 4.92 / 4.85 / 4.85 (FlyDSL attention residual, fp8 out, hidden 7168, 5 bank rows with addend and norm weight)
 - S1 gemm/grid_pricing.md:68 tiles = ceil(M/tile_m) · ceil(N/tile_n) · split_k
 - S2 gemm/grid_pricing.md:71 last_round = tiles − (rounds − 1) · slots
 - S3 gemm/grid_pricing.md:69 slots = NCU · wg_per_cu; NCU = 256 on gfx950, query it

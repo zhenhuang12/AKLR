@@ -79,11 +79,14 @@ at 406–600 tokens `kernel_3.py` with its share path off (§ Counter-signals).
   8 rows, addend, no norm weight is `kernel_4.py`'s lowest: 1.155–1.315 at 1024–16384 *(field, E1)*.
 - **3–125 tokens sit near the profiled-clock floor:** 4.08–9.89 µs stored *(field, E1)*, an empty kernel reads about
   4 µs ([pitfalls/profiled_timer_floor](../pitfalls/profiled_timer_floor.md)).
-- **Helpers rest on unmeasured placement and timing:** a helper helps only on the token's XCD and if its requests go out
-  first (the sleep leaves about 0.3 µs, by the docstring); nor what they gain up to
-  125 tokens is measured. In `kernel_2.py` token t's helper for row j is workgroup
+- **Helpers pay on the token's XCD; whether their requests must go out first is unmeasured** (the sleep leaves about
+  0.3 µs, by the docstring), and what they gain up to 125 tokens is measured only below. In `kernel_2.py` token t's helper for row j is workgroup
   tokens × (j + 1) + t, on the token's XCD class only where that is a multiple of 8 (`../gemm/schedule_and_locality.md`
-  §2).
+  §2): with that stride rounded up to 8, fp8 with 5 rows read 5.21 → 5.00–5.02 µs at 10 tokens and 5.03 → 4.93–4.94 at
+  12, while 8 and 16 (already multiples) lost 0.07 to the helper dispatch placed ahead of the token's path; with that
+  dispatch behind the token's one `id ≥ tokens` branch, 4.92 and 4.85 *(field, E3)*.
+- **fp8 at 64 tokens runs no helper** (a helper a row passes the 256 CUs): two helpers a token warming 3–4 rows each,
+  plus the weight-row helpers, took 6.30 → 5.31 µs with 5 rows; one helper warming all 7 rows, with them, 5.76 *(field, E3)*.
 - **Host work per call:** a `torch.zeros` counter where the walk claims; `kernel_3.py`'s workspace and tag zeroing;
   untimed, and graph replays leave it out ([pitfalls/eager_call_host_time](../pitfalls/eager_call_host_time.md)).
 - **State in place:** each call adds the addend to `prefix` again and the bank write overwrites a row; whether the
@@ -289,3 +292,4 @@ page does not count), the helper and walk thresholds as separate arms.
 
 - E1 [2026-12, gfx950 (MI355X), FlyDSL 0.4.2 or later as the kernels require (0.3.2 or later for the 24 kernels of 3–12 tokens; the version of the runs is not recorded), N=1, the speedup over the baseline and the kernel time stored with each of the 192 kernels, one run per kernel; the ruler's settings are not stored] hidden 7168, 8 bank rows, `score_eps` and `norm_eps` 1e-5 (0 where no norm weight), baseline vLLM's Triton kernel with its launch configuration; 3963 stored sizes, 267 below 1.05 and 162 below 1: 265 and 161 on the 14-wave helper design (253 and 161 at 130–240 tokens, 12 and 0 at 516–600 with 3 rows), two and one on the fp8 walk's first version; per design, size band and variant as in § Result and § Counter-signals; accuracy passed at every size
 - E2 [2026-12, gfx950 (MI355X), FlyDSL 0.4.2 or later (the version of the runs is not recorded), N=1, stored with two of the 34 kernels of `kernel_6.py`, one run per kernel] tokens: speedup (µs): 1 row, no addend 16: 1.657 (4.31); 120: 1.615 (4.61); 500: 1.431 (7.79); 1024: 1.576 (11.5); 2048: 0.96 (30.2); no row scored, addend and bank write 120: 1.133 (4.28); 500: 1.039 (8.3); accuracy passed at every size
+- E3 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1–2 per arm, per-kernel time over CUDA-graph replays with a 1 GiB read flushing L2 and MALL before each call, median of 20 readings after 3 warm-up calls, arms timed one after another in one session; no test case] `kernel_2.py`, fp8 out, 5 rows scored, addend, norm weight, no bank write, µs at 4 / 8 / 10 / 12 / 16 / 64 tokens: as copied 4.88 / 4.89–4.90 / 5.21–5.22 / 5.03–5.04 / 4.90–4.93 / 6.30–6.31; helper stride rounded up to a multiple of 8, the helper dispatch ahead of the token's path 4.84–4.85 / 4.97–4.98 / 5.00–5.02 / 4.93–4.94 / 5.00; helper stride rounded up to a multiple of 8 and the helper dispatch behind the token's one `id ≥ tokens` branch 4.76 / 4.85 / 4.92 / 4.85 / 4.85; at 64 tokens one helper a token warming its 5 bank rows, prefix and addend, plus 24 weight-row helpers, 5.76; two helpers a token (bank rows 4, 3, 2 and the prefix; 1, 0 and the addend) 5.75–5.79, with the 24 weight-row helpers (grid 216) 5.31–5.33; the kept builds passed the bitwise output check
