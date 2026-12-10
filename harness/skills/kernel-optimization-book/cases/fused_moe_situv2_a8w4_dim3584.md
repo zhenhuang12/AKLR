@@ -242,7 +242,7 @@ size is in E1 and E2.
 | E4; E5 | 9397, 16384 | 1.415, 1.335; 1.391, 1.314 | 726.0, 1130.0; 743.0, 1140.0 |
 
 At 16384 tokens the book's own timing read 1.417 and 1.375 for the two shapes, on another build and ruler
-(`../moe/INDEX.md` § Bottleneck by regime). Not timed: any launch alone; the fold against a sort launch; the atomic stage 2 against the reduce at one size; one
+(`../moe/INDEX.md` § Bottleneck by regime). T4 with an atomic stage 2: `../moe/grouped_sorted_tokens.md` § Unverified records. Not timed: any launch alone; the fold against a sort launch; one
 driver's row at another driver's sizes.
 
 ## Evidence
