@@ -51,9 +51,10 @@ or `shepherd:done`.
    script in a clone with no model access. The job keeps `result.json`, the log tail and the patch of the
    campaign's commits as the run's artifact. A campaign may carry `start_from`, its target's branch
    `shepherd/<issue>-<slug>`: it starts from that branch's tip and returns only what it adds.
-5. **Node.** Nothing holds a node while no campaign needs one. After each pass, the playbook's job `node`
-   asks Spur for a node when a campaign waits for a runner; the node registers a runner per GPU, a new one
-   after each campaign, and leaves when it is idle. [`RESOURCES.md`](RESOURCES.md) says how.
+5. **Runners.** Nothing holds a node while no campaign needs one. After each pass, the playbook's job
+   `runners` registers a one-time runner for each campaign that waits and asks Spur for a node when none
+   takes them; the node runs one runner per GPU, a new one after each campaign, and leaves when it is idle.
+   [`RESOURCES.md`](RESOURCES.md) says how.
 6. **Judge.** A campaign's run ends by starting a pass of the playbook (`workflow_dispatch`, as the App);
    passes queue behind one another (`concurrency` with `queue: max`), and one also runs every hour while an
    issue is labeled `shepherd:running` (`schedule` with `skip-if-no-match`). Before its agent starts, a step
@@ -70,8 +71,8 @@ or `shepherd:done`.
    more could still pay.
 
 The agents hold no key and write only through gh-aw safe outputs. The Spur key is only in the playbook's job
-`node`, and opens one command on the login node. The credential that registers runners stays on Spur, with
-the account that runs the node. A campaign's container gets the model gateway's key and nothing of GitHub
+`runners`, and opens one command on the login node. The token that registers runners is made in that job
+and stays there: Spur gets registrations, each good for one job. A campaign's container gets the model gateway's key and nothing of GitHub
 or Spur.
 
 ## When it stops
@@ -89,7 +90,7 @@ label: to go on, fix the cause or edit the issue, then label it again.
 |---|---|
 | [`workflows/`](workflows) | The foreman and the two playbooks, compiled to `.github/workflows/`. `shared/shepherd.md` is the engine, tools, App and the request's file, all three import it; `shared/output-style.md` is how they comment. |
 | [`RESOURCES.md`](RESOURCES.md) | The node, the campaign's image and the limits `campaign.py` checks; how a campaign runs and what it returns. |
-| [`optimize-and-deliver-kernels/`](optimize-and-deliver-kernels) | The kernel playbook's own code: `campaign.py` (checks a campaign, fetches what campaigns returned), `campaign/` (what a campaign runs in its container, with its agent's prompt `campaign.md`) and `node/` (the gate on Spur's login node and the node's runner loop). |
+| [`optimize-and-deliver-kernels/`](optimize-and-deliver-kernels) | The kernel playbook's own code: `campaign.py` (checks a campaign, fetches what campaigns returned), `campaign/` (what a campaign runs in its container, with its agent's prompt `campaign.md`) and `spur-runners/` (one-time runners for the campaigns on Spur nodes: `register.py` and `provision.py` register them and ask for a node, `run-node.sh` and `run-card.sh` run them on it). |
 | `.github/workflows/shepherd-campaign.yml` | The campaign's workflow, written by hand: it has no agent of gh-aw's. |
 | [`compile_workflows.sh`](compile_workflows.sh) | Compiles the workflows. |
 
@@ -104,16 +105,21 @@ Then:
 
 - **Secrets.** `SHEPHERD_LLM_API_KEY` (the model gateway's subscription key, for the workflows' agents and
   the campaigns), `SHEPHERD_APP_PRIVATE_KEY`, and `SHEPHERD_SPUR_SSH_KEY`, the private key the playbook's
-  job `node` reaches Spur's login node with.
+  job `runners` reaches Spur's login node with.
 - **Variables.** `SHEPHERD_APP_ID`, `SHEPHERD_LLM_MODEL`, `SHEPHERD_LLM_BASE_URL` (the model gateway's URL
-  for a campaign), `SHEPHERD_SPUR_HOST` (`<user>@<login node>`) and `SHEPHERD_SPUR_KNOWN_HOSTS` (the login
-  node's host key, as a `known_hosts` line).
-- **Spur.** In the account's home on the login node, which the nodes share: `~/.shepherd/spur_gate.py` and
-  `~/.shepherd/node.sh`, copies of the files in `optimize-and-deliver-kernels/node/`, copied again after a
-  change to them, when no node job runs (a node reads `node.sh` from this home while it runs); the key's line in `~/.ssh/authorized_keys`, limited to the gate
-  (`from="<the runner's address>",command="python3 $HOME/.shepherd/spur_gate.py",restrict`); and `gh` logged
-  in as an account that administers the repository, since registering a runner needs that. A node needs
-  `docker`, `gh`, `curl`, `tar` and `python3`, and must reach GitHub, the image's registry and the model
+  for a campaign), `SHEPHERD_SPUR_HOST` (`<user>@<login node>`), `SHEPHERD_SPUR_KNOWN_HOSTS` (the login
+  node's host key, as a `known_hosts` line) and `SHEPHERD_RUNNER_GROUP` (the organization's runner group
+  for the campaigns' runners; leave it unset on a personal fork).
+- **The App's permission to register runners.** With `SHEPHERD_RUNNER_GROUP`: the organization permission
+  "Self-hosted runners: write", and a runner group of that name limited to this repository and to
+  `shepherd-campaign.yml@refs/heads/main`. Without it: the repository permission "Administration: write".
+- **Spur.** In the account's home on the login node, which the nodes share: `~/.shepherd/provision.py`,
+  `~/.shepherd/run-node.sh` and `~/.shepherd/run-card.sh`, copies of the files in
+  `optimize-and-deliver-kernels/spur-runners/`, copied again after a change to them, when no node job runs
+  (a node reads the scripts from this home while it runs); and the key's line in `~/.ssh/authorized_keys`,
+  limited to that one command
+  (`from="<the runner's address>",command="python3 $HOME/.shepherd/provision.py",restrict`). The account
+  keeps no GitHub login on Spur. A node needs `docker`, `curl` and `tar`, and must reach GitHub, the image's registry and the model
   gateway.
 - **The image** (`campaign.image`) has `git`, `curl` and `python3`.
 - **Nothing running.** Merge a change to the shepherd when no campaign is `queued` or `in_progress` and no

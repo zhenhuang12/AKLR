@@ -120,8 +120,10 @@ def test_the_shepherds_own_code_is_the_campaign_and_its_node():
         "optimize-and-deliver-kernels/campaign/entrypoint.sh",
         "optimize-and-deliver-kernels/campaign/retry.sh",
         "optimize-and-deliver-kernels/campaign/run_campaign.sh",
-        "optimize-and-deliver-kernels/node/node.sh",
-        "optimize-and-deliver-kernels/node/spur_gate.py",
+        "optimize-and-deliver-kernels/spur-runners/provision.py",
+        "optimize-and-deliver-kernels/spur-runners/register.py",
+        "optimize-and-deliver-kernels/spur-runners/run-card.sh",
+        "optimize-and-deliver-kernels/spur-runners/run-node.sh",
     ]
     assert not (SHEPHERD / "scripts").exists()
 
@@ -131,8 +133,8 @@ def test_the_agent_writes_nothing_itself_and_holds_no_key_of_spur(path):
     jobs = compiled(path.stem)["jobs"]
     assert set(jobs["agent"]["permissions"].values()) == {"read"}
     for name, job in jobs.items():
-        if "SHEPHERD_SPUR_SSH_KEY" in json.dumps(job):
-            assert (path.stem, name) == (PLAYBOOK, "node")
+        if "SHEPHERD_SPUR_SSH_KEY" in json.dumps(job) or "self-hosted-runners" in json.dumps(job):
+            assert (path.stem, name) == (PLAYBOOK, "runners")
     for step in jobs["agent"]["steps"]:
         if step.get("name") == RESULTS:
             assert path.stem == PLAYBOOK
@@ -255,20 +257,27 @@ def test_a_pass_that_a_campaign_wakes_queues_behind_the_running_one():
     }
 
 
-def test_the_playbook_asks_spur_for_a_node_after_its_agent_and_only_while_a_campaign_waits():
-    node = compiled(PLAYBOOK)["jobs"]["node"]
-    assert "safe_outputs" in node["needs"] and node["runs-on"] == "aklr-shepherd"
-    assert node["permissions"] == {"actions": "read", "contents": "read"}
-    names = [step.get("name") for step in node["steps"]]
-    checkout = next(step for step in node["steps"] if "actions/checkout" in step.get("uses", ""))
-    assert names.index("Start from an empty workspace") < node["steps"].index(checkout)
+def test_the_playbook_registers_runners_after_its_agent_with_a_token_made_in_that_job():
+    job = compiled(PLAYBOOK)["jobs"]["runners"]
+    assert "safe_outputs" in job["needs"] and job["runs-on"] == "aklr-shepherd"
+    assert job["permissions"] == {"actions": "read", "contents": "read"}
+    names = [step.get("name") for step in job["steps"]]
+    checkout = next(step for step in job["steps"] if "actions/checkout" in step.get("uses", ""))
+    assert names.index("Start from an empty workspace") < job["steps"].index(checkout)
     assert checkout["with"] == {"ref": "main", "persist-credentials": False}
-    (ask,) = [step for step in node["steps"] if "SHEPHERD_SPUR_SSH_KEY" in json.dumps(step)]
-    assert f"workflows/{CAMPAIGN}.yml/runs" in ask["run"] and "[[ $waiting -gt 0 ]] || exit 0" in ask["run"]
-    assert "StrictHostKeyChecking=yes" in ask["run"] and ask["run"].rstrip().splitlines()[
-        -1
-    ].lstrip().startswith('"$SHEPHERD_SPUR_HOST" node')
-    assert "SHEPHERD_SPUR_SSH_KEY" not in ask["run"].replace('"$SHEPHERD_SPUR_SSH_KEY" >', "")
+    tokens = {step["id"]: step for step in job["steps"] if "create-github-app-token" in step.get("uses", "")}
+    assert tokens["organization"]["if"] == "vars.SHEPHERD_RUNNER_GROUP != ''"
+    assert tokens["organization"]["with"]["permission-organization-self-hosted-runners"] == "write"
+    assert tokens["repository"]["if"] == "vars.SHEPHERD_RUNNER_GROUP == ''"
+    assert tokens["repository"]["with"]["permission-administration"] == "write"
+    (register,) = [step for step in job["steps"] if "SHEPHERD_SPUR_SSH_KEY" in json.dumps(step)]
+    assert register["env"]["SHEPHERD_RUNNER_TOKEN"] == (
+        "${{ steps.organization.outputs.token || steps.repository.outputs.token }}"
+    )
+    assert register["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert 'register.py" harness/automations/shepherd/RESOURCES.md' in register["run"]
+    assert "SHEPHERD_SPUR_SSH_KEY" not in register["run"].replace('"$SHEPHERD_SPUR_SSH_KEY" >', "")
+    assert "SHEPHERD_RUNNER_TOKEN" not in register["run"]
 
 
 def test_a_campaign_runs_in_a_container_without_privileges_and_wakes_the_playbook():
