@@ -18,7 +18,7 @@ SCHEMA = "aklr/plugins/aiter/provider/gemm/impls/flydsl/name/abc.json"
 IMAGE = "registry.example/aiter@sha256:" + "a" * 64
 TOKEN = "github-token"
 CONFIG = {
-    "node": {},
+    "runner": {},
     "campaign": {"image": IMAGE, "timeout_minutes": 480},
     "runtime": {
         "hyperloom_sha": "f" * 40,
@@ -338,6 +338,5 @@ def test_the_shepherds_configuration_has_every_key_the_scripts_read():
     config = json.loads(text.removeprefix("---\n").split("\n---\n", 1)[0])
     for section, keys in CONFIG.items():
         assert set(keys) <= set(config[section]), section
-    node = config["node"]
-    assert node["accept_minutes"] + config["campaign"]["timeout_minutes"] + 10 <= node["minutes"]
+    assert config["campaign"]["timeout_minutes"] + 20 + 40 <= config["runner"]["timeout_minutes"]
     assert "@sha256:" in config["campaign"]["image"]

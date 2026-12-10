@@ -2,29 +2,31 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"reflect"
+	"sort"
 	"testing"
+	"time"
 
 	"github.com/actions/scaleset"
 )
 
 type fakeRunners struct {
-	registered int
+	registered []string
 	removed    []string
 	busy       map[string]bool
+	refuse     bool
 }
 
 func (f *fakeRunners) Register(_ context.Context, name string) (string, error) {
-	f.registered++
-	return "registration of " + name, nil
+	f.registered = append(f.registered, name)
+	return "registration", nil
 }
 
 func (f *fakeRunners) Remove(_ context.Context, name string) error {
-	if f.busy[name] {
+	if f.busy[name] || f.refuse {
 		return scaleset.JobStillRunningError
 	}
 	f.removed = append(f.removed, name)
@@ -38,35 +40,61 @@ func (f *fakeJobs) AcquireJobs(_ context.Context, ids []int64) ([]int64, error) 
 	return ids, nil
 }
 
-type fakeNodes struct {
-	jobs      []NodeJob
-	submitted int
+type fakePods struct {
+	pods    map[string]Pod
+	refuse  error
+	deleted []string
 }
 
-func (f *fakeNodes) Jobs() ([]NodeJob, error) { return f.jobs, nil }
-func (f *fakeNodes) Submit() (string, error) {
-	f.submitted++
-	return fmt.Sprint(900 + f.submitted), nil
+func (f *fakePods) List(context.Context) ([]Pod, error) {
+	var listed []Pod
+	for _, pod := range f.pods {
+		listed = append(listed, pod)
+	}
+	sort.Slice(listed, func(i, j int) bool { return listed[i].Name < listed[j].Name })
+	return listed, nil
+}
+
+func (f *fakePods) Start(_ context.Context, name, _ string) (Pod, error) {
+	if f.refuse != nil {
+		return Pod{}, f.refuse
+	}
+	pod := Pod{ID: fmt.Sprintf("%s-x%d", name, len(f.pods)), Name: name, Workspace: "w", Phase: "Pending"}
+	f.pods[name] = pod
+	return pod, nil
+}
+
+func (f *fakePods) Delete(_ context.Context, pod Pod) error {
+	f.deleted = append(f.deleted, pod.Name)
+	delete(f.pods, pod.Name)
+	return nil
+}
+
+func (f *fakePods) phase(name, phase string) {
+	pod := f.pods[name]
+	pod.Phase = phase
+	f.pods[name] = pod
 }
 
 type bench struct {
 	*Scaler
 	runners *fakeRunners
 	jobs    *fakeJobs
-	nodes   *fakeNodes
+	pods    *fakePods
+	clock   *clock
 }
 
-func newBench(t *testing.T, queue ...NodeJob) bench {
-	root := t.TempDir()
-	runners, jobs, nodes := &fakeRunners{}, &fakeJobs{}, &fakeNodes{jobs: queue}
+type clock struct{ now time.Time }
+
+func newBench() bench {
+	runners, jobs, pods := &fakeRunners{}, &fakeJobs{}, &fakePods{pods: map[string]Pod{}}
+	clock := &clock{now: time.Unix(1_800_000_000, 0)}
 	return bench{
 		Scaler: &Scaler{
-			Name: "shepherd-campaign", Runners: runners, Jobs: jobs, Nodes: nodes,
-			Node:    Node{Cards: 2, Count: 1, AcceptMinutes: 230},
-			Waiting: filepath.Join(root, "waiting"), Claimed: filepath.Join(root, "claimed"),
-			Logger: slog.New(slog.DiscardHandler),
+			Name: "shepherd-campaign", Runners: runners, Jobs: jobs, Pods: pods, Most: 3,
+			Logger: slog.New(slog.DiscardHandler), Now: func() time.Time { return clock.now },
 		},
-		runners: runners, jobs: jobs, nodes: nodes,
+		runners: runners, jobs: jobs, pods: pods, clock: clock,
 	}
 }
 
@@ -78,41 +106,24 @@ func (b bench) assigned(t *testing.T, count int) {
 	}
 }
 
-// claim does what a card does: it moves waiting registrations to the node job's folder.
-func (b bench) claim(t *testing.T, job string, count int) []string {
-	t.Helper()
-	folder := filepath.Join(b.Claimed, job)
-	if err := os.MkdirAll(folder, 0o700); err != nil {
-		t.Fatal(err)
+func TestEachAssignedJobGetsOnePodWithARunnerOfItsName(t *testing.T) {
+	b := newBench()
+	b.assigned(t, 2)
+	if len(b.pods.pods) != 2 || len(b.runners.registered) != 2 {
+		t.Fatalf("pods %v, registered %v", b.pods.pods, b.runners.registered)
 	}
-	taken := names(b.Waiting)[:count]
-	for _, name := range taken {
-		if err := os.Rename(filepath.Join(b.Waiting, name), filepath.Join(folder, name)); err != nil {
-			t.Fatal(err)
+	for _, name := range b.runners.registered {
+		if _, started := b.pods.pods[name]; !started {
+			t.Fatalf("no pod is named %s", name)
 		}
 	}
-	return taken
-}
-
-func TestAJobThatWaitsGetsARegistrationAndANode(t *testing.T) {
-	b := newBench(t)
-	b.assigned(t, 1)
-	waiting := names(b.Waiting)
-	if len(waiting) != 1 || b.nodes.submitted != 1 {
-		t.Fatalf("waiting %v, submitted %d", waiting, b.nodes.submitted)
-	}
-	text, _ := os.ReadFile(filepath.Join(b.Waiting, waiting[0]))
-	if string(text) != "registration of "+waiting[0] {
-		t.Fatalf("the file holds %q", text)
-	}
-	info, _ := os.Stat(filepath.Join(b.Waiting, waiting[0]))
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("the registration's mode is %v", info.Mode().Perm())
+	if err := b.Scale(context.Background(), nil); err != nil || len(b.pods.pods) != 2 {
+		t.Fatalf("a poll without news changed the pods: %v", b.pods.pods)
 	}
 }
 
 func TestTheJobsGitHubOffersAreAcquired(t *testing.T) {
-	b := newBench(t)
+	b := newBench()
 	message := &scaleset.RunnerScaleSetMessage{
 		Statistics:           &scaleset.RunnerScaleSetStatistic{},
 		JobAvailableMessages: []*scaleset.JobAvailable{{}, {}},
@@ -127,158 +138,130 @@ func TestTheJobsGitHubOffersAreAcquired(t *testing.T) {
 	}
 }
 
-func TestAPollWithoutNewsKeepsTheLastCount(t *testing.T) {
-	b := newBench(t, NodeJob{ID: "901", State: "PENDING"})
-	b.assigned(t, 2)
-	if err := b.Scale(context.Background(), nil); err != nil {
-		t.Fatal(err)
-	}
-	if len(names(b.Waiting)) != 2 || b.runners.registered != 2 {
-		t.Fatalf("waiting %v, registered %d", names(b.Waiting), b.runners.registered)
+func TestThereAreNeverMorePodsThanMost(t *testing.T) {
+	b := newBench()
+	b.assigned(t, 9)
+	if len(b.pods.pods) != 3 {
+		t.Fatalf("%d pods", len(b.pods.pods))
 	}
 }
 
-func TestANodeThatIsPendingIsNotAskedForTwice(t *testing.T) {
-	b := newBench(t, NodeJob{ID: "901", State: "PENDING"})
-	b.assigned(t, 2)
-	if b.nodes.submitted != 0 {
-		t.Fatalf("submitted %d", b.nodes.submitted)
-	}
-}
-
-func TestARunningNodeWithFreeCardsIsEnough(t *testing.T) {
-	b := newBench(t, NodeJob{ID: "901", State: "RUNNING", Minutes: 5})
+func TestAPodThatEndedIsDeletedWithItsRunnerAndReplacedWhileItsJobWaits(t *testing.T) {
+	b := newBench()
 	b.assigned(t, 1)
-	b.claim(t, "901", 1)
-	b.assigned(t, 2)
-	if b.nodes.submitted != 0 || len(names(b.Waiting)) != 1 {
-		t.Fatalf("submitted %d, waiting %v", b.nodes.submitted, names(b.Waiting))
-	}
-}
-
-func TestThereAreNeverMoreRunnersThanCards(t *testing.T) {
-	b := newBench(t, NodeJob{ID: "901", State: "RUNNING", Minutes: 5})
-	b.assigned(t, 5)
-	if len(names(b.Waiting)) != 2 || b.nodes.submitted != 0 {
-		t.Fatalf("waiting %v, submitted %d", names(b.Waiting), b.nodes.submitted)
-	}
-}
-
-func TestANodeThatTakesNoNewCampaignIsFollowedByAnother(t *testing.T) {
-	b := newBench(t, NodeJob{ID: "901", State: "RUNNING", Minutes: 230})
+	first := b.runners.registered[0]
+	b.pods.phase(first, "Failed")
 	b.assigned(t, 1)
-	if b.nodes.submitted != 1 {
-		t.Fatalf("submitted %d", b.nodes.submitted)
+	if !reflect.DeepEqual(b.runners.removed, []string{first}) || !reflect.DeepEqual(b.pods.deleted, []string{first}) {
+		t.Fatalf("removed %v, deleted %v", b.runners.removed, b.pods.deleted)
+	}
+	if len(b.pods.pods) != 1 || len(b.runners.registered) != 2 {
+		t.Fatalf("pods %v", b.pods.pods)
 	}
 }
 
-func TestARegistrationNoJobWaitsForIsWithdrawn(t *testing.T) {
-	b := newBench(t, NodeJob{ID: "901", State: "PENDING"})
-	b.assigned(t, 2)
-	waiting := names(b.Waiting)
+func TestAPodWhoseRunnerGitHubDoesNotRemoveStaysForTheNextPoll(t *testing.T) {
+	b := newBench()
 	b.assigned(t, 1)
-	if !reflect.DeepEqual(names(b.Waiting), waiting[:1]) || !reflect.DeepEqual(b.runners.removed, waiting[1:]) {
-		t.Fatalf("waiting %v, removed %v", names(b.Waiting), b.runners.removed)
-	}
-	if len(hidden(b.Waiting)) != 0 {
-		t.Fatalf("left behind %v", hidden(b.Waiting))
-	}
-}
-
-func TestAClaimedRegistrationIsNeverWithdrawn(t *testing.T) {
-	b := newBench(t, NodeJob{ID: "901", State: "RUNNING", Minutes: 5})
-	b.assigned(t, 2)
-	taken := b.claim(t, "901", 2)
+	first := b.runners.registered[0]
+	b.pods.phase(first, "Succeeded")
+	b.runners.busy = map[string]bool{first: true}
 	b.assigned(t, 0)
-	if !reflect.DeepEqual(names(filepath.Join(b.Claimed, "901")), taken) || len(b.runners.removed) != 0 {
-		t.Fatalf("claimed %v, removed %v", names(filepath.Join(b.Claimed, "901")), b.runners.removed)
-	}
-}
-
-func TestANodeThatIsGoneTakesItsRunnersWithIt(t *testing.T) {
-	b := newBench(t, NodeJob{ID: "901", State: "RUNNING", Minutes: 5})
-	b.assigned(t, 1)
-	taken := b.claim(t, "901", 1)
-	b.nodes.jobs = []NodeJob{{ID: "901", State: "COMPLETING"}}
-	b.assigned(t, 1)
-	if !reflect.DeepEqual(b.runners.removed, taken) {
-		t.Fatalf("removed %v, want %v", b.runners.removed, taken)
-	}
-	if _, err := os.Stat(filepath.Join(b.Claimed, "901")); !os.IsNotExist(err) {
-		t.Fatal("the folder of the node that is gone remains")
-	}
-	if len(names(b.Waiting)) != 1 || b.nodes.submitted != 1 {
-		t.Fatalf("waiting %v, submitted %d", names(b.Waiting), b.nodes.submitted)
-	}
-}
-
-func TestAHalfWrittenRegistrationIsRemoved(t *testing.T) {
-	b := newBench(t, NodeJob{ID: "901", State: "PENDING"})
-	os.MkdirAll(b.Waiting, 0o700)
-	os.WriteFile(filepath.Join(b.Waiting, ".shepherd-campaign-dead"), nil, 0o600)
-	b.assigned(t, 0)
-	if !reflect.DeepEqual(b.runners.removed, []string{"shepherd-campaign-dead"}) || len(hidden(b.Waiting)) != 0 {
-		t.Fatalf("removed %v, hidden %v", b.runners.removed, hidden(b.Waiting))
-	}
-}
-
-func TestCampaignsOnANodeThatTakesNoNewOneDoNotUseUpTheNext(t *testing.T) {
-	b := newBench(t, NodeJob{ID: "901", State: "RUNNING", Minutes: 5})
-	capacity := 0
-	b.Capacity = func(runners int) { capacity = runners }
-	b.assigned(t, 2)
-	taken := b.claim(t, "901", 2)
-	b.runners.busy = map[string]bool{taken[0]: true, taken[1]: true}
-	b.nodes.jobs[0].Minutes = 230
-	b.assigned(t, 3)
-	if len(names(b.Waiting)) != 1 || b.nodes.submitted != 1 || capacity != 4 {
-		t.Fatalf("waiting %v, submitted %d, capacity %d", names(b.Waiting), b.nodes.submitted, capacity)
-	}
-	if !reflect.DeepEqual(names(filepath.Join(b.Claimed, "901")), taken) {
-		t.Fatal("a busy runner's registration is gone")
-	}
-}
-
-func TestAnIdleRunnerOnANodeThatTakesNoNewCampaignIsRemoved(t *testing.T) {
-	b := newBench(t, NodeJob{ID: "901", State: "RUNNING", Minutes: 5})
-	b.assigned(t, 2)
-	taken := b.claim(t, "901", 2)
-	b.runners.busy = map[string]bool{taken[0]: true}
-	b.nodes.jobs[0].Minutes = 230
-	b.assigned(t, 1)
-	if !reflect.DeepEqual(names(filepath.Join(b.Claimed, "901")), taken[:1]) || !reflect.DeepEqual(b.runners.removed, taken[1:]) {
-		t.Fatalf("claimed %v, removed %v", names(filepath.Join(b.Claimed, "901")), b.runners.removed)
-	}
-}
-
-func TestARunnerThatEndedIsRemovedAndItsCardIsFree(t *testing.T) {
-	b := newBench(t, NodeJob{ID: "901", State: "RUNNING", Minutes: 5})
-	b.assigned(t, 1)
-	taken := b.claim(t, "901", 1)
-	folder := filepath.Join(b.Claimed, "901")
-	os.Rename(filepath.Join(folder, taken[0]), filepath.Join(folder, "."+taken[0]))
-	b.assigned(t, 1)
-	if !reflect.DeepEqual(b.runners.removed, taken) || len(hidden(folder)) != 0 || len(names(b.Waiting)) != 1 {
-		t.Fatalf("removed %v, hidden %v, waiting %v", b.runners.removed, hidden(folder), names(b.Waiting))
-	}
-	if b.nodes.submitted != 0 {
-		t.Fatal("a second node was asked for though a card is free")
-	}
-}
-
-func TestARunnerGitHubDoesNotRemoveKeepsItsFileForTheNextPoll(t *testing.T) {
-	b := newBench(t, NodeJob{ID: "901", State: "RUNNING", Minutes: 5})
-	b.assigned(t, 1)
-	taken := b.claim(t, "901", 1)
-	b.runners.busy = map[string]bool{taken[0]: true}
-	b.nodes.jobs = nil
-	b.assigned(t, 0)
-	if !reflect.DeepEqual(names(filepath.Join(b.Claimed, "901")), taken) {
-		t.Fatal("the registration of a runner that was not removed is gone")
+	if len(b.pods.deleted) != 0 {
+		t.Fatal("the pod is deleted though its runner is still on GitHub")
 	}
 	b.runners.busy = nil
 	b.assigned(t, 0)
-	if _, err := os.Stat(filepath.Join(b.Claimed, "901")); !os.IsNotExist(err) || !reflect.DeepEqual(b.runners.removed, taken) {
+	if !reflect.DeepEqual(b.pods.deleted, []string{first}) {
+		t.Fatalf("deleted %v", b.pods.deleted)
+	}
+}
+
+func TestAPodSaFENoLongerListsLosesItsRunnerOnceTheListHasSettled(t *testing.T) {
+	b := newBench()
+	b.assigned(t, 1)
+	first := b.runners.registered[0]
+	delete(b.pods.pods, first)
+	b.assigned(t, 1)
+	if len(b.runners.removed) != 0 || len(b.runners.registered) != 1 {
+		t.Fatalf("a list that lags lost the pod: removed %v, registered %v", b.runners.removed, b.runners.registered)
+	}
+	b.clock.now = b.clock.now.Add(settle)
+	b.runners.busy = map[string]bool{first: true}
+	b.assigned(t, 0)
+	b.runners.busy = nil
+	b.assigned(t, 0)
+	b.assigned(t, 0)
+	if !reflect.DeepEqual(b.runners.removed, []string{first}) {
 		t.Fatalf("removed %v", b.runners.removed)
+	}
+}
+
+func TestAPendingPodNoJobWaitsForIsWithdrawnAndOneWithACampaignIsLeft(t *testing.T) {
+	b := newBench()
+	b.assigned(t, 2)
+	running, pending := b.runners.registered[0], b.runners.registered[1]
+	b.pods.phase(running, "Running")
+	b.runners.busy = map[string]bool{running: true}
+	b.assigned(t, 1)
+	if !reflect.DeepEqual(b.pods.deleted, []string{pending}) || !reflect.DeepEqual(b.runners.removed, []string{pending}) {
+		t.Fatalf("deleted %v, removed %v", b.pods.deleted, b.runners.removed)
+	}
+	if _, left := b.pods.pods[running]; !left {
+		t.Fatal("the running pod is gone")
+	}
+}
+
+func TestWhenACampaignEndsItsPodGoesAndTheOneThatWaitsStays(t *testing.T) {
+	b := newBench()
+	b.assigned(t, 2)
+	running, pending := b.runners.registered[1], b.runners.registered[0]
+	b.pods.phase(running, "Running")
+	b.assigned(t, 1)
+	if !reflect.DeepEqual(b.pods.deleted, []string{running}) {
+		t.Fatalf("deleted %v, not the pod whose campaign ended, %s", b.pods.deleted, running)
+	}
+	if _, left := b.pods.pods[pending]; !left || len(b.runners.registered) != 2 {
+		t.Fatal("the pod that waits for a GPU was withdrawn or replaced")
+	}
+}
+
+func TestARunningPodWhoseRunnerIsIdleIsWithdrawnWhenNoJobWaits(t *testing.T) {
+	b := newBench()
+	b.assigned(t, 1)
+	idle := b.runners.registered[0]
+	b.pods.phase(idle, "Running")
+	b.assigned(t, 0)
+	if !reflect.DeepEqual(b.pods.deleted, []string{idle}) {
+		t.Fatalf("deleted %v", b.pods.deleted)
+	}
+}
+
+func TestAfterARestartThePodsOnSaFEAreCountedAndNotStartedAgain(t *testing.T) {
+	b := newBench()
+	b.assigned(t, 2)
+	again := newBench()
+	again.Pods, again.Runners = b.pods, b.runners
+	again.assigned(t, 2)
+	if len(b.pods.pods) != 2 || len(b.runners.registered) != 2 {
+		t.Fatalf("pods %v, registered %v", b.pods.pods, b.runners.registered)
+	}
+}
+
+func TestARunnerWhosePodSaFERefusesIsRemovedNowOrOnALaterPoll(t *testing.T) {
+	b := newBench()
+	b.pods.refuse = errors.New("no quota")
+	b.assigned(t, 1)
+	if !reflect.DeepEqual(b.runners.removed, b.runners.registered) || len(b.runners.registered) != 1 {
+		t.Fatalf("registered %v, removed %v", b.runners.registered, b.runners.removed)
+	}
+	b = newBench()
+	b.pods.refuse = errors.New("no answer")
+	b.runners.refuse = true
+	b.assigned(t, 1)
+	b.runners.refuse, b.pods.refuse = false, nil
+	b.assigned(t, 0)
+	if !reflect.DeepEqual(b.runners.removed, b.runners.registered[:1]) {
+		t.Fatalf("registered %v, removed %v", b.runners.registered, b.runners.removed)
 	}
 }

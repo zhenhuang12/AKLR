@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 DEADLINE=$(( $(date +%s) + ${TIMEOUT_MINUTES%.*} * 60 - 300 ))
-export L=/tmp/shepherd R=$B/run A=$B/clone
+export L=${L:-$B/tmp} R=$B/run A=$B/clone
 spec=$INPUT/spec.json
 mkdir -p "$R" "$L/tmp"
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }

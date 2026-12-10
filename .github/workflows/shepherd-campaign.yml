@@ -69,37 +69,60 @@ jobs:
           python3 -I "$CAMPAIGN/campaign.py" check
           --config harness/automations/shepherd/RESOURCES.md --out "$RUNNER_TEMP/campaign"
           | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Run it in a container without privileges
+      - name: Run it without privileges
         env:
           ANTHROPIC_API_KEY: ${{ secrets.SHEPHERD_LLM_API_KEY }}
           ANTHROPIC_BASE_URL: ${{ vars.SHEPHERD_LLM_BASE_URL }}
           NAME: shepherd-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           dir=$RUNNER_TEMP/campaign
-          image=$(sed -n 's/^SHEPHERD_IMAGE=//p' "$dir/container.env")
-          gids=()
-          for gid in $(stat -c %g /dev/kfd /dev/dri/renderD* /dev/dri/card* | sort -u); do
-            gids+=(--group-add "$gid")
-          done
-          docker create --name "$NAME" --label shepherd=campaign \
-            --security-opt no-new-privileges --cap-drop ALL \
-            --device /dev/kfd --device /dev/dri "${gids[@]}" --shm-size 16g \
-            --env-file "$dir/container.env" -e HIP_VISIBLE_DEVICES="${SHEPHERD_CARD:?}" \
-            -e ANTHROPIC_API_KEY -e ANTHROPIC_BASE_URL \
-            "$image" bash /campaign/entrypoint.sh > /dev/null
-          docker cp -q "$CAMPAIGN/campaign/." "$NAME:/campaign"
-          docker cp -q "$dir/spec.json" "$NAME:/campaign/spec.json"
+          left=$dir/left
+          mkdir -p "$dir/out" "$left"
           code=0
-          docker start -a "$NAME" || code=$?
-          mkdir -p "$dir/out" "$dir/left"
-          docker cp -q "$NAME:/out/." "$dir/left" || echo "::warning::the container left no result"
+          if command -v docker > /dev/null; then
+            image=$(sed -n 's/^SHEPHERD_IMAGE=//p' "$dir/container.env")
+            gids=()
+            for gid in $(stat -c %g /dev/kfd /dev/dri/renderD* /dev/dri/card* | sort -u); do
+              gids+=(--group-add "$gid")
+            done
+            docker create --name "$NAME" --label shepherd=campaign \
+              --security-opt no-new-privileges --cap-drop ALL \
+              --device /dev/kfd --device /dev/dri "${gids[@]}" --shm-size 16g \
+              --env-file "$dir/container.env" -e HIP_VISIBLE_DEVICES="${SHEPHERD_CARD:?}" \
+              -e ANTHROPIC_API_KEY -e ANTHROPIC_BASE_URL \
+              "$image" bash /campaign/entrypoint.sh > /dev/null
+            docker cp -q "$CAMPAIGN/campaign/." "$NAME:/campaign"
+            docker cp -q "$dir/spec.json" "$NAME:/campaign/spec.json"
+            docker start -a "$NAME" || code=$?
+            docker cp -q "$NAME:/out/." "$left" || echo "::warning::the container left no result"
+          else
+            # The runner's own pod is that container: one GPU, in the campaign's image. The campaign runs
+            # in it as a user without privileges, in a directory of its own: the runner's files and this
+            # job's token are root's and stay out of its reach.
+            gpus=$(find /dev/dri -name 'renderD*' | wc -l)
+            (( gpus == 1 )) || { echo "::error::the pod has $gpus GPUs, not one"; exit 1; }
+            work=$(mktemp -d /tmp/shepherd-campaign.XXXXXX)
+            left=$work/out
+            mkdir -p "$work/campaign" "$left"
+            cp -r "$CAMPAIGN/campaign/." "$work/campaign/"
+            cp "$dir/spec.json" "$work/campaign/spec.json"
+            chown -R 65534:65534 "$work"
+            while IFS= read -r line; do
+              if [[ $line == *=* ]]; then export "$line"; fi
+            done < "$dir/container.env"
+            groups=65534$(find /dev/kfd /dev/dri -type c -printf '%G\n' | sort -u | awk '$1 != 0 { printf ",%s", $1 }')
+            export HIP_VISIBLE_DEVICES=${HIP_VISIBLE_DEVICES:-0}
+            HOME=$work INPUT=$work/campaign OUTPUT=$left B=$work/b setpriv --reuid 65534 --regid 65534 \
+              --groups "$groups" --bounding-set -all --inh-caps -all --no-new-privs \
+              bash "$work/campaign/entrypoint.sh" || code=$?
+          fi
           for name in result.json changes.patch log_tail.txt; do
-            file=$dir/left/$name
+            file=$left/$name
             if [[ -f $file && ! -L $file ]] && (( $(stat -c %s "$file") <= 16 << 20 )); then
               mv "$file" "$dir/out/$name"
             fi
           done
-          rm -rf "$dir/left"
+          rm -rf "$left"
           exit "$code"
       - name: Remove the container
         if: always()

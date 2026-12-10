@@ -1,10 +1,12 @@
-// runner-autoscaler keeps one runner per waiting campaign on Spur nodes. It listens to a GitHub runner
-// scale set (github.com/actions/scaleset), registers a one-time runner for each job GitHub assigns to it,
-// and holds a node while runners wait for one. run-node.sh on the node starts the runners.
+// runner-autoscaler keeps one runner per waiting campaign, each in a pod of its own on Primus-SaFE. It
+// listens to a GitHub runner scale set (github.com/actions/scaleset), registers a one-time runner for each
+// job GitHub assigns to it, and starts a one-GPU pod that runs run-runner.sh with the registration.
 package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,7 +14,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,29 +23,34 @@ import (
 )
 
 func main() {
-	home, _ := os.UserHomeDir()
 	url := flag.String("url", "", "where the scale set is registered: https://github.com/<owner>/<repo> or https://github.com/<org>")
 	name := flag.String("name", "shepherd-campaign", "the scale set's name, which is the label of the campaign's runs-on")
 	group := flag.String("runner-group", scaleset.DefaultRunnerGroup, "the runner group of the scale set")
-	config := flag.String("config", "", "RESOURCES.md, whose front matter has the node")
-	root := flag.String("home", filepath.Join(home, ".shepherd"), "the folder the nodes share, with run-node.sh and the registrations")
+	config := flag.String("config", "", "RESOURCES.md, whose front matter has the runner and the campaign's image")
 	flag.Parse()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := run(ctx, logger, *url, *name, *group, *config, *root); err != nil && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, logger, *url, *name, *group, *config); err != nil && !errors.Is(err, context.Canceled) {
 		logger.Error("stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, logger *slog.Logger, url, name, group, config, root string) error {
+func run(ctx context.Context, logger *slog.Logger, url, name, group, config string) error {
 	if url == "" || config == "" {
 		return errors.New("-url and -config are required")
 	}
-	node, err := readNode(config)
+	runner, image, err := readConfig(config)
 	if err != nil {
 		return err
+	}
+	key, err := os.ReadFile(os.Getenv("SHEPHERD_SAFE_KEY_FILE"))
+	if err != nil {
+		return fmt.Errorf("SHEPHERD_SAFE_KEY_FILE: %w", err)
+	}
+	if strings.TrimSpace(string(key)) == "" {
+		return errors.New("SHEPHERD_SAFE_KEY_FILE is empty")
 	}
 	client, err := newClient(url)
 	if err != nil {
@@ -62,61 +68,66 @@ func run(ctx context.Context, logger *slog.Logger, url, name, group, config, roo
 	}
 	defer session.Close(context.Background())
 
-	capacity := node.Cards * node.Count
-	listening, err := listener.New(session, listener.Config{ScaleSetID: scaleSet.ID, MaxRunners: capacity, Logger: logger})
+	listening, err := listener.New(session, listener.Config{ScaleSetID: scaleSet.ID, MaxRunners: runner.MaxConcurrent, Logger: logger})
 	if err != nil {
 		return err
 	}
+	// Another repository's scale set of the same name may have pods in the same workspaces.
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimRight(url, "/"))))
+	prefix := name + "-" + hex.EncodeToString(sum[:3])
 	scaler := &Scaler{
-		Name:     name,
-		Runners:  scaleSetRunners{client: client, scaleSetID: scaleSet.ID},
-		Jobs:     session,
-		Nodes:    &Spur{Node: node, Root: root},
-		Node:     node,
-		Waiting:  filepath.Join(root, "registrations", "waiting"),
-		Claimed:  filepath.Join(root, "registrations", "claimed"),
-		Capacity: listening.SetMaxRunners,
-		Logger:   logger,
+		Name:    prefix,
+		Runners: scaleSetRunners{client: client, scaleSetID: scaleSet.ID},
+		Jobs:    session,
+		Pods:    &SaFE{Runner: runner, Image: image, Key: strings.TrimSpace(string(key)), Name: prefix},
+		Most:    runner.MaxConcurrent,
+		Logger:  logger,
 	}
-	logger.Info("listening", "scaleSet", name, "id", scaleSet.ID, "runnerGroup", group, "capacity", capacity)
+	logger.Info("listening", "scaleSet", name, "pods", prefix+"-*", "id", scaleSet.ID, "runnerGroup", group, "most", runner.MaxConcurrent)
 	return listening.Run(ctx, scaler)
 }
 
-// Node is RESOURCES.md's node: what Spur is asked for, and how long a node takes campaigns.
-type Node struct {
-	Account       string `json:"account"`
-	QOS           string `json:"qos"`
-	Partition     string `json:"partition"`
-	GPUs          string `json:"gpus"`
-	Cards         int    `json:"cards"`
-	CPUs          int    `json:"cpus"`
-	Memory        string `json:"memory"`
-	Minutes       int    `json:"minutes"`
-	AcceptMinutes int    `json:"accept_minutes"`
-	IdleMinutes   int    `json:"idle_minutes"`
-	Count         int    `json:"count"`
+// Runner is RESOURCES.md's runner: where on SaFE a runner's pod is asked for, and how large it is.
+type Runner struct {
+	URL              string   `json:"url"`
+	Workspaces       []string `json:"workspaces"`
+	Kind             string   `json:"kind"`
+	MaxConcurrent    int      `json:"max_concurrent"`
+	CPU              string   `json:"cpu"`
+	Memory           string   `json:"memory"`
+	SharedMemory     string   `json:"sharedMemory"`
+	EphemeralStorage string   `json:"ephemeralStorage"`
+	TimeoutMinutes   int      `json:"timeout_minutes"`
 }
 
-func readNode(path string) (Node, error) {
+func readConfig(path string) (Runner, string, error) {
 	var config struct {
-		Node Node `json:"node"`
+		Runner   Runner `json:"runner"`
+		Campaign struct {
+			Image string `json:"image"`
+		} `json:"campaign"`
 	}
 	text, err := os.ReadFile(path)
 	if err != nil {
-		return Node{}, err
+		return Runner{}, "", err
 	}
 	front, _, found := strings.Cut(strings.TrimPrefix(string(text), "---\n"), "\n---\n")
 	if !found {
-		return Node{}, fmt.Errorf("%s has no front matter", path)
+		return Runner{}, "", fmt.Errorf("%s has no front matter", path)
 	}
 	if err := json.Unmarshal([]byte(front), &config); err != nil {
-		return Node{}, fmt.Errorf("%s: %w", path, err)
+		return Runner{}, "", fmt.Errorf("%s: %w", path, err)
 	}
-	node := config.Node
-	if node.Cards < 1 || node.Count < 1 || node.Minutes < 1 || node.AcceptMinutes < 1 || node.IdleMinutes < 1 || node.CPUs < 1 {
-		return Node{}, fmt.Errorf("%s: node needs cards, count, cpus, minutes, accept_minutes and idle_minutes", path)
+	runner := config.Runner
+	if !strings.HasPrefix(runner.URL, "https://") || len(runner.Workspaces) == 0 || runner.Kind == "" ||
+		runner.MaxConcurrent < 1 || runner.TimeoutMinutes < 1 || runner.CPU == "" || runner.Memory == "" ||
+		runner.SharedMemory == "" || runner.EphemeralStorage == "" {
+		return Runner{}, "", fmt.Errorf("%s: runner needs url, workspaces, kind, max_concurrent, cpu, memory, sharedMemory, ephemeralStorage and timeout_minutes", path)
 	}
-	return node, nil
+	if !strings.Contains(config.Campaign.Image, "@sha256:") {
+		return Runner{}, "", fmt.Errorf("%s: campaign.image is not pinned by digest", path)
+	}
+	return runner, config.Campaign.Image, nil
 }
 
 // newClient signs in as the GitHub App when its three values are set, and with GITHUB_TOKEN otherwise.

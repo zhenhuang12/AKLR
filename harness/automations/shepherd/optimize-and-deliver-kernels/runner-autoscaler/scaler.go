@@ -6,10 +6,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sort"
-	"strings"
+	"time"
 
 	"github.com/actions/scaleset"
 )
@@ -25,28 +23,44 @@ type Jobs interface {
 	AcquireJobs(ctx context.Context, requestIDs []int64) ([]int64, error)
 }
 
-// Nodes are the node jobs on Spur.
-type Nodes interface {
-	Jobs() ([]NodeJob, error)
-	Submit() (string, error)
+// Pods are the scale set's pods on SaFE: one pod runs one runner, which takes one campaign.
+type Pods interface {
+	List(ctx context.Context) ([]Pod, error)
+	Start(ctx context.Context, name, registration string) (Pod, error)
+	Delete(ctx context.Context, pod Pod) error
 }
 
-// Scaler keeps as many runners as GitHub has jobs for the scale set. A runner is a registration: a file
-// in Waiting until a node's card claims it by moving it to Claimed/<node job>, where it stays until the
-// runner ends and the card puts a dot before its name. So the folders say how many runners there are, and
-// the Scaler remembers only the job count.
+// Pod is one SaFE workload. Its Name is its runner's name on GitHub.
+type Pod struct {
+	ID        string
+	Name      string
+	Workspace string
+	Phase     string
+	Message   string
+}
+
+func (p Pod) Ended() bool {
+	return p.Phase == "Succeeded" || p.Phase == "Failed" || p.Phase == "Stopped"
+}
+func (p Pod) Pending() bool { return !p.Ended() && p.Phase != "Running" }
+
+// settle is how long a pod SaFE's list lacks still counts as there: a list may lag behind a start.
+const settle = 2 * time.Minute
+
+// Scaler keeps one pod per job GitHub has assigned to the scale set, up to Most. SaFE's list of pods is
+// its state: it remembers only the job count, and when it last knew of each pod, to notice one that
+// vanished.
 type Scaler struct {
-	Name     string
-	Runners  Runners
-	Jobs     Jobs
-	Nodes    Nodes
-	Node     Node
-	Waiting  string
-	Claimed  string
-	Capacity func(runners int) // tells GitHub how many jobs the scale set takes
-	Logger   *slog.Logger
+	Name    string // the pods' and runners' names start with it
+	Runners Runners
+	Jobs    Jobs
+	Pods    Pods
+	Most    int
+	Logger  *slog.Logger
+	Now     func() time.Time
 
 	assigned int
+	seen     map[string]time.Time
 }
 
 // Scale is called by the listener once per poll, with a nil message when nothing happened.
@@ -66,152 +80,106 @@ func (s *Scaler) Scale(ctx context.Context, message *scaleset.RunnerScaleSetMess
 		}
 	}
 	if err := s.reconcile(ctx); err != nil {
-		s.Logger.Error("the runners could not be reconciled; the next poll tries again", "error", err)
+		s.Logger.Error("the pods could not be reconciled; the next poll tries again", "error", err)
 	}
 	return nil
 }
 
 func (s *Scaler) reconcile(ctx context.Context) error {
-	for _, folder := range []string{s.Waiting, s.Claimed} {
-		if err := os.MkdirAll(folder, 0o700); err != nil {
-			return err
-		}
-	}
-	nodes, err := s.Nodes.Jobs()
+	pods, err := s.Pods.List(ctx)
 	if err != nil {
 		return err
 	}
-	running := map[string]NodeJob{}
-	accepting, pending := 0, 0
-	for _, node := range nodes {
-		switch {
-		case node.Pending():
-			pending++
-		case node.Running():
-			running[node.ID] = node
-			if node.Minutes < s.Node.AcceptMinutes {
-				accepting++
-			}
-		}
+	now := time.Now()
+	if s.Now != nil {
+		now = s.Now()
 	}
-
-	// claimed/<node job>/<name> is a runner on that node; .<name> is one that ended.
-	claimed, free, draining := 0, 0, 0
-	for _, job := range names(s.Claimed) {
-		folder := filepath.Join(s.Claimed, job)
-		for _, name := range hidden(folder) {
-			s.drop(ctx, strings.TrimPrefix(name, "."), filepath.Join(folder, name), "it ended")
-		}
-		node, alive := running[job]
-		switch {
-		case !alive:
-			for _, name := range names(folder) {
-				s.drop(ctx, name, filepath.Join(folder, name), "its node is gone")
-			}
-			os.Remove(folder) // it stays while a runner of it could not be removed
-		case node.Minutes < s.Node.AcceptMinutes:
-			held := len(names(folder))
-			claimed += held
-			free -= held
-		default:
-			// The node takes no new campaign: its idle runners go, and GitHub refuses to remove a busy one.
-			for _, name := range names(folder) {
-				if s.Runners.Remove(ctx, name) == nil {
-					os.Remove(filepath.Join(folder, name))
-					s.Logger.Info("removed a runner", "name", name, "why", "its node takes no new campaign")
-				}
-			}
-			held := len(names(folder))
-			claimed += held
-			draining += held
-		}
+	if s.seen == nil {
+		s.seen = map[string]time.Time{}
 	}
-	free += accepting * s.Node.Cards
-
-	// A registration that was being written or withdrawn when this program stopped, or could not be removed.
-	for _, name := range hidden(s.Waiting) {
-		s.drop(ctx, strings.TrimPrefix(name, "."), filepath.Join(s.Waiting, name), "left half-written")
-	}
-
-	// The campaigns that run on nodes which take no new one do not use up the nodes that do.
-	capacity := s.Node.Cards*s.Node.Count + draining
-	if s.Capacity != nil {
-		s.Capacity(capacity)
-	}
-	waiting := names(s.Waiting)
-	want := min(s.assigned, capacity)
-	for claimed+len(waiting) > want && len(waiting) > 0 {
-		name := waiting[len(waiting)-1]
-		waiting = waiting[:len(waiting)-1]
-		aside := filepath.Join(s.Waiting, "."+name)
-		if os.Rename(filepath.Join(s.Waiting, name), aside) != nil {
-			claimed++ // a card claimed it meanwhile
+	// A pod that ended, or that SaFE no longer lists, took its runner with it. What GitHub does not
+	// remove stays for the next poll.
+	var alive []Pod
+	listed := map[string]bool{}
+	for _, pod := range pods {
+		listed[pod.Name] = true
+		if !pod.Ended() {
+			alive = append(alive, pod)
+			s.seen[pod.Name] = now
 			continue
 		}
-		s.drop(ctx, name, aside, "no job waits for it")
-	}
-	for claimed+len(waiting) < want {
-		name, err := s.register(ctx)
-		if err != nil {
-			return err
+		delete(s.seen, pod.Name)
+		if s.remove(ctx, pod.Name, "its pod ended: "+pod.Phase+" "+pod.Message) {
+			if err := s.Pods.Delete(ctx, pod); err != nil {
+				s.Logger.Warn("a pod that ended could not be deleted", "pod", pod.ID, "error", err)
+			}
 		}
-		waiting = append(waiting, name)
+	}
+	count := len(alive)
+	for name, last := range s.seen {
+		switch {
+		case listed[name]:
+		case now.Sub(last) < settle:
+			count++
+		case s.remove(ctx, name, "its pod is gone"):
+			delete(s.seen, name)
+		}
 	}
 
-	if len(waiting) > free && pending == 0 && accepting < s.Node.Count {
-		job, err := s.Nodes.Submit()
-		if err != nil {
+	// More pods than jobs: a pod is withdrawn when GitHub lets its runner go, which it does not while the
+	// runner has a campaign. The running pods are asked first: one whose campaign just ended is the one
+	// to go, not one that still waits for a GPU and has a job waiting for it.
+	want := min(s.assigned, s.Most)
+	sort.SliceStable(alive, func(i, j int) bool { return !alive[i].Pending() && alive[j].Pending() })
+	for _, pod := range alive {
+		if count <= want {
+			break
+		}
+		if s.remove(ctx, pod.Name, "no job waits for it") {
+			if err := s.Pods.Delete(ctx, pod); err != nil {
+				return err
+			}
+			delete(s.seen, pod.Name)
+			count--
+		}
+	}
+	for ; count < want; count++ {
+		if err := s.start(ctx, now); err != nil {
 			return err
 		}
-		s.Logger.Info("asked Spur for a node", "job", job, "waiting", len(waiting))
 	}
 	return nil
 }
 
-func (s *Scaler) register(ctx context.Context) (string, error) {
+func (s *Scaler) start(ctx context.Context, now time.Time) error {
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
-		return "", err
+		return err
 	}
 	name := s.Name + "-" + hex.EncodeToString(suffix)
 	registration, err := s.Runners.Register(ctx, name)
 	if err != nil {
-		return "", fmt.Errorf("no registration: %w", err)
+		return fmt.Errorf("no registration: %w", err)
 	}
-	fresh := filepath.Join(s.Waiting, "."+name)
-	if err := os.WriteFile(fresh, []byte(registration), 0o600); err != nil {
-		return "", err
+	pod, err := s.Pods.Start(ctx, name, registration)
+	if err != nil {
+		// SaFE may have started it all the same: the name stays known, so the pod is found or its
+		// runner is removed later.
+		if !s.remove(ctx, name, "SaFE did not take its pod") {
+			s.seen[name] = time.Time{}
+		}
+		return err
 	}
-	if err := os.Rename(fresh, filepath.Join(s.Waiting, name)); err != nil {
-		return "", err
-	}
-	s.Logger.Info("registered a runner", "name", name)
-	return name, nil
+	s.seen[name] = now
+	s.Logger.Info("started a runner", "name", name, "pod", pod.ID, "workspace", pod.Workspace)
+	return nil
 }
 
-// drop removes a runner from GitHub and then its registration's file. The file stays when GitHub does not
-// remove the runner, so the next poll tries again.
-func (s *Scaler) drop(ctx context.Context, name, file, why string) {
+func (s *Scaler) remove(ctx context.Context, name, why string) bool {
 	if err := s.Runners.Remove(ctx, name); err != nil {
 		s.Logger.Warn("a runner could not be removed from GitHub", "name", name, "error", err)
-		return
+		return false
 	}
-	os.Remove(file)
 	s.Logger.Info("removed a runner", "name", name, "why", why)
-}
-
-// names are the entries of a folder that do not start with a dot, sorted; hidden are those that do.
-func names(folder string) []string  { return entries(folder, false) }
-func hidden(folder string) []string { return entries(folder, true) }
-
-func entries(folder string, dot bool) []string {
-	found, _ := os.ReadDir(folder)
-	var listed []string
-	for _, entry := range found {
-		if strings.HasPrefix(entry.Name(), ".") == dot {
-			listed = append(listed, entry.Name())
-		}
-	}
-	sort.Strings(listed)
-	return listed
+	return true
 }

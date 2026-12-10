@@ -121,21 +121,20 @@ def test_the_shepherds_own_code_is_the_campaign_and_its_runner_autoscaler():
         "optimize-and-deliver-kernels/campaign/retry.sh",
         "optimize-and-deliver-kernels/campaign/run_campaign.sh",
         "optimize-and-deliver-kernels/runner-autoscaler/main.go",
-        "optimize-and-deliver-kernels/runner-autoscaler/run-card.sh",
-        "optimize-and-deliver-kernels/runner-autoscaler/run-node.sh",
+        "optimize-and-deliver-kernels/runner-autoscaler/run-runner.sh",
+        "optimize-and-deliver-kernels/runner-autoscaler/safe.go",
+        "optimize-and-deliver-kernels/runner-autoscaler/safe_test.go",
         "optimize-and-deliver-kernels/runner-autoscaler/scaler.go",
         "optimize-and-deliver-kernels/runner-autoscaler/scaler_test.go",
-        "optimize-and-deliver-kernels/runner-autoscaler/spur.go",
-        "optimize-and-deliver-kernels/runner-autoscaler/spur_test.go",
     ]
     assert not (SHEPHERD / "scripts").exists()
 
 
 @pytest.mark.parametrize("path", SOURCES, ids=lambda path: path.stem)
-def test_the_agent_writes_nothing_itself_and_holds_no_key_of_spur(path):
+def test_the_agent_writes_nothing_itself_and_holds_no_key_of_the_runners(path):
     jobs = compiled(path.stem)["jobs"]
     assert set(jobs["agent"]["permissions"].values()) == {"read"}
-    assert "SPUR" not in json.dumps(jobs) and "node" not in jobs
+    assert "SHEPHERD_SAFE" not in json.dumps(jobs) and "SPUR" not in json.dumps(jobs) and "node" not in jobs
     for step in jobs["agent"]["steps"]:
         if step.get("name") == RESULTS:
             assert path.stem == PLAYBOOK
@@ -259,7 +258,7 @@ def test_a_pass_that_a_campaign_wakes_queues_behind_the_running_one():
     }
 
 
-def test_a_campaign_runs_in_a_container_without_privileges_and_wakes_the_playbook():
+def test_a_campaign_runs_in_a_container_without_privileges_or_in_its_runners_pod_and_wakes_the_playbook():
     text = (LOCKS / f"{CAMPAIGN}.yml").read_text()
     workflow = yaml.safe_load(text)
     assert workflow["permissions"] == {}
@@ -276,18 +275,29 @@ def test_a_campaign_runs_in_a_container_without_privileges_and_wakes_the_playboo
     campaign, wake = workflow["jobs"]["campaign"], workflow["jobs"]["wake"]
     assert campaign["runs-on"] == CAMPAIGN and set(campaign["permissions"].values()) == {"read"}
     names = [step.get("name") for step in campaign["steps"]]
-    assert names.index("Check the campaign") < names.index("Run it in a container without privileges")
+    assert names.index("Check the campaign") < names.index("Run it without privileges")
     check, container = campaign["steps"][1], campaign["steps"][2]
     assert 'campaign.py" check' in check["run"] and check["env"]["SHEPHERD_INPUTS"] == "${{ toJSON(inputs) }}"
     assert "inputs." not in json.dumps([step.get("run") for step in campaign["steps"]])
     run = container["run"]
     assert "--cap-drop ALL" in run and "--security-opt no-new-privileges" in run
     assert not re.search(
-        r"--privileged|docker\.sock|seccomp=unconfined|\s-v\s|--volume|--mount|--network", run
+        r"--privileged|docker\.sock|seccomp=unconfined|\s-v\s|--volume|--mount|--network",
+        run.replace("command -v docker", ""),
     )
     assert "-e ANTHROPIC_API_KEY " in run and "SHEPHERD_LLM_API_KEY" not in run
-    assert 'docker cp -q "$NAME:/out/." "$dir/left"' in run and "[[ -f $file && ! -L $file ]]" in run
-    assert "SHEPHERD_APP" not in json.dumps(campaign) and "SPUR" not in text
+    assert 'docker cp -q "$NAME:/out/." "$left"' in run and "[[ -f $file && ! -L $file ]]" in run
+    pod = run.split("else\n", 1)[1].split("\nfi\n", 1)[0]
+    assert "if command -v docker > /dev/null; then" in run and "docker" not in pod
+    assert "work=$(mktemp -d /tmp/shepherd-campaign.XXXXXX)" in pod and "RUNNER_TEMP" not in pod
+    assert 'chown -R 65534:65534 "$work"' in pod and "(( gpus == 1 ))" in pod
+    assert (
+        "HOME=$work INPUT=$work/campaign OUTPUT=$left B=$work/b setpriv --reuid 65534 --regid 65534" in pod
+        and "--bounding-set -all --inh-caps -all --no-new-privs" in pod
+    )
+    assert 'done < "$dir/container.env"' in pod
+    assert run.index("\nfi\n") < run.index("[[ -f $file && ! -L $file ]]")
+    assert "SHEPHERD_APP" not in json.dumps(campaign) and "SPUR" not in text and "SAFE" not in text
     assert campaign["steps"][-1]["with"]["name"] == "campaign" and campaign["steps"][-1]["if"] == "always()"
     assert wake["needs"] == ["campaign"] and wake["if"] == "always()" and wake["runs-on"] == "aklr-shepherd"
     assert wake["steps"][0]["with"]["permission-actions"] == "write"

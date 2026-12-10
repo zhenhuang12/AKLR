@@ -1,5 +1,5 @@
 [Unit]
-Description=Shepherd runner autoscaler: one-time GitHub Actions runners on Spur nodes for the campaigns
+Description=Shepherd runner autoscaler: one-time GitHub Actions runners in Primus-SaFE pods for the campaigns
 After=network-online.target
 Wants=network-online.target
 

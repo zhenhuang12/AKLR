@@ -10,52 +10,52 @@ SHEPHERD = Path(__file__).resolve().parents[2] / "automations/shepherd"
 AUTOSCALER = SHEPHERD / "optimize-and-deliver-kernels/runner-autoscaler"
 
 
-def test_the_node_side_asks_github_for_nothing_and_a_runner_has_a_home_and_an_environment_of_its_own():
-    node, card = (AUTOSCALER / "run-node.sh").read_text(), (AUTOSCALER / "run-card.sh").read_text()
-    for script in ("run-node.sh", "run-card.sh"):
-        assert subprocess.run(["bash", "-n", AUTOSCALER / script]).returncode == 0
-    for text in (node, card):
-        assert "gh " not in text and "api.github.com" not in text and "generate-jitconfig" not in text
-        assert "docker run" not in text and "--privileged" not in text
-    assert (
-        'mv -n "$file" "$claimed/"' in node and 'rm -rf "$root"\n' in node and 'rm -rf "$claimed"' not in node
-    )
-    assert 'if busy || [[ -e $root/claim ]]; then rm -f "$root/claim"; idle=0;' in node
-    assert 'home=$(mktemp -d "$root/runner.XXXXXX")' in card and "trap 'rm -rf \"$home\"' EXIT" in card
-    assert 'env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$home" SHEPHERD_CARD="$card"' in card
-    assert 'ACTIONS_RUNNER_INPUT_JITCONFIG="$jit" ./run.sh' in card and "--jitconfig" not in card
+def test_a_pod_runs_one_runner_as_the_image_has_it_and_asks_github_for_nothing_but_the_runner():
+    text = (AUTOSCALER / "run-runner.sh").read_text()
+    assert subprocess.run(["sh", "-n", AUTOSCALER / "run-runner.sh"]).returncode == 0
+    assert "pipefail" not in text and "[[" not in text
+    assert "gh api" not in text and "api.github.com" not in text and "generate-jitconfig" not in text
+    assert "docker" not in text and "env -i" not in text and "PATH=" not in text and "shared_nfs" not in text
+    assert "sha256sum -c" in text and "tar --no-same-owner -xzf runner.tgz" in text
+    assert "RUNNER_ALLOW_RUNASROOT=1 ACTIONS_RUNNER_INPUT_JITCONFIG=${REGISTRATION:?} exec ./run.sh" in text
+    assert "--jitconfig" not in text
 
 
-def test_one_runner_runs_with_the_registration_in_a_home_that_is_gone_after_it(tmp_path):
-    runner = tmp_path / "pack"
-    runner.mkdir()
-    (runner / "run.sh").write_text(
-        f'#!/bin/bash\n{{ echo "$HOME"; echo "$SHEPHERD_CARD"; echo "$ACTIONS_RUNNER_INPUT_JITCONFIG"; env | wc -l; }} > {tmp_path}/seen\n'
+def test_one_runner_runs_with_the_registration_and_the_images_path(tmp_path):
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    (pack / "run.sh").write_text(
+        f'#!/bin/bash\n{{ echo "$RUNNER_ALLOW_RUNASROOT"; echo "$ACTIONS_RUNNER_INPUT_JITCONFIG"; echo "$PATH"; }} > {tmp_path}/seen\n'
     )
-    (runner / "run.sh").chmod(0o755)
-    root = tmp_path / "root"
-    root.mkdir()
-    subprocess.run(["tar", "-czf", root / "runner.tgz", "-C", runner, "."], check=True)
-    registration = tmp_path / "shepherd-campaign-0a1b2c3d"
-    registration.write_text("abc+/=")
-    env = {**os.environ, "GH_TOKEN": "a-login", "SSH_AUTH_SOCK": "/an/agent"}
-    done = subprocess.run(
-        ["bash", AUTOSCALER / "run-card.sh", "3", registration, root], env=env, capture_output=True, text=True
+    (pack / "run.sh").chmod(0o755)
+    subprocess.run(["tar", "-czf", tmp_path / "runner.tgz", "-C", pack, "."], check=True)
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    (tools / "curl").write_text(
+        f'#!/bin/bash\nwhile [[ $1 != -o ]]; do shift; done\ncp {tmp_path}/runner.tgz "$2"\n'
     )
+    (tools / "sha256sum").write_text("#!/bin/bash\ncat > /dev/null\n")
+    for tool in tools.iterdir():
+        tool.chmod(0o755)
+    path = f"{tools}:/opt/venv/bin:{os.environ['PATH']}"
+    script = "REGISTRATION='abc+/='\n" + (AUTOSCALER / "run-runner.sh").read_text()
+    env = {**os.environ, "PATH": path, "TMPDIR": str(tmp_path)}
+    done = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
-    home, card, jit, count = (tmp_path / "seen").read_text().split()
-    assert home.startswith(f"{root}/runner.") and not Path(home).exists()
-    assert (card, jit) == ("3", "abc+/=") and int(count) <= 8
-    assert registration.exists() and registration.read_text() == ""
+    root, registration, seen = (tmp_path / "seen").read_text().split()
+    assert (root, registration) == ("1", "abc+/=") and f"{tools}:/opt/venv/bin:" in seen
 
 
-def test_the_node_the_autoscaler_reads_is_whole_and_its_service_passes_no_credential_on_a_command_line():
-    node = json.loads((SHEPHERD / "RESOURCES.md").read_text().split("---\n")[1])["node"]
-    for name in ("cards", "count", "cpus", "minutes", "accept_minutes", "idle_minutes"):
-        assert isinstance(node[name], int) and node[name] >= 1, name
+def test_the_runner_the_autoscaler_reads_is_whole_and_its_service_passes_no_credential_on_a_command_line():
+    runner = json.loads((SHEPHERD / "RESOURCES.md").read_text().split("---\n")[1])["runner"]
+    assert runner["url"].startswith("https://") and runner["workspaces"] and runner["kind"] == "PyTorchJob"
+    for name in ("max_concurrent", "timeout_minutes"):
+        assert isinstance(runner[name], int) and runner[name] >= 1, name
+    for name in ("cpu", "memory", "sharedMemory", "ephemeralStorage"):
+        assert isinstance(runner[name], str) and runner[name], name
     unit = (AUTOSCALER / "shepherd-runner-autoscaler.service").read_text()
     assert "EnvironmentFile=%h/.shepherd/runner-autoscaler.env" in unit
-    assert "TOKEN" not in unit and "PRIVATE_KEY" not in unit
+    assert "TOKEN" not in unit and "PRIVATE_KEY" not in unit and "SAFE_KEY" not in unit
     assert not (AUTOSCALER / "runner-autoscaler").exists()
 
 
