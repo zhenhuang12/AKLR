@@ -164,6 +164,7 @@ def test_the_output_style_is_one_shared_fragment_and_every_commenting_agent_has_
         front, prompt = source(name)
         assert front["imports"][:2] == ["shared/shepherd.md", "shared/output-style.md"]
         assert front["safe-outputs"]["add-comment"]["footer"] is False
+        assert front["safe-outputs"]["add-comment"].get("replace-older-comments", False) is (name == PLAYBOOK)
         assert prompt.count("\n## Output format\n") == 1
         assert prompt.index("\n## Output format\n") < prompt.index("\n## Never\n")
         assert "Comment style" not in prompt

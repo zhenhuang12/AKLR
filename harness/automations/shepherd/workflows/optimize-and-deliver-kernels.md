@@ -83,6 +83,7 @@ safe-outputs:
     footer: false
     max: 8
     target: "*"
+    replace-older-comments: true
   replace-label:
     max: 8
     target: "*"
@@ -308,7 +309,8 @@ this pass goes on to Close.
    `add_labels` with `ci:gpu` and `item_number` the pull request's number. A target never gets a second pull
    request. Pushing to a pull request you created in this same run does not work: that waits for the next
    pass.
-4. The pull request's body, or for a later round a comment on the pull request, as
+4. The pull request's body, or for a later round a comment on the pull request (your comment there is
+   rewritten too, so it says where the pull request is now, every round of it), as
    `harness/skills/open-pr/SKILL.md` says for a kernel, from `result.json`'s validate output, measured on
    the campaign's `main` commit: name it as the base. State the gate and, per row and Point, whether it was
    reached and by how much it was missed. The body has the lines `shepherd-target: <issue>-<slug>` and
@@ -318,8 +320,10 @@ this pass goes on to Close.
 
 Then update `## Plan` (each target: its slug, branch and pull request number; its state `planned`,
 `running`, `below gate`, `reached gate`, `no gain`, `stopped`, `skipped`, with one line) and `## Campaigns`.
-When a target missed the gate and runs again, comment on the issue that a round missed it, how far it got,
-and that another round runs from its branch.
+
+Whenever a pass changes a target's state (its campaign started, returned, was delivered, runs again,
+stopped), call `add_comment` on the issue once, with every target of the request, as "Output format" says:
+it rewrites the request's one comment. A pass that changed nothing comments nothing.
 
 ## Pull requests
 
@@ -339,30 +343,45 @@ a target stopped short and more campaigns could still pay, so its owner labels t
 
 ## Output format
 
-A comment on the issue is one sentence, one table, and at most two sentences after it. A cell holds a
-name or a number, never a sentence. Nothing a cell says is said again in a sentence.
+You keep **one** comment on the issue (`replace-older-comments`): the first `add_comment` creates it, and
+every later one rewrites it, so each comment you write has **every** target of the request.
 
-- **Gate and launch.** The sentence: that you started, and how many campaigns. The table, one row per
-  target:
+The comment is one sentence, one table, and at most two sentences after it. A cell holds a name, a
+number, a link or one status word, never a sentence. Nothing a cell says is said again in a sentence.
 
-  | Target | Gate | Budget |
-  |---|---|---|
-  | `<schema>` | 1.10x over aiter | 1 campaign, 1.5 h |
+**Status** is always one word: `planned`, `queued`, `running`, `reworking` (missed the gate and runs
+again), `passed` (reached the gate), `stopped` (ended short of the gate, with or without a gain) or
+`skipped`.
 
-  After it, only a limit the owner asked for that you could not set, in one sentence.
-- **A round's result, a delivery, a stop and the close.** The sentence: what happened (missed the gate and
-  runs again, reached it, stopped). The table, one row per kernel:
+**Track** is where the owner follows the target: the campaign's run from `index.json`, as
+`[<run id>](<url>)`; for a campaign you dispatched in this pass, which has no run yet,
+`[shepherd-campaign](https://github.com/${{ github.repository }}/actions/workflows/shepherd-campaign.yml)`;
+`—` when nothing runs or ran. Never invent a run id or a URL.
 
-  | Kernel | Speedup over aiter | Points | Gate | PR | Status |
-  |---|---|---|---|---|---|
-  | `<schema>` | 1.06x | 7/11 | 1.10x | #57 | below gate |
+**Gate and launch**, before any campaign has returned. The sentence: that you started, and how many
+campaigns. The table, one row per target:
 
-  The speedup's header names the baseline the gate names, and its cell is the slowest Point's; `Points` is
-  how many reach the gate;
-  `Status` is the target's state in `## Plan` as this pass leaves it (a target that missed and runs again
-  is `below gate`). After it: for a stop, its cause in one sentence; then what the owner has to do, if
-  anything: merge, or what to change to get further.
-- **A question to the owner.** No table: the question, in one or two sentences.
+| Target | Gate | Budget | Status | Track |
+|---|---|---|---|---|
+| `<schema>` | 1.10x over aiter | 1 campaign, 1.5 h | queued | [shepherd-campaign](...) |
+
+After it, only a limit the owner asked for that you could not set, in one sentence.
+
+**Every comment after a campaign returned**: progress, a rework, a delivery, a stop, the close. The
+sentence: what changed, or where the request is. The table, one row per kernel:
+
+| Kernel | Speedup over aiter | Points | Gate | PR | Status | Track |
+|---|---|---|---|---|---|---|
+| `<schema>` | 1.06x | 7/11 | 1.10x | #57 | reworking | [48462109812](...) |
+
+The speedup's header names the baseline the gate names, and its cell is the slowest Point's; `Points` is
+how many reach the gate; a target with nothing returned yet has `—` in `Speedup`, `Points` and `PR`.
+`Status` is the target's state as this pass leaves it, and `Track` its running or latest campaign. After
+the table: for a stop, its cause in one sentence; then what the owner has to do, if anything: merge, or
+what to change to get further.
+
+**A question to the owner.** Before there is a table: the question alone, in one or two sentences. Once
+there is one: keep the table, and put the question after it.
 
 ## Never
 
