@@ -89,7 +89,7 @@ m above 16384 raises.
 - **What to try at those sizes** (none timed beside these kernels):
   - N 2112, m 8–112: `kernel_8.py`, but at m 24, 32 the tile-classes page's `kernel_2/` text (8.68, 8.82 µs
     against 8.78, 8.91). `kernel_5/` m 164–188: a row class between 160 and 224 rows; m
-    128, 152–160: a fold spread over the splits, 6.7–10.4% faster at N 3648, split 4 (`../gemm/wait_free_fold.md` § Counter-signals).
+    128, 152–160, and the per-shape entry's m 80–336 rows: a fold spread over the splits, 6.7–10.4% faster at N 3648, split 4 (`../gemm/wait_free_fold.md` § Counter-signals; at N 2112 its § Unverified records).
   - N 1536, m ≤ 112: n1536 (lowest stored time at its eight shared sizes, 6.47–9.93 µs against 6.75–10.7; any m by
     formula; m 105, 110 on its m 112 row, 11.0 µs, 1.036). `sched_barrier(0)` before its wait: 2.4% faster at M 112,
     a gain that can differ by GPU (`../gemm/schedule_and_locality.md` §3).
