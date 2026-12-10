@@ -68,14 +68,15 @@ func run(ctx context.Context, logger *slog.Logger, url, name, group, config, roo
 		return err
 	}
 	scaler := &Scaler{
-		Name:    name,
-		Runners: scaleSetRunners{client: client, scaleSetID: scaleSet.ID},
-		Jobs:    session,
-		Nodes:   &Spur{Node: node, Root: root},
-		Node:    node,
-		Waiting: filepath.Join(root, "registrations", "waiting"),
-		Claimed: filepath.Join(root, "registrations", "claimed"),
-		Logger:  logger,
+		Name:     name,
+		Runners:  scaleSetRunners{client: client, scaleSetID: scaleSet.ID},
+		Jobs:     session,
+		Nodes:    &Spur{Node: node, Root: root},
+		Node:     node,
+		Waiting:  filepath.Join(root, "registrations", "waiting"),
+		Claimed:  filepath.Join(root, "registrations", "claimed"),
+		Capacity: listening.SetMaxRunners,
+		Logger:   logger,
 	}
 	logger.Info("listening", "scaleSet", name, "id", scaleSet.ID, "runnerGroup", group, "capacity", capacity)
 	return listening.Run(ctx, scaler)

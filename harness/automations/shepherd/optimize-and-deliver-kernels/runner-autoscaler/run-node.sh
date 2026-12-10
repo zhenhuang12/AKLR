@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The node job: on each card, claim a waiting registration and run one runner with it, again and again.
-# The registrations are the runner-autoscaler's; a claimed one stays in $claimed until its runner ends, and
-# what is left there when the node leaves tells the autoscaler which runners to remove from GitHub.
+# The registrations are the runner-autoscaler's; a claimed one stays in $claimed, and what is there tells
+# the autoscaler which runners the node has and, when the node is gone, which to remove from GitHub.
 # The node leaves when no campaign has run for IDLE_MINUTES, or when it takes no new one and runs none.
 set -uo pipefail
 : "${SHEPHERD:?}" "${CARDS:?}" "${IDLE_MINUTES:?}" "${ACCEPT_MINUTES:?}" "${MINUTES:?}" "${SLURM_JOB_ID:?}"
@@ -35,19 +35,25 @@ curl -fsSL --retry 3 -o "$root/runner.tgz" \
   echo "$RUNNER_SHA256  $root/runner.tgz" | sha256sum -c --quiet - || { log "the runner could not be downloaded"; exit 1; }
 
 card() {
-  local card=$1 file name
+  local card=$1 file name began quick=
   while accepts; do
     name=
+    mkdir -p "$claimed"
     for file in "$waiting"/*; do
       # A rename claims it: of the cards and nodes that try, one succeeds.
       [[ -f $file ]] && mv -n "$file" "$claimed/" 2> /dev/null && [[ ! -e $file ]] && name=${file##*/} && break
     done
     if [[ -z $name ]]; then sleep 10; continue; fi
-    touch "$root/claim"
+    # A runner that ended at once, as one that cannot start does, is no reason to hold the node.
+    [[ -n $quick ]] || touch "$root/claim"
+    began=$(date +%s)
     log "card $card: runner $name starts"
     bash "$SHEPHERD/run-card.sh" "$card" "$claimed/$name" "$root" > "$root/card$card.log" 2>&1
     log "card $card: runner $name ended with $?"
-    rm -f "$claimed/$name"
+    # The dot tells the autoscaler the runner ended: it removes what GitHub still has of it, and the file.
+    mv "$claimed/$name" "$claimed/.$name"
+    quick=
+    if (( $(date +%s) - began < 60 )); then quick=1; sleep 60; fi
   done
 }
 for (( c = 0; c < CARDS; c++ )); do card "$c" & done

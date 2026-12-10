@@ -15,6 +15,7 @@ import (
 type fakeRunners struct {
 	registered int
 	removed    []string
+	busy       map[string]bool
 }
 
 func (f *fakeRunners) Register(_ context.Context, name string) (string, error) {
@@ -23,6 +24,9 @@ func (f *fakeRunners) Register(_ context.Context, name string) (string, error) {
 }
 
 func (f *fakeRunners) Remove(_ context.Context, name string) error {
+	if f.busy[name] {
+		return scaleset.JobStillRunningError
+	}
 	f.removed = append(f.removed, name)
 	return nil
 }
@@ -215,5 +219,66 @@ func TestAHalfWrittenRegistrationIsRemoved(t *testing.T) {
 	b.assigned(t, 0)
 	if !reflect.DeepEqual(b.runners.removed, []string{"shepherd-campaign-dead"}) || len(hidden(b.Waiting)) != 0 {
 		t.Fatalf("removed %v, hidden %v", b.runners.removed, hidden(b.Waiting))
+	}
+}
+
+func TestCampaignsOnANodeThatTakesNoNewOneDoNotUseUpTheNext(t *testing.T) {
+	b := newBench(t, NodeJob{ID: "901", State: "RUNNING", Minutes: 5})
+	capacity := 0
+	b.Capacity = func(runners int) { capacity = runners }
+	b.assigned(t, 2)
+	taken := b.claim(t, "901", 2)
+	b.runners.busy = map[string]bool{taken[0]: true, taken[1]: true}
+	b.nodes.jobs[0].Minutes = 230
+	b.assigned(t, 3)
+	if len(names(b.Waiting)) != 1 || b.nodes.submitted != 1 || capacity != 4 {
+		t.Fatalf("waiting %v, submitted %d, capacity %d", names(b.Waiting), b.nodes.submitted, capacity)
+	}
+	if !reflect.DeepEqual(names(filepath.Join(b.Claimed, "901")), taken) {
+		t.Fatal("a busy runner's registration is gone")
+	}
+}
+
+func TestAnIdleRunnerOnANodeThatTakesNoNewCampaignIsRemoved(t *testing.T) {
+	b := newBench(t, NodeJob{ID: "901", State: "RUNNING", Minutes: 5})
+	b.assigned(t, 2)
+	taken := b.claim(t, "901", 2)
+	b.runners.busy = map[string]bool{taken[0]: true}
+	b.nodes.jobs[0].Minutes = 230
+	b.assigned(t, 1)
+	if !reflect.DeepEqual(names(filepath.Join(b.Claimed, "901")), taken[:1]) || !reflect.DeepEqual(b.runners.removed, taken[1:]) {
+		t.Fatalf("claimed %v, removed %v", names(filepath.Join(b.Claimed, "901")), b.runners.removed)
+	}
+}
+
+func TestARunnerThatEndedIsRemovedAndItsCardIsFree(t *testing.T) {
+	b := newBench(t, NodeJob{ID: "901", State: "RUNNING", Minutes: 5})
+	b.assigned(t, 1)
+	taken := b.claim(t, "901", 1)
+	folder := filepath.Join(b.Claimed, "901")
+	os.Rename(filepath.Join(folder, taken[0]), filepath.Join(folder, "."+taken[0]))
+	b.assigned(t, 1)
+	if !reflect.DeepEqual(b.runners.removed, taken) || len(hidden(folder)) != 0 || len(names(b.Waiting)) != 1 {
+		t.Fatalf("removed %v, hidden %v, waiting %v", b.runners.removed, hidden(folder), names(b.Waiting))
+	}
+	if b.nodes.submitted != 0 {
+		t.Fatal("a second node was asked for though a card is free")
+	}
+}
+
+func TestARunnerGitHubDoesNotRemoveKeepsItsFileForTheNextPoll(t *testing.T) {
+	b := newBench(t, NodeJob{ID: "901", State: "RUNNING", Minutes: 5})
+	b.assigned(t, 1)
+	taken := b.claim(t, "901", 1)
+	b.runners.busy = map[string]bool{taken[0]: true}
+	b.nodes.jobs = nil
+	b.assigned(t, 0)
+	if !reflect.DeepEqual(names(filepath.Join(b.Claimed, "901")), taken) {
+		t.Fatal("the registration of a runner that was not removed is gone")
+	}
+	b.runners.busy = nil
+	b.assigned(t, 0)
+	if _, err := os.Stat(filepath.Join(b.Claimed, "901")); !os.IsNotExist(err) || !reflect.DeepEqual(b.runners.removed, taken) {
+		t.Fatalf("removed %v", b.runners.removed)
 	}
 }

@@ -52,7 +52,7 @@ credentials here.
 | `node.count` | The most nodes that take campaigns at once. |
 | `node.gpus`, `node.cards`, `node.cpus`, `node.memory` | One whole MI355X node, and how many runners it holds: one per card, one campaign each. |
 | `node.minutes` | Spur's time limit of a node. |
-| `node.accept_minutes` | A node starts runners for new campaigns this long, so every campaign it takes ends before the node does: `minutes` less `campaign.timeout_minutes` and ten more. After it, the autoscaler asks for another node when campaigns wait. |
+| `node.accept_minutes` | A node starts runners for new campaigns this long, so every campaign it takes ends before the node does: `minutes` less `campaign.timeout_minutes` and ten more. After it, the autoscaler removes the node's runners that run no campaign, and asks for another node when campaigns wait: the campaigns still running on this one do not count against `node.count`. |
 | `node.idle_minutes` | A node leaves after this long without a running campaign. |
 | `campaign.image` | The image every campaign runs in, pinned by digest: AKLR's `aiter_image` in `stack.json`, which its GPU CI tests in. Change both together. |
 | `campaign.timeout_minutes` | The time a campaign has in its container, the runtime's setup and the checks after the loop included. The job's own limit in `shepherd-campaign.yml` is 20 minutes more. |
@@ -74,11 +74,13 @@ Nothing of it runs in a workflow.
   registration as a file in `~/.shepherd/registrations/waiting/`. When more registrations wait than the
   nodes have free cards, and no node is pending, it submits a node job to Spur (`spur submit`, named
   `shepherd-runners`) with the values of `node` above. It withdraws a registration no job waits for, and
-  removes the runners of a node that is gone.
+  removes from GitHub the runners that ended and those of a node that is gone; a runner GitHub does not
+  remove keeps its file, and the next poll tries again.
 - **A node** runs `run-node.sh` as the Spur account, outside any container. Each card claims a waiting
   registration by renaming it into `registrations/claimed/<node job>/`, and `run-card.sh` runs one runner
   with it: in a home of its own under the node's `/tmp`, with an environment that holds nothing of the
-  account's. The runner takes one campaign and is gone; the card claims the next. The node leaves when it
+  account's. The runner takes one campaign and is gone; the card marks its registration as ended (a dot before the
+  name) and claims the next. The node leaves when it
   has been idle, or when it takes no new campaign and runs none, and removes its containers.
 
 A campaign whose node is lost fails; one that still waits gets a runner on the next node. While the

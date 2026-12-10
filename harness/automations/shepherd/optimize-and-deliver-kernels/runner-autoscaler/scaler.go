@@ -33,16 +33,18 @@ type Nodes interface {
 
 // Scaler keeps as many runners as GitHub has jobs for the scale set. A runner is a registration: a file
 // in Waiting until a node's card claims it by moving it to Claimed/<node job>, where it stays until the
-// runner ends. So the folders say how many runners there are, and the Scaler remembers only the job count.
+// runner ends and the card puts a dot before its name. So the folders say how many runners there are, and
+// the Scaler remembers only the job count.
 type Scaler struct {
-	Name    string
-	Runners Runners
-	Jobs    Jobs
-	Nodes   Nodes
-	Node    Node
-	Waiting string
-	Claimed string
-	Logger  *slog.Logger
+	Name     string
+	Runners  Runners
+	Jobs     Jobs
+	Nodes    Nodes
+	Node     Node
+	Waiting  string
+	Claimed  string
+	Capacity func(runners int) // tells GitHub how many jobs the scale set takes
+	Logger   *slog.Logger
 
 	assigned int
 }
@@ -93,35 +95,51 @@ func (s *Scaler) reconcile(ctx context.Context) error {
 		}
 	}
 
-	// A node that is gone took its runners with it.
-	claimed, free := 0, 0
+	// claimed/<node job>/<name> is a runner on that node; .<name> is one that ended.
+	claimed, free, draining := 0, 0, 0
 	for _, job := range names(s.Claimed) {
-		held := names(filepath.Join(s.Claimed, job))
-		node, alive := running[job]
-		if !alive {
-			for _, name := range held {
-				s.remove(ctx, name, "its node is gone")
-			}
-			if err := os.RemoveAll(filepath.Join(s.Claimed, job)); err != nil {
-				return err
-			}
-			continue
+		folder := filepath.Join(s.Claimed, job)
+		for _, name := range hidden(folder) {
+			s.drop(ctx, strings.TrimPrefix(name, "."), filepath.Join(folder, name), "it ended")
 		}
-		claimed += len(held)
-		if node.Minutes < s.Node.AcceptMinutes {
-			free -= len(held)
+		node, alive := running[job]
+		switch {
+		case !alive:
+			for _, name := range names(folder) {
+				s.drop(ctx, name, filepath.Join(folder, name), "its node is gone")
+			}
+			os.Remove(folder) // it stays while a runner of it could not be removed
+		case node.Minutes < s.Node.AcceptMinutes:
+			held := len(names(folder))
+			claimed += held
+			free -= held
+		default:
+			// The node takes no new campaign: its idle runners go, and GitHub refuses to remove a busy one.
+			for _, name := range names(folder) {
+				if s.Runners.Remove(ctx, name) == nil {
+					os.Remove(filepath.Join(folder, name))
+					s.Logger.Info("removed a runner", "name", name, "why", "its node takes no new campaign")
+				}
+			}
+			held := len(names(folder))
+			claimed += held
+			draining += held
 		}
 	}
 	free += accepting * s.Node.Cards
 
-	// A registration that was being written or withdrawn when this program stopped.
+	// A registration that was being written or withdrawn when this program stopped, or could not be removed.
 	for _, name := range hidden(s.Waiting) {
-		s.remove(ctx, strings.TrimPrefix(name, "."), "left half-written")
-		os.Remove(filepath.Join(s.Waiting, name))
+		s.drop(ctx, strings.TrimPrefix(name, "."), filepath.Join(s.Waiting, name), "left half-written")
 	}
 
+	// The campaigns that run on nodes which take no new one do not use up the nodes that do.
+	capacity := s.Node.Cards*s.Node.Count + draining
+	if s.Capacity != nil {
+		s.Capacity(capacity)
+	}
 	waiting := names(s.Waiting)
-	want := min(s.assigned, s.Node.Cards*s.Node.Count)
+	want := min(s.assigned, capacity)
 	for claimed+len(waiting) > want && len(waiting) > 0 {
 		name := waiting[len(waiting)-1]
 		waiting = waiting[:len(waiting)-1]
@@ -130,8 +148,7 @@ func (s *Scaler) reconcile(ctx context.Context) error {
 			claimed++ // a card claimed it meanwhile
 			continue
 		}
-		s.remove(ctx, name, "no job waits for it")
-		os.Remove(aside)
+		s.drop(ctx, name, aside, "no job waits for it")
 	}
 	for claimed+len(waiting) < want {
 		name, err := s.register(ctx)
@@ -172,11 +189,14 @@ func (s *Scaler) register(ctx context.Context) (string, error) {
 	return name, nil
 }
 
-func (s *Scaler) remove(ctx context.Context, name, why string) {
+// drop removes a runner from GitHub and then its registration's file. The file stays when GitHub does not
+// remove the runner, so the next poll tries again.
+func (s *Scaler) drop(ctx context.Context, name, file, why string) {
 	if err := s.Runners.Remove(ctx, name); err != nil {
 		s.Logger.Warn("a runner could not be removed from GitHub", "name", name, "error", err)
 		return
 	}
+	os.Remove(file)
 	s.Logger.Info("removed a runner", "name", name, "why", why)
 }
 
