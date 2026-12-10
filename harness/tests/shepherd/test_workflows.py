@@ -224,7 +224,7 @@ def test_the_playbook_runs_on_a_timer_while_a_request_runs_and_starts_campaigns_
     front, prompt = source(PLAYBOOK)
     on = front[True]
     assert on["schedule"] and set(on["workflow_dispatch"]["inputs"]) == {"issue"}
-    assert on["skip-if-no-match"] == 'label:"shepherd:running"' and on["bots"] == [APP, "github-actions[bot]"]
+    assert on["skip-if-no-match"] == 'label:"shepherd:running"' and on["bots"] == [APP]
     assert on["permissions"] == {"issues": "read"}
     assert compiled(PLAYBOOK)["jobs"]["pre_activation"]["permissions"] == {"issues": "read"}
     outputs = front["safe-outputs"]
@@ -278,17 +278,13 @@ def test_a_campaign_runs_in_a_container_without_privileges_or_in_its_runners_pod
         "start_from",
     }
     campaign, wake = workflow["jobs"]["campaign"], workflow["jobs"]["wake"]
-    assert campaign["runs-on"] == CAMPAIGN
-    assert campaign["permissions"] == {"contents": "read", "issues": "read", "actions": "write"}
+    assert campaign["runs-on"] == CAMPAIGN and set(campaign["permissions"].values()) == {"read"}
     names = [step.get("name") for step in campaign["steps"]]
     assert names.index("Check the campaign") < names.index("Run it without privileges")
     check, container = (
         campaign["steps"][names.index(name)] for name in ("Check the campaign", "Run it without privileges")
     )
     assert names[1:3] == ["Find the runner's pod", "Pod ${{ steps.pod.outputs.workload }}"]
-    started = campaign["steps"][3]
-    assert started["continue-on-error"] is True and "github-token" not in started["with"]
-    assert started["with"]["script"] == wake["steps"][1]["with"]["script"]
     assert 'campaign.py" check' in check["run"] and check["env"]["SHEPHERD_INPUTS"] == "${{ toJSON(inputs) }}"
     assert "inputs." not in json.dumps([step.get("run") for step in campaign["steps"]])
     run = container["run"]
@@ -317,7 +313,7 @@ def test_a_campaign_runs_in_a_container_without_privileges_or_in_its_runners_pod
     lock = (LOCKS / f"{PLAYBOOK}.lock.yml").read_text()
     versions = dict(re.findall(r"uses: (\S+)@[0-9a-f]{40} # (v[\d.]+)", lock))
     used = re.findall(r"uses: (\S+)@(\S+)", text)
-    assert len(used) == 5
+    assert len(used) == 4
     for action, version in used:
         assert versions[action] == version, action
 

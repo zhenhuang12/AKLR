@@ -137,9 +137,8 @@ The job takes three files the campaign left and keeps them as the run's artifact
 applies to), `start_from`, `head`, `changed_files`, `checks`, `validate_tail`, `stress_tail`,
 `knowledge_commit` and `report`.
 
-When the campaign's job has its pod, a step of it starts a pass of the playbook with the job's token
-(`actions: write`), so the issue says that the campaign runs and where; when the job ends, however it
-ends, the workflow's job `wake` starts one as the App. Neither does when a pass already waits. Before the playbook's agent starts, `campaign.py results` lists the workflow's
+When the campaign's job ends, however it ends, the workflow's job `wake` starts a pass of the playbook,
+unless one already waits. Before the playbook's agent starts, `campaign.py results` lists the workflow's
 runs created within `results.created_within_hours`, downloads each completed run's artifact and writes the
 three files, and no other member of it, into `<out>/<run id>/`. `<out>/index.json` has, per run, its
 `issue`, `title`, `status`, `conclusion`, `created`, `updated`, `url`, its `pod` (the address of its

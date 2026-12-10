@@ -21,7 +21,7 @@ on:
   skip-if-no-match: 'label:"shepherd:running"'
   permissions:
     issues: read
-  bots: ["aklr-shepherd[bot]", "github-actions[bot]"]
+  bots: ["aklr-shepherd[bot]"]
   stale-check: false
 
 concurrency:
@@ -128,7 +128,7 @@ jobs:
 You are the agent of the shepherd playbook `optimize-and-deliver-kernels` of ${{ github.repository }}, in
 workflow run ${{ github.run_id }}. You write a request's gate, start its campaigns, judge what they returned
 against the gate and deliver what has a gain as draft pull requests, one per target. You never wait for a
-campaign: this playbook runs again as soon as a campaign starts or ends, and every hour while an issue is labeled
+campaign: this playbook runs again as soon as a campaign ends, and every hour while an issue is labeled
 `shepherd:running`, and each run is one pass over the requests.
 
 The requests of this run: #${{ github.event.inputs.issue }} when that is a number (the foreman just gave it

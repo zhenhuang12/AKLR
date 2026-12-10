@@ -54,7 +54,7 @@ jobs:
     permissions:
       contents: read
       issues: read
-      actions: write
+      actions: read
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -66,23 +66,6 @@ jobs:
         run: echo "workload=$(hostname | sed -n 's/-master-0$//p')" >> "$GITHUB_OUTPUT"
       - name: Pod ${{ steps.pod.outputs.workload }}
         run: 'true'
-      # The campaign has a GPU now: a pass of the playbook writes that, and the pod, on the issue. The
-      # job's own token starts it (the playbook's on.bots has github-actions[bot] for that), since the
-      # App's key never comes to a pod.
-      - name: Start a pass of the playbook, unless one already waits
-        continue-on-error: true
-        uses: actions/github-script@v9.0.0
-        with:
-          script: |
-            const workflow = { ...context.repo, workflow_id: 'optimize-and-deliver-kernels.lock.yml' };
-            const runs = await github.rest.actions.listWorkflowRuns({ ...workflow, per_page: 30 });
-            const waits = ['queued', 'pending', 'requested', 'waiting'];
-            const every = run => (run.display_title || '').trim() === 'optimize-and-deliver-kernels';
-            if (runs.data.workflow_runs.some(run => waits.includes(run.status) && every(run))) {
-              core.info('a pass over every request already waits; it reads this campaign too');
-              return;
-            }
-            await github.rest.actions.createWorkflowDispatch({ ...workflow, ref: 'main' });
       - name: Check the campaign
         env:
           PYTHONDONTWRITEBYTECODE: '1'
