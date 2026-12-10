@@ -19,8 +19,8 @@ request no playbook does (a question, a review, a change to code or documents) i
 foreman does itself.
 
 The agents talk to you in comments on the issue. The request's status is a label: `shepherd:running` (a playbook
-works on it), `shepherd:idle` (nothing to do until you label again), `shepherd:needs-owner` (a question for you)
-or `shepherd:done`.
+works on it), `shepherd:idle` (nothing to do until you label again), `shepherd:needs-diagnose` (it could not go on, and
+the doctor is looking), `shepherd:needs-owner` (the doctor's question for you) or `shepherd:done`.
 
 - Editing the issue changes nothing until you label it `shepherd` again. A changed text starts the request over.
 - Labeling again without an edit means "go on".
@@ -33,9 +33,9 @@ or `shepherd:done`.
 1. **Entry.** The **foreman** (`workflows/foreman.md`) is triggered by the label (`label_command`), for members only (`roles`). Its agent reads the issue and chooses a **playbook**, a workflow
    for one kind of work, by the `description` each declares in its front matter: `optimize-and-deliver-kernels`
    or the doctor, `diagnose-stops`. It replaces the label `shepherd` by the request's status (`replace-label`), so the issue is never
-   without one: `shepherd:running` for the kernel playbook; a
-   request for the doctor is not marked running, so the kernel playbook's passes do not pick it up. It
-   comments its choice (`add-comment`) and starts the playbook with the issue's number (`dispatch-workflow`).
+   without one: `shepherd:running` for the kernel playbook, which it
+   starts with the issue's number (`dispatch-workflow`); `shepherd:needs-diagnose` for the doctor, which
+   that label starts. It comments its choice (`add-comment`).
    When none fits it does the request itself and opens a draft pull request (`create-pull-request`).
 2. **State.** Each request has one file, `<issue>.md`, on the branch `memory/shepherd` (`repo-memory`, shared by
    all three workflows): the text as labeled, the gate, the plan, the campaigns, the pull requests and a log.
@@ -79,15 +79,19 @@ reach.
 
 ## When it stops
 
-The **doctor** (`workflows/diagnose-stops.md`) is started every 15 minutes, and by the foreman when a request
-asks why another stopped. A timed pass first looks, in its `pre_activation` job and without an agent, for
+The foreman and the playbooks never ask you: a request they cannot go on with (a target they cannot resolve,
+a limit it does not fit, a failure that repeats) gets the label `shepherd:needs-diagnose`, with what stopped it
+in the request's file. The **doctor** (`workflows/diagnose-stops.md`) is started by that label, at once, and
+every 15 minutes. It settles a labeled request and returns it to `shepherd:running`, or asks you with
+`shepherd:needs-owner`, which only it sets. A timed pass first looks, in its `pre_activation` job and without an agent, for
 runs that failed or timed out since the pass before it: of every compiled workflow (`*.lock.yml`) but its own,
 so a new playbook is watched without being named, and of `shepherd-campaign.yml`, where a campaign counts once
 it has failed a second time. With none, the pass ends there and the agent's jobs are skipped. It reads a failed run's logs
 with the `agentic-workflows` tool and the request's campaigns with its GitHub tools. A cause in the shepherd's
 own files (`harness/automations/shepherd/`, `harness/tests/shepherd/`) gets one draft pull request; a cause
-elsewhere gets a comment, or an issue titled `[shepherd-doctor]` when no request is involved. It changes no
-label: to go on, fix the cause or edit the issue, then label it again. A foreman run that failed left
+elsewhere gets a comment, or an issue titled `[shepherd-doctor]` when no request is involved. Of a
+request's status it changes only that: to go on after `shepherd:needs-owner`, fix the cause or edit the issue,
+then label it again. A foreman run that failed left
 the label `shepherd` on the issue: take it off first, since only putting it on starts the foreman.
 
 ## The parts

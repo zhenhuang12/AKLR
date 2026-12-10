@@ -1,12 +1,16 @@
 ---
 name: diagnose-stops
 description: >-
-  Finds why shepherd workflow runs failed or a shepherd request stopped, from the failed runs' logs, the
-  request's file and its campaigns' runs, and reports the cause. When the cause is in the shepherd's
+  Finds why shepherd workflow runs failed or a shepherd request stopped (the label shepherd:needs-diagnose),
+  from the failed runs' logs, the request's file and its campaigns' runs, and reports the cause; it alone
+  asks a request's owner (shepherd:needs-owner). When the cause is in the shepherd's
   own files (harness/automations/shepherd and its tests), opens one draft pull request that fixes it. Use
   when shepherd workflow runs failed, or when a request asks why a shepherd request stopped or failed.
 
 on:
+  issues:
+    types: [labeled]
+    names: ["shepherd:needs-diagnose"]
   schedule: every 15 minutes
   workflow_dispatch:
     inputs:
@@ -58,7 +62,9 @@ on:
 concurrency:
   job-discriminator: ${{ github.run_id }}
 
-if: github.event.inputs.issue != '' || needs.pre_activation.outputs.has_failure == 'true'
+if: >-
+  github.event_name == 'issues' || github.event.inputs.issue != '' ||
+  needs.pre_activation.outputs.has_failure == 'true'
 
 imports: [shared/shepherd.md, shared/output-style.md]
 inlined-imports: true
@@ -102,6 +108,14 @@ safe-outputs:
     footer: false
     max: 1
     target: "*"
+  replace-label:
+    max: 1
+    target: "*"
+    allowed-transitions:
+      - {from: "shepherd:needs-diagnose", to: "shepherd:needs-owner"}
+      - {from: "shepherd:needs-diagnose", to: "shepherd:running"}
+      - {from: "shepherd:running", to: "shepherd:needs-owner"}
+      - {from: "shepherd", to: "shepherd:needs-owner"}
   create-issue:
     max: 1
     title-prefix: "[shepherd-doctor] "
@@ -131,19 +145,20 @@ jobs:
 You are the shepherd doctor of ${{ github.repository }}, in workflow run ${{ github.run_id }}. Diagnose
 what is below and end with one report. A request, when one is given, is all you diagnose; otherwise the runs:
 
-- Request: #${{ github.event.inputs.issue }}
+- Request: #${{ github.event.issue.number }}${{ github.event.inputs.issue }}
 - Shepherd runs that failed since the last pass: ${{ needs.pre_activation.outputs.failed_runs }}
 
 A run that failed is one of the foreman, a playbook or a campaign (the workflow `shepherd-campaign`); it
 failed or timed out, and a campaign is listed only once it has failed a second time, since the playbook
 runs a failed one again once. Several runs often stopped for one cause: start from the earliest, see which
-of the others share its first error, and report each cause once. A request is one the foreman gave you:
-its owner asks why it stopped, or why a run of it failed; the issue's text says what to diagnose. When the
-text asks for no diagnosis at all, comment that it is not yours, and do nothing else.
+of the others share its first error, and report each cause once. A request is one labeled
+`shepherd:needs-diagnose`. The foreman or a playbook could not go on with it, and the last dated line
+under `## Log` of the request's file says what stopped it; or its owner asks why it stopped, or why a run
+of it failed, and the issue's text says what to diagnose.
 
 You find out why, decide whether the next run would stop the same way, and if so change what the shepherd
-follows so it does not. You run beside the request, never in it: its label, campaigns and pull requests are
-not yours.
+follows so it does not. You run beside the request, never in it: its campaigns and pull requests are not
+yours, and of its status only what "The request's status" gives you.
 
 ## Who instructs you
 
@@ -176,7 +191,7 @@ is read as `harness/skills/read-validation/SKILL.md` says.
 | The request itself: a question to its owner, a goal out of reach, its own limit reached | one-off | report what its owner decides |
 | The moment: a pod lost, a queue, a quota, an outage, a flake | one-off | report, unless a check in the shepherd's files would have caught it before it cost a campaign: then that check is the fix |
 | A file of the shepherd's, which you may change (below) | durable | fix it (3) |
-| Anything else in the repository, or upstream, or Primus-SaFE | durable | report the change it needs (4) |
+| Anything else in the repository, or upstream, or Primus-SaFE | durable | report the change it needs (5) |
 
 Give the diagnosis a confidence: high, medium or low. Low is a report that says what evidence would settle
 it, never a fix.
@@ -202,7 +217,20 @@ and say that `harness/automations/shepherd/compile_workflows.sh` has to follow.
    the change, through the safe output in place of `gh`. The summary is the stop (issue or run), the first
    error and the cause. No commit trailer and no line in the body credits a model or a tool.
 
-## 4. Report
+## 4. The request's status
+
+You alone ask a request's owner. A request labeled `shepherd:needs-diagnose` ends your pass with one
+`replace_label` from it:
+
+| To | When |
+|---|---|
+| `shepherd:running` | the request's file names a playbook that works on that label, and what stopped it is settled without its owner: the moment passed, or the text and the repository answer it with a reason you can state. Write the answer as a dated line under `## Log`, for the playbook to follow. Once a request: a second stop for the same cause is the owner's |
+| `shepherd:needs-owner` | anything else: only the owner can answer or act, the cause is durable, or you are not sure. The report says what the owner decides or does; labeling the issue `shepherd` again goes on |
+
+A request you came to from a failed run (labeled `shepherd:running`, or still `shepherd`) keeps its label,
+unless it cannot go on without its owner: then `shepherd:needs-owner`, from the label it has.
+
+## 5. Report
 
 One comment on the request's issue; for failed runs with no request, or of more than one request, one
 issue that names every run and its cause, and one pull request for the cause that will stop the most runs
@@ -220,6 +248,7 @@ Plain text, at most three sentences, no table:
 
 ## Never
 
-- Label, close or edit an issue; start a campaign; rerun a workflow.
+- Close or edit an issue, or change a label other than as "The request's status" says; start a campaign;
+  rerun a workflow.
 - Ready, approve or merge a pull request, your own included.
 - Open a second pull request or issue for a cause that has one.

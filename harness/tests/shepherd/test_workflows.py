@@ -187,15 +187,14 @@ def test_the_foreman_is_the_members_entry_and_starts_a_playbook_through_gh_aw():
     assert "roles" not in front[True] and "bots" not in front[True]
     assert front[True]["workflow_dispatch"] is None
     outputs = front["safe-outputs"]
-    assert outputs["dispatch-workflow"] == {"workflows": [PLAYBOOK, DOCTOR], "max": 1}
+    assert outputs["dispatch-workflow"] == {"workflows": [PLAYBOOK], "max": 1}
     assert outputs["create-pull-request"]["draft"] is True
     assert outputs["add-comment"]["target"] == "*" and outputs["replace-label"]["target"] == "*"
     transitions = outputs["replace-label"]["allowed-transitions"]
-    statuses = {"shepherd:running", "shepherd:done", "shepherd:needs-owner", "shepherd:idle"}
+    statuses = {"shepherd:running", "shepherd:done", "shepherd:needs-diagnose", "shepherd:idle"}
     assert {t["to"] for t in transitions if t["from"] == "shepherd"} == statuses
-    assert {t["from"] for t in transitions} == statuses | {"shepherd"} and {
-        t["to"] for t in transitions
-    } == statuses
+    assert {t["from"] for t in transitions} == statuses | {"shepherd", "shepherd:needs-owner"}
+    assert {t["to"] for t in transitions} == statuses
     assert outputs["replace-label"]["max"] == 2 and "queued" not in str(transitions)
     assert set(outputs) - {"report-failure-as-issue", "github-app", "threat-detection"} == {
         "add-comment",
@@ -350,9 +349,10 @@ def test_the_doctor_looks_for_failed_shepherd_runs_on_a_timer_and_starts_its_age
         "has_failure": "${{ steps.failures.outputs.has_failure }}",
         "failed_runs": "${{ steps.failures.outputs.failed_runs }}",
     }
-    assert (
-        front["if"] == "github.event.inputs.issue != '' || needs.pre_activation.outputs.has_failure == 'true'"
-    )
+    assert front["if"].split(" || ")[1:] == [
+        "github.event.inputs.issue != ''",
+        "needs.pre_activation.outputs.has_failure == 'true'",
+    ]
     assert "${{ needs.pre_activation.outputs.failed_runs }}" in prompt
     jobs = compiled(DOCTOR)["jobs"]
     assert jobs["pre_activation"]["permissions"] == {"actions": "read"}
@@ -364,9 +364,42 @@ def test_the_doctor_looks_for_failed_shepherd_runs_on_a_timer_and_starts_its_age
     allowed = front["safe-outputs"]["create-pull-request"]["allowed-files"]
     assert allowed == ["harness/automations/shepherd/**", "harness/tests/shepherd/**"]
     assert front["safe-outputs"]["create-pull-request"]["draft"] is True
-    assert "replace-label" not in front["safe-outputs"] and "jobs" not in front["safe-outputs"]
+    assert "jobs" not in front["safe-outputs"]
     assert "mcp-servers" not in front
     assert "agenticworkflows" in (LOCKS / f"{DOCTOR}.lock.yml").read_text()
+
+
+def test_a_request_that_cannot_go_on_goes_to_the_doctor_and_only_the_doctor_asks_its_owner():
+    asks = {
+        path.stem: {
+            (t["from"], t["to"])
+            for t in source(path.stem)[0]["safe-outputs"]["replace-label"]["allowed-transitions"]
+        }
+        for path in SOURCES
+    }
+    owner, diagnose = "shepherd:needs-owner", "shepherd:needs-diagnose"
+    assert {name for name, pairs in asks.items() if any(to == owner for _, to in pairs)} == {DOCTOR}
+    assert ("shepherd:running", diagnose) in asks[PLAYBOOK] and ("shepherd", diagnose) in asks[FOREMAN]
+    assert asks[DOCTOR] == {
+        (diagnose, owner),
+        (diagnose, "shepherd:running"),
+        ("shepherd:running", owner),
+        ("shepherd", owner),
+    }
+    front, prompt = source(DOCTOR)
+    assert front[True]["issues"] == {"types": ["labeled"], "names": [diagnose]}
+    assert front["if"].startswith("github.event_name == 'issues' || ")
+    assert front["safe-outputs"]["replace-label"]["max"] == 1
+    assert "${{ github.event.issue.number }}" in prompt
+    for name in (FOREMAN, PLAYBOOK):
+        assert (
+            owner
+            not in source(name)[1]
+            .replace("only it asks the owner (`shepherd:needs-owner`)", "")
+            .replace("`shepherd:needs-owner` is the doctor's alone", "")
+            .split("## The shepherd")[0]
+        )
+    assert diagnose in compiled(DOCTOR)["jobs"]["activation"]["if"]
 
 
 def test_every_job_that_reads_a_secret_or_a_variable_of_the_shepherds_is_in_its_environment():

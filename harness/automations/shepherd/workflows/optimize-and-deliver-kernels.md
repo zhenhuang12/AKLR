@@ -93,7 +93,7 @@ safe-outputs:
     target: "*"
     allowed-transitions:
       - {from: "shepherd:running", to: "shepherd:idle"}
-      - {from: "shepherd:running", to: "shepherd:needs-owner"}
+      - {from: "shepherd:running", to: "shepherd:needs-diagnose"}
       - {from: "shepherd:running", to: "shepherd:done"}
   create-pull-request:
     draft: true
@@ -192,10 +192,12 @@ report, not a third run.
 5. Write the request's file. Every request ends its pass with a campaign `queued` or `in_progress`, one
    just dispatched, or a status other than `shepherd:running`.
 
-A request that is not kernel work at all (a question, a review, a change to something that is not a
-kernel) is not this playbook's: record that you handed it back, comment why, and set
-`shepherd:needs-owner`. Labeled again, it goes to the foreman, which does not choose this playbook again for
-the same text.
+**A request you cannot go on with** goes to the doctor at once, never to its owner: a target you cannot
+resolve, a limit the request does not fit, a failure that repeats, a request that is not kernel work at
+all. Write what stopped you, and what you would need to go on, as a dated line under `## Log`, then set
+`shepherd:needs-diagnose` and go to the next request. No question on the issue: the doctor starts on the
+label, reads the file, and either settles it and returns the request to `shepherd:running`, or asks the
+owner. `shepherd:needs-owner` is the doctor's alone.
 
 ## Gate
 
@@ -214,11 +216,11 @@ The gate is the requester's goal, written down once, from the text, under `## Ga
 
   | The text | Do |
   |---|---|
-  | names schema paths or names | those; one that matches nothing is not guessed: ask |
+  | names schema paths or names | those; one that matches nothing is not guessed: you cannot go on |
   | names an op, a backend, a regime, "the kernel-less ones" | the schemas under that op or backend; a regime becomes `points` |
-  | names a model, or anything else no path lists | the schemas the text or the repository lets you name with a reason you can state; none: ask |
+  | names a model, or anything else no path lists | the schemas the text or the repository lets you name with a reason you can state; none: you cannot go on |
   | "keep optimizing", an ordering | every target it covers now, in the text's order (path order otherwise) |
-  | nothing you can resolve | no gate: comment one question that names what you could not resolve, `shepherd:needs-owner` |
+  | nothing you can resolve | no gate: you cannot go on (`shepherd:needs-diagnose`) |
 
 - **Rows.** Each row is `{kind, metric, op, value}`, one of these and no other, against the baseline
   (`new`) or the kernel it replaces (`reoptimize`), as AKLR's `validate` measures it:
@@ -242,7 +244,7 @@ the request (the schema's name, plus the regime when one schema is two targets).
 
 Comment the gate (what you hold the result to, for which kernels, the budget) and launch in the same pass:
 nobody confirms it first. "Show me the plan first": the gate and the comment, no campaign,
-`shepherd:needs-owner`.
+`shepherd:idle`.
 
 ## Launch
 
@@ -335,8 +337,8 @@ Read the request's pull requests (`Refs #<issue>`). Merged or closed: update `##
 one is the owner's verdict, and its target is not run again unless the text says so. A merged one ends its
 target: a new round would start from `main` and need a new branch, which is a new request. Checks failing on
 an open one: what was delivered does not pass CI on the newer `main`; record it, run the target once more
-from its branch, and say so on the pull request. A second failure is a question to the owner: comment it,
-`shepherd:needs-owner`. A branch that has fallen behind `main` is the owner's to update; a campaign does not
+from its branch, and say so on the pull request. A second failure: you cannot go on
+(`shepherd:needs-diagnose`). A branch that has fallen behind `main` is the owner's to update; a campaign does not
 merge `main`.
 
 ## Close
@@ -386,8 +388,8 @@ how many reach the gate; a target with nothing returned yet has `—` in `Speedu
 the table: for a stop, its cause in one sentence; then what the owner has to do, if anything: merge, or
 what to change to get further.
 
-**A question to the owner.** Before there is a table: the question alone, in one or two sentences. Once
-there is one: keep the table, and put the question after it.
+**A request you cannot go on with.** No question. Once there is a table: keep it, with the stopped
+targets' `Status`, and say after it in one sentence that the doctor has the request.
 
 ## Never
 

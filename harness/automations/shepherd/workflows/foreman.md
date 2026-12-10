@@ -67,22 +67,26 @@ safe-outputs:
     allowed-transitions:
       - {from: "shepherd", to: "shepherd:running"}
       - {from: "shepherd", to: "shepherd:done"}
-      - {from: "shepherd", to: "shepherd:needs-owner"}
       - {from: "shepherd", to: "shepherd:idle"}
-      - {from: "shepherd:idle", to: "shepherd:running"}
-      - {from: "shepherd:needs-owner", to: "shepherd:running"}
-      - {from: "shepherd:done", to: "shepherd:running"}
+      - {from: "shepherd", to: "shepherd:needs-diagnose"}
       - {from: "shepherd:running", to: "shepherd:done"}
-      - {from: "shepherd:idle", to: "shepherd:done"}
-      - {from: "shepherd:needs-owner", to: "shepherd:done"}
-      - {from: "shepherd:running", to: "shepherd:needs-owner"}
-      - {from: "shepherd:idle", to: "shepherd:needs-owner"}
-      - {from: "shepherd:done", to: "shepherd:needs-owner"}
       - {from: "shepherd:running", to: "shepherd:idle"}
-      - {from: "shepherd:needs-owner", to: "shepherd:idle"}
+      - {from: "shepherd:running", to: "shepherd:needs-diagnose"}
+      - {from: "shepherd:done", to: "shepherd:running"}
       - {from: "shepherd:done", to: "shepherd:idle"}
+      - {from: "shepherd:done", to: "shepherd:needs-diagnose"}
+      - {from: "shepherd:idle", to: "shepherd:running"}
+      - {from: "shepherd:idle", to: "shepherd:done"}
+      - {from: "shepherd:idle", to: "shepherd:needs-diagnose"}
+      - {from: "shepherd:needs-diagnose", to: "shepherd:running"}
+      - {from: "shepherd:needs-diagnose", to: "shepherd:done"}
+      - {from: "shepherd:needs-diagnose", to: "shepherd:idle"}
+      - {from: "shepherd:needs-owner", to: "shepherd:running"}
+      - {from: "shepherd:needs-owner", to: "shepherd:done"}
+      - {from: "shepherd:needs-owner", to: "shepherd:idle"}
+      - {from: "shepherd:needs-owner", to: "shepherd:needs-diagnose"}
   dispatch-workflow:
-    workflows: [optimize-and-deliver-kernels, diagnose-stops]
+    workflows: [optimize-and-deliver-kernels]
     max: 1
   create-pull-request:
     draft: true
@@ -131,13 +135,13 @@ alone.
    work among other things goes to that playbook. A playbook the file says handed the request back is not
    chosen again for the same text.
 3. **A playbook fits.** Write the file (the playbook, the text, a line in `## Log`), then in this order:
-   the status, `add_comment` that says which playbook has the request and why, and `dispatch_workflow` of
-   that playbook with the issue's number as `issue` and nothing else. Nobody confirms the choice first.
-   - `optimize-and-deliver-kernels`: the status is `shepherd:running`. The kernel playbook runs only for
-     an issue labeled `shepherd:running`; its timed passes take a request whose first run was skipped.
-   - `diagnose-stops`: never `shepherd:running`, which would make the kernel playbook's timed passes take a
-     request that is not theirs. The status is the one the issue has, and `shepherd:idle` when it has
-     none. The doctor reports on the issue and changes no label.
+   the status, `add_comment` that says which playbook has the request and why, and what starts the
+   playbook. Nobody confirms the choice first.
+   - `optimize-and-deliver-kernels`: the status is `shepherd:running`, then `dispatch_workflow` of it with
+     the issue's number as `issue` and nothing else. The kernel playbook runs only for an issue labeled
+     `shepherd:running`; its timed passes take a request whose first run was skipped.
+   - `diagnose-stops`: the status is `shepherd:needs-diagnose`, never `shepherd:running`, and no
+     `dispatch_workflow`: the label starts the doctor.
 4. **None fits.** Do the request as an ordinary task (below); comment that you found no playbook for it and
    took it on yourself, then what you did or found; set the status.
 5. End with a short report of what you chose or did, and why.
@@ -161,7 +165,7 @@ requests and runs, and about 40 minutes for the whole pass.
    | Status | When |
    |---|---|
    | `shepherd:done` | the task is finished |
-   | `shepherd:needs-owner` | you need an answer first, or the task is more than one pass can do: say what is missing. The owner edits the issue and labels it `shepherd` again |
+   | `shepherd:needs-diagnose` | you cannot go on: you need an answer first, or the task is more than one pass can do. Write what is missing as a dated line under `## Log` of the request's file, and ask nothing on the issue: the doctor starts on the label, and only it asks the owner (`shepherd:needs-owner`) |
    | `shepherd:idle` | nothing is left to do now, and the request stands: its owner labels the issue again for more |
 
 ## The status

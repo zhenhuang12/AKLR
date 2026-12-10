@@ -43,7 +43,8 @@ status, which is one label, changed only through `replace_label`:
 |---|---|
 | `shepherd:running` | a playbook works on it; the kernel playbook's timed passes look at it |
 | `shepherd:idle` | nothing to do until its owner labels the issue `shepherd` again |
-| `shepherd:needs-owner` | a question to its owner is on the issue |
+| `shepherd:needs-diagnose` | something stopped it, or it needs an answer: the doctor (`diagnose-stops`) starts on this label |
+| `shepherd:needs-owner` | the doctor's question to its owner is on the issue; only the doctor sets it |
 | `shepherd:done` | finished |
 
 `replace_label` takes `item_number` (the issue), `label_to_remove` and `label_to_add`: the label the
