@@ -290,6 +290,9 @@ In FlyDSL: `../flydsl/moe.md` § grouped_sorted_tokens §6.
 - §3: FlyDSL's fp8/int8 stage 1 caps its channel block at 128 because one 256-channel block made a 256-wide
   intermediate ~40% slower (`moe_gemm_2stage/gemm1.py:62-72`).
 - §3: halving stage 2's A-tile LDS was neutral: not LDS-occupancy-bound *(field, E7)*.
+- §3: on a 513-expert MXFP4 fused MoE (16-row blocks), an M-block's N tiles on one XCD changed stage 1 already at
+  0.1–3.4 routes per expert, losing to the hardware order up to 0.6 and winning from 0.86
+  (`../cases/fused_moe_shuffled_16x16_dim4096_experts513_top11.md` § Unverified records): race it per token count.
 - §3: send padding rows' A loads out of range where each reads a distinct row (out-of-range buffer reads return zero,
   `../hardware/gfx950/memory_and_sync.md` §2.3, `../flydsl/language/limits.md`): +1.0% *(field, E26)*, 58.7 → 57.0 µs
   *(field, E31)*.

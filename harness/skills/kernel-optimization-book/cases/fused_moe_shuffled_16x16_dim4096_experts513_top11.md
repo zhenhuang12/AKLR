@@ -87,9 +87,11 @@ the driver's own (`_gemm2_body`, `_atomic_bf16_epilog`): read the bodies in `ker
     (top-6 of 256, another activation and baseline) stored 21.3 µs for 24 routes and 35.6 for 48 *(field, E3)*:
     0.89 and 0.74 µs a route against 0.66 and 0.60 here (estimated), no faster. It asserts ≤ 511 experts and goes per-route
     up to 64 routes (the 44 of 4 tokens, not the 88 of 8).
-  - **Not the tile orders** (XCD-local made no difference at 16–893 tokens on 896 experts,
-    `../moe/grouped_sorted_tokens.md` §3); **the head only after pricing it** (run twice it added 0.20–0.23 µs at
+  - **The head only after pricing it** (run twice it added 0.20–0.23 µs at
     8–64 tokens on 257 experts, `../moe/few_tokens.md` § Cost and risk; here 513 experts, up to 4× the workgroups).
+- **Stage 1's XCD-contiguous order loses at 4, 8, 12, 20, 28 tokens and, in one stage-1 reading, wins at 40 and
+  72–160; 3 or 4 stage-1 K tiles in flight gain nothing** (§ Unverified records): set the order per token count in
+  `_FOLD`.
 - **4–8% gains, as at 40–160 tokens, may differ by GPU** (one run, one GPU; `../moe/few_tokens.md` §2).
 - **Inter 256's step at 64 → 72 tokens is mostly the baseline's:** 1.12 to 1.251 with kernel times 100.0 and 113.0
   µs, the baseline's about 112.0 and 141.4 *(field, E1)*; why was not read.
@@ -252,7 +254,7 @@ At the seven counts both store the inter-512 kernel took 1.89 to 2.03 times the 
 weights. The 1.278 at 12 tokens stands between 0.973 at 8 and 1.12 at 16: kernel 52.6, 65.1, 86.9 µs, baseline
 about 51.2, 83.2, 97.3 (computed); one run does not say which moved.
 
-Not timed: the head, rank pass, either GEMM or the zeroing alone; the XCD orders against the plain ones; a per-route
+Not timed: the head, rank pass or the zeroing alone; stage 2's XCD order beyond one reading; a per-route
 plan at 4 and 8 tokens; the baseline's launches; any port; a second GPU.
 
 **88 and 176–320 tokens at inter 512: no delivered text, and `kernel_1/` raises.** Kernels the op cards timed on
@@ -271,8 +273,18 @@ routes an expert, where a 257-expert kernel took 16–19% more at 9 (`../moe/IND
 fold against a prologue launch at 88–320 was not timed here; that launch was 2.4–3.0% of its call, and on 257
 experts three nodes took 1.068 and 1.070 times the fold at 256 and 512 tokens (`../moe/few_tokens.md` §1, E13).
 
+## Unverified records
+
+- Counter-signals: stage 1 in the hardware order, against its XCD-contiguous runs, made the call 1.4–2.6% faster at
+  4, 8, 12, 20, 28 tokens *(field, E4)* and stage 1 2.4–6.5% slower at 40, 72, 80, 96, 128, 160 *(field, E5)*.
+  3 or 4 stage-1 K tiles in flight against 2: 4 lost 2.5% and 4.3% of stage 1 at 20 and 32 tokens, about 1 µs
+  either way elsewhere *(field, E5)*. Stage 1 is two thirds of the call: 21.6 and 176.5 µs against stage 2's 9.5 and 88.1 at 4 and 160
+  tokens *(field, E5)*.
+
 ## Evidence
 
 - E1 [2026-12, gfx950 (MI355X), FlyDSL 0.3.2 or later as the kernel requires (the version of the run is not recorded), N=1, the speedup over the baseline and the kernel time stored with the kernel as of this month, one run; the ruler's settings are not stored with the values] hidden 4096, 513 experts, top-11, inter 256, baseline aiter's fused MoE with SiLU on MXFP4 activations; tokens: speedup (µs), 48: 1.129 (89.2); 56: 1.12 (95.0); 64: 1.12 (100.0); 72: 1.251 (113.0); 80: 1.251 (114.0); 88: 1.256 (117.0); 96: 1.252 (119.0); 104: 1.266 (121.0); 112: 1.265 (123.0); 120: 1.284 (123.0); 128: 1.279 (125.0); the accuracy check stored with every size reads passed (MXFP4 fused MoE with the routing sort inside stage 1)
 - E2 [2026-12, gfx950 (MI355X), FlyDSL 0.3.2 or later as the kernel requires (the version of the run is not recorded), N=1, the speedup over the baseline and the kernel time stored with the kernel as of this month, one run; the ruler's settings are not stored with the values] `kernel_1/`: the same layer and baseline at inter 512; tokens: speedup (µs), 4: 0.998 (29.2); 8: 0.973 (52.6); 12: 1.278 (65.1); 16: 1.12 (86.9); 20: 1.19 (95.4); 24: 1.18 (113.0); 28: 1.174 (123.0); 32: 1.125 (142.0); 40: 1.083 (155.0); 48: 1.047 (181.0); 56: 1.066 (188.0); 64: 1.056 (200.0); 72: 1.055 (214.0); 80: 1.058 (222.0); 96: 1.04 (241.0); 128: 1.063 (252.0); 160: 1.072 (260.0); the accuracy check stored with every size reads passed (MXFP4 fused MoE with the routing sort inside stage 1)
 - E3 [2026-12, gfx950 (MI355X), FlyDSL 0.3.2 or later as the kernel requires (the version of the run is not recorded), N=1, the speedup over aiter's fused MoE and the kernel time stored with that kernel as of this month, one run; the ruler's settings are not stored with the values] another layer and kernel, the per-route kernel of cases/fused_moe_interleave_swiglu (clamped SwiGLU on gate/up-interleaved weights, hidden 4096, 256 experts, top-6, inter 512; a workgroup per route and 16 columns, bf16 MFMAs, two launches, no sort): speedup 3.311, 2.534, 1.751, 1.388 at 1, 2, 4, 8 tokens; kernel 9.72, 13.4, 21.3, 35.6 µs; the accuracy check stored with every size reads passed
+- E4 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=3 paired rounds on one GPU, kernel time of CUDA-graph replays with L2 and MALL flushed before each call (flush not counted), each round's per-size median against the unmodified kernel's; same-kernel repeats read 1.0003–1.0018; no test case] `kernel_1/` with stage 1's XCD-contiguous flag off at 4, 8, 12, 20, 28 tokens: unmodified / modified time 1.014, 1.026, 1.021, 1.022, 1.015 there, 0.9975–1.0002 at the 12 unchanged sizes; outputs passed the bounded check
+- E5 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1 per arm (N=3 for the stage-1 order at up to 40 tokens), eager calls, kernel durations from the PyTorch profiler, median of 10 calls each after a 1 GiB buffer write, one GPU, no test case] `kernel_1/`, stage-1 µs, hardware order / XCD-contiguous: 21.1 / 21.8 at 4 tokens, 37.1 / 38.4 at 8, 65.1 / 67.4 at 20, 85 / 86.8 at 28, 111 / 107 at 40, 154.4 / 146–149 at 72, 159.8 / 152–156 at 80, 171.7 / 165 at 96, 181.6 / 173 at 128, 187.5 / 176–177 at 160; stage 1 with 4 / 2 K tiles in flight (A stages one more, LDS sized to match) 68.6 / 66.9 at 20 tokens, 94.1 / 90.2 at 32, within about 1 µs at the other sizes, as were 3; at 4 tiles and 4 tokens 230 VGPRs, no scratch, loop waits at `vmcnt(32)`–`vmcnt(33)`; unmodified kernel, stage 1 / stage 2: 21.6 / 9.5 µs at 4 tokens, 176.5 / 88.1 at 160
