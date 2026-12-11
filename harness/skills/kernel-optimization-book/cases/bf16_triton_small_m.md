@@ -32,7 +32,7 @@ The N 2624 × K 6144 kernel is not carried: § Code 1, 2, 4 hold its code.
   2048 (25 MB) or N 2624 × K 6144 (32 MB), GLM-5.2's output and QKV projections (FlyDSL kernels for both:
   [cases/bf16_glm52_wide_n](bf16_glm52_wide_n.md)). Baseline: aiter's tuned `gemm_a16w16`.
 - M 2, 4, 8, 16, 32, 64 at N 6144 × K 2048; 2, 4, 8, 64 at N 2624 × K 6144. M = 1, N 2624 × K 6144 at M 16 and
-  32, and M ≥ 128 have no Triton kernel.
+  32, and M ≥ 128 are outside these kernels.
 - `bitwise`: same bytes run to run, SQNR ≥ 45 dB ([triton/numerics](../triton/numerics.md) §1), so K is split only
   where a second kernel adds the partials in a fixed order ([triton/gemm](../triton/gemm.md) §1, §9). No atomics;
   one output over 50 runs at each size, including the split size *(field, E1)*. A new tile, split or K rotation
@@ -61,9 +61,11 @@ The N 2624 × K 6144 kernel is not carried: § Code 1, 2, 4 hold its code.
   *(field, E5)*. Program order instead of the remap: up to 1.8% more flushed, but 5–16% less at N 6144 × K 2048,
   M ≤ 16 with a warm weight, 1 run *(field, E6)*. The ruler flushes before each call ([triton/tuning](../triton/tuning.md) §1).
 - **The split's reduce is a second launch:** at N 2624 × K 6144, M = 64 the call read 12.49–12.65 µs *(field, E7)*,
-  4.2 µs more than its GEMM alone under Kineto (the timer's per-kernel cost) *(field, E8)* and 1.87 µs more under a
-  device-graph event timer *(field, E9)* ([triton/authoring](../triton/authoring.md) §7). Its XCD runs (30 or 31
-  tiles) cross the 41-tile splits: five XCDs straddle two (computed; [triton/gemm](../triton/gemm.md) §9).
+  4.2 µs more than its GEMM alone under Kineto (that timer's per-kernel cost) *(field, E8)* and 1.87 µs more under a
+  device-graph event timer *(field, E9)* ([triton/authoring](../triton/authoring.md) §7); the ruler's timer since it
+  signals only the timed kernels reads an empty kernel at about 2.2 µs (`../pitfalls/profiled_timer_floor.md` E9).
+  Its XCD runs (30 or 31 tiles) cross the 41-tile splits: five XCDs straddle two (computed;
+  [triton/gemm](../triton/gemm.md) §9).
 
 ## Mechanism
 

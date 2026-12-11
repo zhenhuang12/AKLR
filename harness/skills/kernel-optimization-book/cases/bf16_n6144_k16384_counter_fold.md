@@ -16,8 +16,8 @@ measured:
 
 # bf16 GEMM at N 6144 × K 16384: K split across workgroups, folded by the last split to count in
 
-Two FlyDSL kernels for `out = a @ b.T` on a 192 MiB weight ("m" is M): one for m 1, 2, 4, …, 128, the other for m 256
-to 4096, of which 256 and 512 run FlyDSL code. At m ≤ 16 each workgroup streams a strip of B over the whole K; from
+Two FlyDSL kernels for `out = a @ b.T` on a 192 MiB weight ("m" is M): one for m 1, 2, 4, …, 128, the other, withdrawn, for m 256
+to 4096, FlyDSL code at 256 and 512. At m ≤ 16 each workgroup streams a strip of B over the whole K; from
 m 32, K is split 4 or 8 ways and folded inside the launch: each split publishes its packed partial and counts in on
 an atomic counter, and the split that finds all others counted adds the planes in split order; no workgroup waits.
 [gemm/wait_free_fold](../gemm/wait_free_fold.md) explains the fold step by step on this code; `../gemm/small_m.md` §4
@@ -31,7 +31,7 @@ has the split-K rules, §6 the K-start stagger.
 
 - `a` (m, k) and `b` (n, k) bf16, row-major, not preshuffled, no bias, bf16 `out`; N = 6144, K = 16384.
 - The first kernel's tables cover every m up to 128 (an m between sizes takes the next size's row) and send a larger
-  m to `torch.matmul`. The second has a FlyDSL kernel at m 256 and 512 only; m 1024 and 2048 run a fixed hipBLASLt
+  m to `torch.matmul`. The second (withdrawn) has a FlyDSL kernel at m 256 and 512 only; m 1024 and 2048 run a fixed hipBLASLt
   solution where installed (else `torch.matmul`), m 4096 `torch.matmul`. Its code is not shown here.
 - `bitwise`: every sum of partials adds in a fixed order (wave order in a strip, split order in the fold); atomics act
   on counters only (`../gemm/correctness.md` §8).
@@ -167,7 +167,7 @@ do *(field, E2)*.
   build that folded this way (launch-tagged counters) a stress test on 16–128 CU streams with a second launch passed
   every mask *(field, E14)*, and the ordering test found 0 of 340 launches differing *(field, E4)*. Kineto on a shared
   node lost whole measurements to a tracer fault: `../pitfalls/profiler_misses_kernels.md`.
-- Stored with `kernel_1.py`, one later run, ruler not stored: 1.124–1.493 at its 8 sizes *(field, E15)*.
+- Stored with `kernel_1.py`, one later run, ruler not stored: 1.117–1.505 at its 8 sizes *(field, E15)*.
 
 ## Evidence
 
@@ -185,4 +185,4 @@ do *(field, E2)*.
 - E12 [2026-10, gfx950, FlyDSL 0.3.2, N=5 readings per arm, per-kernel CUDA-graph timer (1 GiB flush per call), one process per set with a fresh FlyDSL cache, two GPUs; placement alone moved a case about ±1 µs between processes] per-block K start `(bid·R) mod loops` against none (B `sc0 nt`): GPU 3 m=1/2/4/8/16/32/64/128 32.98/33.10/31.89/32.71/33.09/33.81/38.28/43.91 against 34.93/36.85/34.81/35.50/36.28/35.99/39.77/48.71 µs; GPU 6 the same sign on every case, 2.4–5.5 µs; HBM read 202–244 MB per call with and without it, request stalls lower with it (bf16 GEMM n6144 k16384)
 - E13 [2026-10, gfx950, FlyDSL 0.3.2, N=5 readings per arm, as E12] m=128 (A 128 × 16384 bf16 = 4 MiB, every split of a tile on XCD `bid mod 8`): per-block starts R=1 61.72 µs (R=3 and 5 61.8–63.4 on GPU 6) against R=16, one start per XCD, 43.91; with the A loads removed R=1 34.59 against 37.08; m=64 (A 2 MiB) R=1 38.93 < R=3 39.54 < R=16 42.01 (GPU 6); with each XCD on one K split, R=1 41.96–42.00 against R=16 42.46 (bf16 GEMM n6144 k16384)
 - E14 [2026-11, gfx950, FlyDSL 0.3.2, N=3 tries a case, the tuning run's stress test: CU-masked streams of 16/32/64/128 CUs and a second launch beside the kernel, NaN summed over the tries] splits that polled flags and planes up to a cap, then wrote NaN: up to 4.7 M NaN at m=256 and m=512, calls of up to 140 ms on 16 CUs; the arrival-fold rewrite passed every mask (bf16 split-K GEMM n6144 k16384)
-- E15 [2026-12, gfx950 (MI355X), FlyDSL 0.3.2 or later as the kernels require (the version of the runs is not recorded), N=1, the speedup over the baseline and the kernel time stored with the carried kernel as of this month, one run per kernel; the ruler's settings are not stored with the values] `kernel_1.py`, m: speedup (µs): 1: 1.229 (31.2); 2: 1.222 (31.4); 4: 1.226 (31.4); 8: 1.38 (31.3); 16: 1.363 (31.5); 32: 1.124 (36.0); 64: 1.493 (37.4); 128: 1.223 (47.9); the accuracy check stored with every size reads passed
+- E15 [2026-12, gfx950 (MI355X), FlyDSL 0.3.2 or later as the kernels require (the version of the runs is not recorded), N=1, the speedup over the baseline and the kernel time stored with the carried kernel as of this month, one run per kernel; the ruler's settings are not stored with the values] `kernel_1.py`, m: speedup (µs): 1: 1.227 (31.3); 2: 1.228 (31.3); 4: 1.232 (31.3); 8: 1.391 (31.0); 16: 1.394 (31.7); 32: 1.117 (36.3); 64: 1.505 (38.0); 128: 1.23 (48.1); the accuracy check stored with every size reads passed

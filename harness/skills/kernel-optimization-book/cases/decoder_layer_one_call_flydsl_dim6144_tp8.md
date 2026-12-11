@@ -9,8 +9,8 @@ gens: [gfx950]
 flydsl: 0.3.2
 basis: "measured N=1 for the speedups, which are the ones stored with the kernels, one run per kernel; the rest is read from the kernels' source"
 measured:
-  - {metric: "speedup over what SGLang runs for the layer on aiter and its custom all-reduce, as stored with each kernel, one run per kernel", value: "MoE layer given its top-k: 3.275–3.483 at 1–2 rows, 2.637–2.865 at 3–4, 2.043–2.507 at 5–8 (48.7–102.0 µs); MoE layer selecting its top-k: 3.168–3.239, 2.592–2.861, 2.096–2.399 (68.0–124.0 µs), and 2.858–3.126 at 1 row and 2.067–2.566 at 4 rows with 100032 and 500032 slots (71.5–133.0 µs); dense layer selecting its top-k: 3.069–3.169, 2.434–2.709, 1.915–2.262 (62.3–101.0 µs), and 2.817–3.102 and 1.926–2.356 (64.1–118.0 µs)", gpu: MI355X, workload: "8 ranks, model dim 6144, 8 heads a rank, top-2048, 256 routed experts of intermediate dim 256 and a shared one or a dense MLP of intermediate dim 1536, an fp8 or a bf16 KV pool of 4096 slots, 1–8 rows; with the index also 1 and 4 rows at 100032 and 500032 slots", date: "2026-12"}
-  - {metric: "speedup over what SGLang runs for the op on aiter and its custom all-reduce or all-gather, as stored with each kernel, one run per kernel", value: "LM head 1.431–1.521 (52.3–58.8 µs); NextN entry 3.265 at 1 row falling to 2.207 at 8 (18.6–28.6 µs); embedding 1.454–1.666 (11.3–12.2 µs)", gpu: MI355X, workload: "8 ranks, model dim 6144, 19360 vocabulary rows a rank of 154880, 1–8 rows", date: "2026-12"}
+  - {metric: "speedup over what SGLang runs for the layer on aiter and its custom all-reduce, as stored with each kernel, one run per kernel", value: "MoE layer given its top-k: 3.275–3.483 at 1–2 rows, 2.637–2.865 at 3–4, 2.043–2.507 at 5–8 (48.7–102.0 µs); MoE layer selecting its top-k: 3.142–3.239, 2.589–2.861, 2.094–2.399 (67.4–124.0 µs), and 2.867–3.126 at 1 row and 2.07–2.566 at 4 rows with 100032 and 500032 slots (71.1–133.0 µs); dense layer selecting its top-k: 3.069–3.169, 2.434–2.709, 1.915–2.262 (62.3–101.0 µs), and 2.817–3.102 and 1.926–2.356 (64.1–118.0 µs)", gpu: MI355X, workload: "8 ranks, model dim 6144, 8 heads a rank, top-2048, 256 routed experts of intermediate dim 256 and a shared one or a dense MLP of intermediate dim 1536, an fp8 or a bf16 KV pool of 4096 slots, 1–8 rows; with the index also 1 and 4 rows at 100032 and 500032 slots", date: "2026-12"}
+  - {metric: "speedup over what SGLang runs for the op on aiter and its custom all-reduce or all-gather, as stored with each kernel, one run per kernel", value: "LM head 1.431–1.521 (52.3–58.8 µs); NextN entry 3.353 at 1 row falling to 2.257 at 8 (18.0–27.5 µs); embedding 1.503–1.69 (11.2–12.1 µs)", gpu: MI355X, workload: "8 ranks, model dim 6144, 19360 vocabulary rows a rank of 154880, 1–8 rows", date: "2026-12"}
 ---
 
 # A decoder layer in one call: FlyDSL, model dim 6144, one launch a rank on 8 GPUs (TP8)
@@ -69,7 +69,7 @@ through launch-tagged mailboxes. Built on [cases/mla_qkv_a_norm_gluon_hidden6144
 
 ## Counter-signals
 
-- **The head (1.431–1.521, 52.3–58.8 µs) and the embedding (1.454–1.666, 11.3–12.2 µs) are the weakest**, lowest
+- **The head (1.431–1.521, 52.3–58.8 µs) and the embedding (1.503–1.69, 11.2–12.1 µs) are the weakest**, lowest
   at 1 row; none of the 88 sizes is under 1.05 *(field, E1)*. Both times are flat in the rows. Read, not timed:
   the head reads this rank's 19360 × 6144 bf16 weight, 237,895,680 B a call, and adds to the GEMM only the gather
   and the fp32 cast; the embedding copies at most 8 rows, leaving a launch and two rounds of stores and polls.
@@ -162,7 +162,7 @@ and applies w_vc and the quantization. The MoE has no sort and no route list (as
 [cases/fused_moe_shuffled_16x16](fused_moe_shuffled_16x16.md) at 1–2 tokens): every workgroup of UG or M2
 computes every row's top 8; to 4 rows each (row, slot) streams its expert (an expert chosen by several rows once
 at 1, 2, 4 rows), from 5 rows the distinct experts are indexed in LDS by ballots. MoE with fp8 experts as its own
-op at dim 7168: `cases/fp8_moe_gluon_dim7168`.
+op at dim 7168: [cases/fp8_moe_gluon_dim7168](fp8_moe_gluon_dim7168.md).
 
 **Between the GPUs** (§ Code 3). Each rank's uncached buffer per kind is exported by `hipIpcGetMemHandle`, the
 handles exchanged through `torch.distributed`. Peer stores and own loads carry system scope (`sc0 sc1`); no fence,
@@ -170,7 +170,7 @@ no acquire; two halves by the tag's parity ([communication/ep_dispatch_combine](
 §2). The attention's sum is a reduce-scatter (O): task t's 32 columns belong to rank t mod 8, which adds the 8 bf16 partials in rank order and
 stores bf16(`hidden_states` + sum) into each rank's stream region ("a quarter of an all-to-all's bytes"). The MLP's
 sum is an all-to-all (DN, M3, D3): each rank stores its bf16 values into all 8 buffers and adds its 8 slots in rank
-order. An owner-rank sum like this: `cases/mxfp4_latent_moe_gluon_dim7168` (its
+order. An owner-rank sum like this: [cases/mxfp4_latent_moe_gluon_dim7168](mxfp4_latent_moe_gluon_dim7168.md) (its
 Mechanism, The tail); collectives in general: [communication/INDEX](../communication/INDEX.md).
 
 **The three small ops**, 256 workgroups each: the head's 1210 16-row tiles in five rounds, bf16 sums gathered into
@@ -274,17 +274,18 @@ an IEEE-rounded division.
 ## Result
 
 Stored speedups over the baseline of § Applies when, per size in E1 *(field, E1)*: 1.915–3.483 for the three layer
-forms at 48.7–133.0 µs, 2.207–3.265 for the NextN entry, 1.454–1.666 for the embedding, 1.431–1.521 for the head.
+forms at 48.7–133.0 µs, 2.257–3.353 for the NextN entry, 1.503–1.69 for the embedding, 1.431–1.521 for the head.
 No size is under 1.05.
 
-What a launch is worth: an empty kernel reads 1.69 µs replayed back to back in a CUDA graph and 3.93–4.29 µs on
-rulers that profile the queue ([pitfalls/profiled_timer_floor](../pitfalls/profiled_timer_floor.md);
-[patterns/launch_floor_small_m](../patterns/launch_floor_small_m.md)); the stored values' ruler is not stored. One
-launch for each of the baseline's fifteen calls of a MoE layer is about 25 µs back to back (estimated), a fifth of
-the 119 µs between the baseline's about 168 µs and the kernel's 48.7 µs at 1 row (estimated from the stored speedup
-and time); calls that launch more than one kernel make it more (an fp8 linear is a quantization and a GEMM). How
-the gap divides between launches, hand-offs and work was not timed; nor a stage alone, a busy GPU, SGLang's path
-with registered buffers and without the extra norm, more than 8 rows, any port.
+What a launch is worth: an empty kernel reads 1.69 µs replayed back to back in a CUDA graph, 3.93–4.29 µs on rulers
+that profile the queue, and about 2.2 µs (one workgroup) on the kernel tracer since it signals only the timed kernels
+([pitfalls/profiled_timer_floor](../pitfalls/profiled_timer_floor.md) E9;
+[patterns/launch_floor_small_m](../patterns/launch_floor_small_m.md)); the stored values were timed before it did, the
+ruler's settings not stored. One launch for each of the baseline's fifteen calls of a MoE layer is about 25 µs back to
+back (estimated), a fifth of the 119 µs between the baseline's about 168 µs and the kernel's 48.7 µs at 1 row
+(estimated from the stored speedup and time); calls that launch more than one kernel make it more (an fp8 linear is a
+quantization and a GEMM). How the gap divides between launches, hand-offs and work was not timed; nor a stage alone, a
+busy GPU, SGLang's path with registered buffers and without the extra norm, more than 8 rows, any port.
 
 ## Unverified records
 
@@ -298,4 +299,4 @@ From the package's comments and the op's definition, no ruler or run record:
 
 ## Evidence
 
-- E1 [2026-12, gfx950 (MI355X), FlyDSL 0.3.2 or later (its version was not recorded), N=1, the speedup over the baseline and the kernel time stored with each of the nine kernels as of this month, one run per kernel; the ruler's settings are not stored with the values] rows: speedup (µs), at a KV pool of 4096 slots unless a slot count is given. MoE layer, top-k given, fp8 pool: 1: 3.275 (49.3); 2: 3.409 (54.8); 3: 2.777 (63.7); 4: 2.637 (68.6); 5: 2.431 (81.7); 6: 2.304 (88.5); 7: 2.107 (96.6); 8: 2.043 (102.0). MoE layer, top-k given, bf16 pool: 1: 3.448 (48.7); 2: 3.483 (55.6); 3: 2.865 (63.9); 4: 2.766 (69.1); 5: 2.507 (81.6); 6: 2.351 (87.9); 7: 2.168 (97.3); 8: 2.089 (102.0). MoE layer with the index, fp8 pool: 1: 3.172 (68.0); 2: 3.197 (74.5); 3: 2.737 (82.9); 4: 2.592 (89.4); 5: 2.358 (106.0); 6: 2.265 (112.0); 7: 2.096 (122.0); 8: 2.113 (123.0); 1 at 100032 slots: 3.117 (71.5); 1 at 500032 slots: 2.858 (88.1); 4 at 100032 slots: 2.495 (97.7); 4 at 500032 slots: 2.067 (131.0). MoE layer with the index, bf16 pool: 1: 3.168 (68.9); 2: 3.239 (75.7); 3: 2.861 (84.0); 4: 2.679 (89.6); 5: 2.399 (107.0); 6: 2.298 (113.0); 7: 2.126 (124.0); 8: 2.129 (124.0); 1 at 100032 slots: 3.126 (71.9); 1 at 500032 slots: 2.94 (86.0); 4 at 100032 slots: 2.566 (96.0); 4 at 500032 slots: 2.105 (133.0). Dense layer with the index, fp8 pool: 1: 3.069 (62.3); 2: 3.111 (66.0); 3: 2.657 (71.6); 4: 2.434 (77.7); 5: 2.214 (86.2); 6: 2.119 (90.6); 7: 2.004 (96.8); 8: 1.915 (101.0); 1 at 100032 slots: 3.041 (64.1); 1 at 500032 slots: 2.817 (80.6); 4 at 100032 slots: 2.3 (85.5); 4 at 500032 slots: 1.926 (118.0). Dense layer with the index, bf16 pool: 1: 3.157 (63.1); 2: 3.169 (67.4); 3: 2.709 (72.2); 4: 2.519 (77.6); 5: 2.262 (87.5); 6: 2.174 (90.6); 7: 2.057 (96.5); 8: 1.958 (101.0); 1 at 100032 slots: 3.102 (65.3); 1 at 500032 slots: 2.876 (82.2); 4 at 100032 slots: 2.356 (86.7); 4 at 500032 slots: 1.969 (118.0). LM head: 1: 1.431 (52.3); 2: 1.521 (53.0); 3: 1.488 (54.8); 4: 1.491 (55.3); 5: 1.502 (55.6); 6: 1.503 (56.2); 7: 1.477 (58.0); 8: 1.468 (58.8). NextN entry: 1: 3.265 (18.6); 2: 3.001 (20.4); 3: 2.798 (22.2); 4: 2.646 (23.4); 5: 2.56 (24.4); 6: 2.473 (25.8); 7: 2.302 (27.0); 8: 2.207 (28.6). Embedding: 1: 1.454 (11.6); 2: 1.534 (11.3); 3: 1.547 (11.5); 4: 1.595 (11.6); 5: 1.587 (12.0); 6: 1.666 (11.9); 7: 1.597 (12.2); 8: 1.578 (12.1); the accuracy check stored with each of the 88 sizes reads passed (a GLM-5.3 decoder layer on one rank of 8, model dim 6144, with its head, NextN entry and embedding)
+- E1 [2026-12, gfx950 (MI355X), FlyDSL 0.3.2 or later (its version was not recorded), N=1, the speedup over the baseline and the kernel time stored with each of the nine kernels as of this month, one run per kernel; the ruler's settings are not stored with the values] rows: speedup (µs), at a KV pool of 4096 slots unless a slot count is given. MoE layer, top-k given, fp8 pool: 1: 3.275 (49.3); 2: 3.409 (54.8); 3: 2.777 (63.7); 4: 2.637 (68.6); 5: 2.431 (81.7); 6: 2.304 (88.5); 7: 2.107 (96.6); 8: 2.043 (102.0). MoE layer, top-k given, bf16 pool: 1: 3.448 (48.7); 2: 3.483 (55.6); 3: 2.865 (63.9); 4: 2.766 (69.1); 5: 2.507 (81.6); 6: 2.351 (87.9); 7: 2.168 (97.3); 8: 2.089 (102.0). MoE layer with the index, fp8 pool: 1: 3.142 (67.4); 2: 3.216 (73.7); 3: 2.793 (82.4); 4: 2.589 (89.1); 5: 2.366 (106.0); 6: 2.264 (112.0); 7: 2.094 (122.0); 8: 2.095 (123.0); 1 at 100032 slots: 3.112 (71.1); 1 at 500032 slots: 2.867 (87.8); 4 at 100032 slots: 2.463 (97.5); 4 at 500032 slots: 2.07 (132.0). MoE layer with the index, bf16 pool: 1: 3.168 (68.9); 2: 3.239 (75.7); 3: 2.861 (84.0); 4: 2.679 (89.6); 5: 2.399 (107.0); 6: 2.298 (113.0); 7: 2.126 (124.0); 8: 2.129 (124.0); 1 at 100032 slots: 3.126 (71.9); 1 at 500032 slots: 2.94 (86.0); 4 at 100032 slots: 2.566 (96.0); 4 at 500032 slots: 2.105 (133.0). Dense layer with the index, fp8 pool: 1: 3.069 (62.3); 2: 3.111 (66.0); 3: 2.657 (71.6); 4: 2.434 (77.7); 5: 2.214 (86.2); 6: 2.119 (90.6); 7: 2.004 (96.8); 8: 1.915 (101.0); 1 at 100032 slots: 3.041 (64.1); 1 at 500032 slots: 2.817 (80.6); 4 at 100032 slots: 2.3 (85.5); 4 at 500032 slots: 1.926 (118.0). Dense layer with the index, bf16 pool: 1: 3.157 (63.1); 2: 3.169 (67.4); 3: 2.709 (72.2); 4: 2.519 (77.6); 5: 2.262 (87.5); 6: 2.174 (90.6); 7: 2.057 (96.5); 8: 1.958 (101.0); 1 at 100032 slots: 3.102 (65.3); 1 at 500032 slots: 2.876 (82.2); 4 at 100032 slots: 2.356 (86.7); 4 at 500032 slots: 1.969 (118.0). LM head: 1: 1.431 (52.3); 2: 1.521 (53.0); 3: 1.488 (54.8); 4: 1.491 (55.3); 5: 1.502 (55.6); 6: 1.503 (56.2); 7: 1.477 (58.0); 8: 1.468 (58.8). NextN entry: 1: 3.353 (18.0); 2: 3.097 (19.7); 3: 2.911 (21.1); 4: 2.736 (22.4); 5: 2.635 (23.5); 6: 2.537 (24.8); 7: 2.352 (26.2); 8: 2.257 (27.5). Embedding: 1: 1.503 (11.3); 2: 1.556 (11.2); 3: 1.568 (11.4); 4: 1.621 (11.5); 5: 1.633 (11.7); 6: 1.69 (11.8); 7: 1.62 (11.9); 8: 1.569 (12.1); the accuracy check stored with each of the 88 sizes reads passed (a GLM-5.3 decoder layer on one rank of 8, model dim 6144, with its head, NextN entry and embedding)

@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import sys
 
-from aklr.core.platform.env import ENV_SGLANG_EAGER_DECODE
 from aklr.core.runtime.dispatch import replayed_step
 from aklr.plugins.sglang.hook import sglang_route, sglang_version, sglang_version_matches
 
@@ -31,7 +30,7 @@ __all__ = ["start"]
 
 _FLAG = "--cuda-graph-backend-decode"
 # the releases whose ModelRunner._forward_raw and ForwardMode.is_cuda_graph were read
-_VERSIONS = ("0.5.22",)
+_VERSIONS = ("0.5.22", "0.5.23")
 
 
 def start() -> None:
@@ -40,7 +39,7 @@ def start() -> None:
     installed = sglang_version()
     if not sglang_version_matches(installed, _VERSIONS):
         raise RuntimeError(
-            f"{ENV_SGLANG_EAGER_DECODE}=1: sglang {installed} is not one of {', '.join(_VERSIONS)}, "
+            f"AKLR_SGLANG_EAGER_DECODE=1: sglang {installed} is not one of {', '.join(_VERSIONS)}, "
             "the releases whose decode step this mode marks"
         )
     kept, is_value = [], False

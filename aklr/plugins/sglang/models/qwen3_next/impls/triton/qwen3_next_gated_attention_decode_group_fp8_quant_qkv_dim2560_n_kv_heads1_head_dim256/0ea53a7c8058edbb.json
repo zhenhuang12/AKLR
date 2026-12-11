@@ -216,8 +216,8 @@
         "scale": 0.0625
       },
       "accuracy": "passed",
-      "speedup": 3.727,
-      "microseconds": 13.6
+      "speedup": 3.794,
+      "microseconds": 9.45
     }
   ],
   "layout_variants": {

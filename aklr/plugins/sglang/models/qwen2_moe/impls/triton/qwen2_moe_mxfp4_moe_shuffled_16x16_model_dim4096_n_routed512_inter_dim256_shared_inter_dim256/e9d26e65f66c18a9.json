@@ -182,8 +182,8 @@
         "n_tokens": 8
       },
       "accuracy": "passed",
-      "speedup": 1.891,
-      "microseconds": 31.5
+      "speedup": 1.698,
+      "microseconds": 31.7
     }
   ],
   "layout_variants": {

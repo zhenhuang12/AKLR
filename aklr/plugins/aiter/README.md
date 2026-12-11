@@ -112,7 +112,8 @@ aklr/plugins/aiter/
 
 - A contract with `ranks` (the attr holding the group size, e.g. `ep_size`) is called by every rank of its group
   at once. The bench runs a process a rank, one device each, in one `torch.distributed` group; each rank draws every
-  rank's inputs on its own device and calls with its own. Its reference is a `DistOpReference`, whose
+  rank's inputs on its own device and calls with its own. An input declared `shared` (below) is drawn from rank 0's
+  seed for every rank, so every rank passes the same values. Its reference is a `DistOpReference`, whose
   `reference(calls, rank)` takes every rank's call in rank order, all on the calling rank's device, and returns rank
   `rank`'s outputs. Its baseline is a `DistOpBaseline`, whose `profile` starts every rank's call together; its
   `setup()` runs once each rank's process is in the group. The group size is the contract's `ranks` at the
@@ -262,7 +263,10 @@ read through the op's `contract.py`); a schema file's `inputs` and `outputs` ite
   required input such as a KV cache) lets the kernel write it in place; it is not required to, and the input shares
   no byte with another input. The outputs and the mutable inputs are the op's mutable tensors
   (`OpContract.mutable_tensors`): each is checked against the reference after a call, under its `error_bounds`;
-  every other input must be left unchanged.
+  every other input must be left unchanged. `shared` (only when `true`, on a tensor input of a contract with
+  `ranks`; `OpContract` refuses it on an output or without `ranks`) states that every rank of the group passes the
+  same values, such as a tensor-parallel layer's replicated weights: the bench draws it from rank 0's seed on every
+  rank, a rank's other inputs from its own. Like `mutable`, it is not part of a schema file's text.
 - `storage_shape` is the shape of the bytes the kernel receives: const axes are ints, var axes stay names or
   expressions such as `ceil_div(m, 256) * 256`. A 4-bit dtype packs two values into one stored element along the
   last dimension. For integers, call `storage_shape_of(tensor, point)` on the op's contract; from the json alone,
@@ -577,22 +581,6 @@ Options and validators of `validate`: `python -m aklr validate --help`.
 
 ## Environment variables
 
-Read only by `RuntimeEnv()` in `aklr/core/platform/env.py`.
-
-| Variable | Values | Effect |
-|---|---|---|
-| `AKLR_DISABLE` | `1`, `0`, unset, `<contract_id>,...` | emergency stop: every contract, or the listed ones, falls back |
-| `AKLR_MIN_SPEEDUP` | a finite number | the least measured `speedup` over the baseline that a workload needs to be served, default `1.05`; `0` or less also serves unmeasured workloads, never a `failed` one |
-| `AKLR_SOFT_MIN_SPEEDUP` | a finite number, at most `1.05` | validation only: the least speedup over its opponent at which a kernel file the base already holds stays admitted (Soft Entry), default `1.03`; dispatch does not read it |
-| `AKLR_KERNEL_CACHE_DIR` | a path | where kernels are materialized; default `${XDG_CACHE_HOME:-$HOME/.cache}/aklr/kernels` |
-| `AKLR_EXPORT` | `1`, `0`, unset | record calls; any other value is an error |
-| `AKLR_EXPORT_VALUES` | `1`, `0`, unset | with `AKLR_EXPORT=1`, also record each call's index tensors' values for `export mix`; copies the one-dimension ones to the CPU on every call and the others of one call a second, so for diagnostic runs only; any other value is an error |
-| `AKLR_EXPORT_VALUES_OF` | `<contract id>:<tensor input>,...` | with `AKLR_EXPORT_VALUES=1`, also record these tensors, which the recorder's rule (the integer index tensors) does not take; a name that is no row-major tensor input of its contract is an error |
-| `AKLR_EXPORT_VALUES_MAX_BYTES` | a number of bytes | the most one process writes of tensors recorded whole, default 4 GiB |
-| `AKLR_SGLANG_EAGER_DECODE` | `1`, `0`, unset | `1`: with the sglang plugin, the server starts with its decode CUDA graphs off and the calls of the steps they would have served are marked `replayed` in the values lines, so that a recording run holds the decode step's values and call counts; slower than the served engine, for recording runs only; sglang 0.5.22 |
-| `AKLR_VALUES_DIR` | a path | where a workload's values kept whole are read from (`<sha256>.bin`); unset: such a tensor is drawn from its distribution, with a warning |
-| `AKLR_EXPORT_DIR` | a path | the export directory, default `./aklr_export`; setting it alone records nothing |
-| `AKLR_MEASURED_DIR` | a path | a directory laid out like the checkout whose schemas replace the committed ones they name |
-| `AKLR_SGLANG_PLUGIN` | `1`, `0`, unset | `1`: the sglang plugin hooks sglang's layers to its ops and registers its monokernel specs (`aklr/plugins/README.md`); any other value is an error |
-| `AKLR_AITER_PLUGIN` | `1`, `capture`, `0`, unset | `1`: the sglang and vLLM plugins enable AKLR as a provider of aiter's kernel plugin interface (`aklr/plugins/README.md`), whatever `AKLR_SGLANG_PLUGIN` and `AKLR_VLLM_PLUGIN` say; `capture` (sglang only; the vLLM plugin ends the process): AKLR stays out of aiter's enabled providers except while sglang captures a decode CUDA graph, its warm-ups included, so eager forwards (prefill) skip aiter's per-call routing and the decode graphs still run AKLR's kernels; any other value is an error |
-| `AKLR_TRACE` | `plugin`, `op`, `all`, `0`, unset | log, as warnings, each distinct hooked call once per process: `plugin` the vLLM and sglang routes (`[aklr plugin]` lines, logger `aklr.trace.plugin`), `op` every op api dispatch, including the ones aiter makes (`[aklr op]` lines, logger `aklr.trace.op`: the Point, and the kernel serving it or the fallback reason), `all` both; CUDA graph replays run no Python and log nothing; any other value is an error |
+Every `AKLR_*` variable AKLR reads, with its values and default: [`docs/env.md`](../../../docs/env.md),
+generated from the declarations in `aklr/core/platform/env.py`. A value outside the documented ones is
+an error.

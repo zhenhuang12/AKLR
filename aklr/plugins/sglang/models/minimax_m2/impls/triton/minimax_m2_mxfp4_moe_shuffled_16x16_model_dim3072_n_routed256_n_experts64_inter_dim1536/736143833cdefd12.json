@@ -161,7 +161,7 @@
         "expert_offset": 192
       },
       "accuracy": "passed",
-      "speedup": 1.384,
+      "speedup": 1.33,
       "microseconds": 161.0
     }
   ],

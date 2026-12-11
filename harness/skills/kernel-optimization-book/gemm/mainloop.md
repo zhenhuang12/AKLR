@@ -30,12 +30,15 @@ sources:
   - cases/bf16_ring_refill_barrier.md
   - cases/bmm_bf16_one_launch.md
   - cases/fp8_paged_mqa_logits.md
+  - cases/fused_moe_expert_mask_shuffled_16x16_dim4096_top2.md
   - cases/fused_moe_interleave_swiglu.md
   - cases/fused_moe_interleave_swiglu_hidden7168.md
   - cases/fused_moe_shuffled_16x16.md
+  - cases/fused_moe_swiglu_shuffled_16x16_dim6144_top4.md
   - cases/k3_bf16_band_stream.md
   - cases/k3_bf16_splitk_narrow_n.md
   - cases/k3_bf16_splitk_wide_n.md
+  - cases/mxfp4_moe_norm_per_route_dim4096.md
 ---
 
 # The GEMM main loop
@@ -51,8 +54,9 @@ sources:
 **What bounds a large-M bf16 GEMM (N 3072, K 1024):** the fastest kernel measured took 6.85 / 13.8 / 79.6 µs at m 512 /
 2048 / 16384 against 3.57 / 9.20 / 61.0 µs for the call's MFMAs alone on register operands, and 5.05 / 10.5 / 62.9 µs
 with its A/B loads dropped *(field, E49)*: the time above the MFMAs is in hiding the operand loads. A register-only loop
-with no LDS stage was slower at m 512–2048 and faster at m 16384 *(field, E49)*. A second kernel in the call has to save
-more than about 3.6 µs (`../pitfalls/profiled_timer_floor.md`) *(field, E49)*.
+with no LDS stage was slower at m 512–2048 and faster at m 16384 *(field, E49)*. A second kernel in the call had to save
+more than about 3.6 µs on the earlier tracer *(field, E49)*; on the ruler's timer since it signals only the timed
+kernels, about 2.2 µs or more with the grid (estimated; `../pitfalls/profiled_timer_floor.md` E9).
 
 Time the kernel against K before choosing what to change: a large K-independent part (2.46–4.28 µs here) points at
 the launch, first fills and store, a slow K step at the loop *(field, E50)*. On that kernel, no K-start rotation
@@ -238,7 +242,7 @@ error:
 attribute, at `waves_per_eu=2` accumulators of 32–128 AGPRs all got `.agpr_count` 4 and were shuttled, 78% and 83% of
 outputs exact at 32 and 64 (a passing test does not show the allocation is right); an undeclared `a[0:3]` was handed to
 the compiler's own accumulator and 0.4% of outputs were exact *(field, E60)*. After any kernel attribute, read
-`.agpr_count`, `.vgpr_count`, the waves-per-eu fields and the loop's `v_accvgpr_read/write` count (§10).
+`.agpr_count`, `.amdhsa_next_free_vgpr`, the waves-per-eu fields and the loop's `v_accvgpr_read/write` count (§10).
 
 In FlyDSL: `../flydsl/gemm.md` § mainloop §4.
 
@@ -273,7 +277,7 @@ In FlyDSL: `../flydsl/gemm.md` § mainloop §6.
 
 - 8-wave candidates race `waves_per_eu=2` with AGPR budgets 32, 48 and 64 (`_NT_CANDIDATES`, FP8:3193).
 - **A `waves_per_eu` hint above what a loop's registers allow does not move it to that tier** (same register counts,
-  no difference in time) *(field, E63)*: only fewer live registers do. Read `.vgpr_count` and `.vgpr_spill_count`
+  no difference in time) *(field, E63)*: only fewer live registers do. Read `.amdhsa_next_free_vgpr` and `.vgpr_spill_count`
   after any hint.
 - **Fully unrolling a short K loop pays only without spills, and not always then:** rolled took 1.032–1.090× where
   unrolled fit; a spilling unroll took 485.5 against 53.7 µs *(field, E64)*.
@@ -314,7 +318,7 @@ gemm-optimization (FlyDSL's §8.1–§8.3)). fp8's working ridge was not measure
   `../flydsl/guides.md` § gemm-optimization (FlyDSL's §9)). Use ratios to spot a body far from its plan, not to rank
   small changes: +4.5–5.9% loop instructions made no difference, +23.6% cost up to 1.063× in an MFMA-bound kernel and
   nothing in a memory-bound one *(field, E20)*. Time the edit (`attribution.md` §4).
-- Check `.agpr_count`, `.vgpr_count`, `.amdhsa_next_free_vgpr` and scratch after every register-plan or attribute
+- Check `.agpr_count`, `.amdhsa_accum_offset`, `.amdhsa_next_free_vgpr` and scratch after every register-plan or attribute
   change (§4).
 - In a whole-loop kernel, check the back edge has its `s_cmp` and no compiler `s_waitcnt` sits between asm phases.
 

@@ -18,12 +18,15 @@ sources:
   - cases/a8w8_small_n_large_k.md
   - cases/bf16_small_m_column_strip.md
   - cases/dsa_sparse_mla_8_heads.md
+  - cases/dsa_sparse_mla_speculative_steps.md
   - cases/fp8_paged_mqa_logits.md
   - cases/fused_moe_interleave_swiglu_hidden7168.md
   - cases/k3_bf16_splitk_narrow_n.md
+  - cases/kda_chunked_flydsl.md
   - cases/mhc_fused_post_pre.md
   - cases/mla_cprr_split_kv.md
   - cases/mla_sparse_fp8_kv_pool.md
+  - cases/topk_page_slots_radix_select.md
 ---
 
 # Per-shape autotune and the launch path
@@ -133,7 +136,8 @@ In FlyDSL: `../flydsl/gemm.md` § autotune §3.
   per-tensor signature holds dtype, alignment and the unit-stride axis. Turbo's key is the launch's identity, then
   `(shape, stride, dtype)` per tensor, ints by value, other arguments by type name, no stream handle
   (FP8:2988-3005). Data derived from a tensor (a prepacked weight) cannot be keyed on `(shape, stride, dtype)` (wrong
-  result on 49 of 50 calls): store it on the owning module or parameter, or key a weakref with `tensor._version`.
+  result on 49 of 50 calls): store it on the owning module or parameter. `tensor._version` keys nothing a serving
+  framework creates under `torch.inference_mode`: an inference tensor counts no writes, and reading it raises.
 - **A missing discriminator gives a wrong answer, not a slow one.** Turbo's MXFP4 key carries `row_bytes` and
   `scales_prepacked` beyond the shape (FP4:4518-4519, FP4:4650-4651); without either, one call gets the other's
   module.

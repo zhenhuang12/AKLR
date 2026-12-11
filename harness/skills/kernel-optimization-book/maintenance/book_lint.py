@@ -188,7 +188,10 @@ HOST_REPOSITORY = (
     ),
     (
         "is the hash of a kernel definition file",
-        re.compile(r"(?<![\w.@-])[0-9a-f]{16}(?![\w-])|(?<![\w.@/-])[0-9a-f]{4,12}(?:…|\.\.\.)"),
+        re.compile(
+            r"(?<![\w.@-])[0-9a-f]{16}(?![\w-])|(?<![\w.@/-])[0-9a-f]{4,12}(?:…|\.\.\.)"
+            r"|\b(?:flydsl|triton|gluon|hip|tilelang):[a-z][a-z0-9_]*:[0-9a-f]{12}\b"
+        ),
     ),
     (
         "is the name of a kernel definition or of its contract",
@@ -1068,7 +1071,7 @@ def dead_citations(paths: Iterable[Path]) -> list[Issue]:
     """An evidence line of another page cited by its number (`card.md` E12; `card.md` §2, its E12; E12 there) has
     to be a line that page has: renumbering a page's evidence leaves the citations of it pointing at nothing, or at
     another measurement. The page meant is the one the citation follows, else the last one named before it in its
-    paragraph; a citation that names no page of the book is not checked."""
+    paragraph; a citation that names no page of the book is not checked, nor one in fenced code or a comment."""
     pages = {path.resolve(): read_page(path) for path in paths}
     lines = {
         path: frozenset(re.findall(r"^- (E\d+) \[", page.text, re.MULTILINE)) for path, page in pages.items()
@@ -1082,12 +1085,13 @@ def dead_citations(paths: Iterable[Path]) -> list[Issue]:
 
     issues: dict[tuple[str, int], Issue] = {}  # one per citation, whichever forms of it match
     for page in pages.values():
+        prose = _prose(page.body)  # offsets stay those of the body
         for pattern in CITED_RES:
-            for match in pattern.finditer(page.body):
+            for match in pattern.finditer(prose):
                 if "page" in pattern.groupindex:
                     target = named(page, match.group("page"))
                 else:
-                    paragraph = page.body[max(page.body.rfind("\n\n", 0, match.start()), 0) : match.start()]
+                    paragraph = prose[max(prose.rfind("\n\n", 0, match.start()), 0) : match.start()]
                     found = (named(page, name) for name in reversed(re.findall(CITED_PAGE, paragraph)))
                     target = next((path for path in found if path), None)
                 missing = [
@@ -1242,7 +1246,11 @@ def lint_page(page: Page) -> list[Issue]:
     else:
         issues.append(Issue("error", page.rel, 1, f"unknown kind `{kind}`; see CONTRIBUTING.md"))
     lines = page.body.count("\n")  # the text: `sources` grows with the case pages that cite a page
-    if lines > CARD_MAX_LINES and kind != "upstream":
+    if kind == "case" and lines > CASE_MAX_LINES:
+        issues.append(
+            Issue("error", page.rel, 1, f"{lines} lines of text; a case page keeps ≤ {CASE_MAX_LINES}")
+        )
+    elif lines > CARD_MAX_LINES and kind != "upstream":
         issues.append(Issue("warn", page.rel, 1, f"{lines} lines of text; split it (> {CARD_MAX_LINES})"))
     return issues
 
@@ -1296,9 +1304,83 @@ def other_files() -> list[Path]:
     ]
 
 
+# The data the tools read beside the pages (analysis/**/*.json, *.jsonl) name a kernel the way the pages may not, but
+# never by its definition's file name or a hash of it: that name changes whenever the kernel is measured or delivered
+# anew, and a mapping that holds it breaks the next time. A case page's kernels are named by their folder and a line
+# of their source (`kernel`: `dir`, `anchor`, `at`; maintenance/book_sources.py).
+KERNEL_FILE_NAMES = (
+    ("names a kernel definition file", re.compile(r"[0-9a-f]{16}\.json\b")),
+    (
+        "is the hash of a kernel definition file",
+        re.compile(r"(?<![\w.@-])(?=[0-9]*[a-f])[0-9a-f]{16}(?![\w-])"),
+    ),
+    (
+        "is the content hash of a delivered kernel",
+        re.compile(r"\b(?:flydsl|triton|gluon|hip|tilelang):[a-z][a-z0-9_]*:[0-9a-f]{12}\b"),
+    ),
+    ("maps a kernel by its definition's file name", re.compile(r'"definition"\s*:')),
+)
+SOURCE_KEYS = {"kernel", "source", "replace"}
+KERNEL_KEYS = {"dir", "anchor", "at"}
+
+
+def kernel_name_issues() -> list[Issue]:
+    """The tools' data files that name a kernel definition by its file name or a hash, and the entries of
+    analysis/cases/<page>.json `sources` that do not name their kernel by folder, anchor and size."""
+    issues: list[Issue] = []
+    analysis = SKILL_ROOT / "analysis"
+    for path in sorted([*analysis.rglob("*.json"), *analysis.rglob("*.jsonl")]):
+        rel = path.relative_to(SKILL_ROOT).as_posix()
+        for line_no, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            for what, pattern in KERNEL_FILE_NAMES:
+                found = pattern.search(line)
+                if found:
+                    issues.append(
+                        Issue(
+                            "error",
+                            rel,
+                            line_no,
+                            f"`{found.group(0)}` {what}, a name that changes when the kernel is measured or delivered "
+                            "anew: name the kernel by its folder and a line of its source (maintenance/book_sources.py)",
+                        )
+                    )
+                    break
+    for path in sorted((analysis / "cases").glob("*.json")):
+        rel = path.relative_to(SKILL_ROOT).as_posix()
+        try:
+            sources = json.loads(path.read_text(encoding="utf-8")).get("sources") or {}
+        except (ValueError, AttributeError):
+            continue  # book_sources.py --check names a file it cannot read
+        for entry, record in sources.items() if isinstance(sources, dict) else ():
+            kernel = record.get("kernel") if isinstance(record, dict) else None
+            wrong = (
+                not isinstance(record, dict)
+                or set(record) - SOURCE_KEYS
+                or not isinstance(kernel, dict)
+                or set(kernel) - KERNEL_KEYS
+                or not isinstance(kernel.get("dir"), str)
+                or kernel["dir"].endswith(".json")
+                or not isinstance(kernel.get("anchor", []), list)
+                or not all(isinstance(line, str) and line for line in kernel.get("anchor", []))
+                or not isinstance(kernel.get("at", {}), dict)
+            )
+            if wrong:
+                issues.append(
+                    Issue(
+                        "error",
+                        rel,
+                        1,
+                        f'`sources.{entry}` is not {{"kernel": {{"dir", "anchor", "at"}}, "source", '
+                        '"replace"}}: name the kernel by its folder and a line of its source (maintenance/book_sources.py)',
+                    )
+                )
+    return issues
+
+
 def lint_other_files() -> list[Issue]:
     """Scripts, sidecars and review notes cite nothing of the host repository. An ISA snapshot is checked for its
-    name, paths, commits and runs only: its hexadecimal words and `#<n>` are the source's own."""
+    name, paths, commits and runs only: its hexadecimal words and `#<n>` are the source's own. The tools' data
+    name no kernel definition by its file name or a hash (`kernel_name_issues`)."""
     issues: list[Issue] = []
     for path in other_files():
         rel = path.relative_to(SKILL_ROOT).as_posix()
@@ -1307,7 +1389,7 @@ def lint_other_files() -> list[Issue]:
         snapshot = path.suffix == ".md" and not rel.endswith(".review.md")
         text = path.read_text(encoding="utf-8", errors="replace")
         issues += host_repository_issues(rel, text, HOST_REPOSITORY_ALWAYS if snapshot else None)
-    return issues
+    return issues + kernel_name_issues()
 
 
 def lint_paths(paths: Iterable[Path]) -> list[Issue]:
@@ -1379,6 +1461,8 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(stale(paths, args.stale)))
         return 0
     issues = lint_paths(paths) + duplicate_levers(knowledge_pages())
+    if not args.paths:
+        issues += unrouted_cases(paths) + dead_citations(paths)
     if not args.paths and CHECK_HOST_REPOSITORY:
         issues += lint_other_files()
     errors = [i for i in issues if i.level == "error"]

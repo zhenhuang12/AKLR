@@ -10,6 +10,8 @@ flydsl: 0.3.2
 basis: "measured N=3 (the bounded-wait comparison N=2), graph timer with the cache flushed, rerun on a second GPU, where an Evidence line ends with a check; the rest on field records"
 sources:
   - cases/a8w8_per_row_scales_n6288_k7168_m8_8192.md
+  - cases/attn_residual_inplace_prefix_hidden7168.md
+  - cases/attn_residual_prefix_out_hidden7168.md
   - cases/bf16_hip_weight_stream_wide_n.md
   - cases/bf16_k4096_splitk_hgemm.md
   - cases/bf16_n1536_k7168_m_bands.md
@@ -19,10 +21,12 @@ sources:
   - cases/bf16_narrow_n_k7168_m_bands.md
   - cases/bf16_small_m_column_strip.md
   - cases/bf16_triton_small_m.md
+  - cases/decoder_layer_one_call_flydsl_dim6144_tp8.md
   - cases/group_quant_fp8_hip_and_gemm_epilogue_triton.md
   - cases/k3_bf16_splitk_narrow_n.md
   - cases/k3_bf16_splitk_wide_n.md
   - cases/mhc_fused_post_pre.md
+  - cases/mla_qkv_a_norm_gluon_hidden6144.md
 ---
 
 # Wait-free split-K fold
@@ -49,7 +53,7 @@ kernel's time at every place measured, and agent-scope fences in place of scoped
 After its main loop, each split of a one-launch split-K kernel:
 
 1. Stores its packed partial into its own plane with `sc0 sc1` (aux 17), so the data meets across XCDs. With every
-   split of a tile on one XCD the planes can stay XCD-local, up to 25% ahead at m ≤ 64 on one kernel
+   split of a tile on one XCD the planes can stay XCD-local, up to 25% ahead of polling at m ≤ 64 on one kernel
    (`small_m.md` §4, Where the fold runs): race placement together with scope.
 2. `s_waitcnt vmcnt(0)` and a barrier: the stores are acknowledged before the split counts in.
 3. Thread 0 adds 1 to the tile's counter with an agent-scope atomic add returning the old count, and passes it to
@@ -79,9 +83,9 @@ Cases: counters zeroed in the call, N 6144 × K 16384, `../cases/bf16_n6144_k163
 `../cases/bf16_k4096_splitk_hgemm.md` (§ N 64–256 at m 256–4096); N 384 and 2048 × K 7168,
 `../cases/k3_bf16_splitk_narrow_n.md`.
 
-Not this: an owner split that polls its partners. With partners half the grid apart in dispatch order a polling
-fold was wrong in every call on CU-limited streams; 4 workgroups apart it stayed right, so a masked-stream test
-shows nothing unless partners are far apart *(field, E28)*.
+Not this: an owner split that polls its partners. With partners half the grid apart a polling fold was wrong in
+every call on CU-limited streams; 4 workgroups apart it stayed right there *(field, E28)*, which proves nothing: a
+partner that another stream keeps off the CUs arrives too late, near or far.
 
 In FlyDSL: `../flydsl/gemm.md` § wait_free_fold How to write it.
 
@@ -162,7 +166,7 @@ One launch with this fold against the same kernel without a split:
   compare-and-swap to the split that completes it. No wrong or nondeterministic output in any concurrency arm, though
   the records do not say whether any wait ran out *(field, E21)*; the kernel reads 1.146–1.870 over aiter's tuned
   bf16 GEMM *(field, E22)*, the fold's share not separated. Without a wait, at m=128 fewer splits win back part of
-  the speed, fp16 partials (only while the sums fit fp16) 2.7%; bf16-rounded partials broke the accuracy bound
+  the speed, fp16 partials 2.7% (wrong where sums overflow or cancel); bf16-rounded partials broke the accuracy bound
   *(field, E18)*.
 - A separate fold launch can still win: on N = K = 6144 at m=128 the launch-tagged counter fold read 24.66 µs
   against 23.87 for the fold launch *(field, E7)*.
