@@ -93,7 +93,7 @@ In FlyDSL: `../flydsl/gemm.md` § wait_free_fold How to write it.
 
 Each split publishes its partial with a tag of this launch, waits for its own stores (`vmcnt(0)`), then reads every
 split's tag; a split that finds all of them adds the partials in split order and writes the output. No counter,
-atomic or zeroing launch; the scratch is a `torch.empty` per call. It is right under three conditions:
+atomic or zeroing launch; the scratch is a `torch.empty` per call. It is right under four conditions:
 - The split acknowledged last must see every other tag, which rests on each split reading only after its own
   `vmcnt(0)`. Without it the per-element fold wrote wrong outputs in 165–191 of 600 calls at m=64 *(field, E42)*,
   the per-wave fold in none *(field, E43)*: a passing stress test does not show the wait is there. Read the final
@@ -103,6 +103,9 @@ atomic or zeroing launch; the scratch is a `torch.empty` per call. It is right u
   orders *(field, E44)*: a correctness test does not catch a tag collision. Keep the tag wide (Cost and risk).
 - With the tag beside each element, a 16 B store seen half written would fold a stale partial: none seen
   *(field, E42)*, but the ISA does not promise it; the per-wave layout does not rely on it.
+- Partners' slots are loaded at device scope (`sc1`), even with a tile's splits on one XCD: wave- and group-scope
+  loads hit the CU cache (`../hardware/gfx950/cdna4/ch09_vector_memory_operations.md` Table 49), so a split reads
+  the stale line an earlier split on the same CU loaded: on a stream limited to a few CUs, a tile's splits share a CU.
 
 The two layouts:
 

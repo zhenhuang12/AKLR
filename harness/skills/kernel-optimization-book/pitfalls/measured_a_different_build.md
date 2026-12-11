@@ -56,6 +56,8 @@ differ where the change should make them.
 6. **A launch cache in the process returns the first binary.** A cache (the harness's own, not FlyDSL's) keyed on
    argument signatures that does not re-read the globals read at trace time kept running the full-K GEMV after an edit through a module global or a
    mutated closure dict (1.000×, SNR unchanged); a launcher built anew compiled the edit *(field, E1)*.
+7. **A correctness verdict cached by the source text covers one configuration.** Variants chosen at run time (an
+   environment variable, an argument) reuse it unchecked: validate each configuration you time, or write it into the source.
 
 ## How to detect
 

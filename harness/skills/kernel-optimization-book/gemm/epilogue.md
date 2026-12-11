@@ -160,8 +160,8 @@ At one wave per SIMD nothing overlaps the epilogue unless it sits in MFMA shadow
   13.7% at 16384 tokens and never won; on the E8M0 scales no difference.
 - **Do not cache split-K partials (aux 0) when a tile's splits can run on different XCDs and fold in the same kernel**:
   the folder reads stale partials. *(field, E78)* aux 0 gave SNR 3.7–10.8 dB; `sc1` or `sc0|sc1` (aux 16/17) were right
-  and equal; adding `nt` lost 5.1–7.8%. With all splits on one XCD the partials can stay local (`small_m.md` §4,
-  Where the fold runs): race placement and scope together.
+  and equal; adding `nt` lost 5.1–7.8%. With all splits on one XCD the partials can be stored XCD-local, still loaded
+  at `sc1` (`small_m.md` §4, Where the fold runs): race placement and scope together.
 
 In FlyDSL: `../flydsl/gemm.md` § epilogue §5.
 
