@@ -55,6 +55,21 @@ def test_the_server_starts_with_its_decode_graphs_off(monkeypatch, sglang_hooks)
     assert sys.argv == ["launch_server.py", "--model-path", "/model", FLAG, "disabled"]
 
 
+PREPARE = "sglang.srt.server_args.prepare_server_args"
+
+
+def test_sglang_serve_parses_with_its_decode_graphs_off(monkeypatch, sglang_hooks):
+    """``sglang serve`` takes its argv before it loads the plugins and parses that copy with
+    ``prepare_server_args``: the arguments it is given lose the flag's value and gain ``disabled``."""
+    monkeypatch.setenv("AKLR_SGLANG_EAGER_DECODE", "1")
+    monkeypatch.setattr(sys, "argv", ["sglang", "serve"])
+    plugin.register()
+    around, kind = sglang_hooks[PREPARE][-1]
+    assert kind == "around"
+    parsed = around(lambda argv: argv, ["--model-path", "/model", FLAG, "full", f"{FLAG}=full", "--tp", "4"])
+    assert parsed == ["--model-path", "/model", "--tp", "4", FLAG, "disabled"]
+
+
 def test_a_step_the_engine_would_replay_is_marked(monkeypatch, sglang_hooks):
     monkeypatch.setenv("AKLR_SGLANG_EAGER_DECODE", "1")
     monkeypatch.setattr(sys, "argv", ["launch_server.py"])

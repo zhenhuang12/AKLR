@@ -42,15 +42,27 @@ def start() -> None:
             f"AKLR_SGLANG_EAGER_DECODE=1: sglang {installed} is not one of {', '.join(_VERSIONS)}, "
             "the releases whose decode step this mode marks"
         )
+    sys.argv[:] = _decode_graphs_off(sys.argv)
+
+
+def _decode_graphs_off(argv) -> list:
+    """``argv`` with any value of the decode graph backend taken out and ``disabled`` put last."""
     kept, is_value = [], False
-    for word in sys.argv:
+    for word in argv:
         if is_value:
             is_value = False
         elif word == _FLAG:
             is_value = True
         elif not word.startswith(f"{_FLAG}="):
             kept.append(word)
-    sys.argv[:] = [*kept, _FLAG, "disabled"]
+    return [*kept, _FLAG, "disabled"]
+
+
+@sglang_route("sglang.srt.server_args.prepare_server_args", versions=_VERSIONS, around=True)
+def _prepare_server_args(prepare_server_args, argv):
+    """``sglang serve`` copies its argv before it loads the plugins and parses that copy here, so the
+    rewrite of ``sys.argv`` in :func:`start` never reaches it."""
+    return prepare_server_args(_decode_graphs_off(argv))
 
 
 @sglang_route(
