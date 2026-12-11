@@ -17,6 +17,7 @@ sources:
   - ROCm/FlyDSL@dd8373349:kernels/gemm/fp8_gemm_8wave.py
   - ROCm/FlyDSL@dd8373349:kernels/gemm/fp8_gemm_4wave.py
   - ROCm/FlyDSL@dd8373349:.claude/skills/gemm-optimization/SKILL.md
+  - cases/a8w8_n3072_k5120_m1_16384.md
   - cases/a8w8_n4096_k_sweep.md
   - cases/a8w8_per_row_scales_n6288_k7168_m8_8192.md
   - cases/a8w8_row_major_a_scale.md
@@ -149,7 +150,9 @@ In FlyDSL: `../flydsl/gemm.md` § mainloop §1.
 - **Count the barriers per K tile of the loop you port; merging two phases is not deleting a barrier.** aiter's fp8
   block-scaled 8-wave loop (`aiter/ops/flydsl/kernels/gemm_a8w8_blockscale_8wave.py`) runs 16 barriers per 128-wide K
   tile (S1). A merge reads every LDS fragment of the merged phases before the interval (registers for the bottom A
-  half) and issues the next DMAs after it; not measured: build, gate (`correctness.md` §3), time.
+  half) and issues the next DMAs after it. On a port with a merge mask (`../cases/a8w8_n3072_k5120_m1_16384.md` §1)
+  the best mask took 0.949 of the unmerged time at 256×256 and 0.874 at 128×256, a different mask each, outputs
+  bitwise equal *(field, E75)*: race the mask per tile and gate it (`correctness.md` §3).
 - **The end-of-iteration drain is a tuning knob, and a full drain is expensive:** `vmcnt(0)` over `vmcnt(3)` cost
   1.052–1.152×; `vmcnt(3)` against no drain made no difference *(field, E70)*, and every depth stayed bitwise equal
   *(field, E71)*. Gate each depth with a bitwise repetition run.
@@ -276,9 +279,13 @@ In FlyDSL: `../flydsl/gemm.md` § mainloop §6.
 ## 7. Occupancy and allocation knobs
 
 - 8-wave candidates race `waves_per_eu=2` with AGPR budgets 32, 48 and 64 (`_NT_CANDIDATES`, FP8:3193).
-- **A `waves_per_eu` hint above what a loop's registers allow does not move it to that tier** (same register counts,
-  no difference in time) *(field, E63)*: only fewer live registers do. Read `.vgpr_count` and `.vgpr_spill_count`
+- **A `waves_per_eu` hint above what a loop's registers allow does not reach that tier for free:** it changed nothing
+  on two kernels *(field, E63)* and capped and spilled on another (302 → 256 VGPRs, 132 spilled, 2.9× the time; 194 →
+  128, 62 spilled, 3.4×) *(field, E76)*: only fewer live registers do. Read `.vgpr_count` and `.vgpr_spill_count`
   after any hint.
+- **Letting LLVM pack fp32 math costs registers:** an fp8 block-scaled 8-wave loop built without the
+  `-packed-fp32-ops` target feature went from 132 to 204 VGPRs at 128×256 (about 2% slower), and at 256×256 to the
+  256 cap with 153 spilled, 9.1× the time *(field, E77)*. Keep the feature off where a port has it.
 - **Fully unrolling a short K loop pays only without spills, and not always then:** rolled took 1.032–1.090× where
   unrolled fit; a spilling unroll took 485.5 against 53.7 µs *(field, E64)*.
 - **Two loop bodies in one launch:** tail-body values derived from the thread id can stay live across the head loop; an
@@ -428,4 +435,7 @@ Primus-Turbo.
 - E72 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, CUDA-graph replays timed by a kernel tracer built on rocprofiler-sdk with the cache flushed before each call, run again on a second GPU] `s_setprio` removed from each MFMA cluster (the `s_barrier` kept), time over shipped: 1024×7168×512 1.0493 (14.461 against 13.789 µs), 2048×7168×512 1.0292 (the GPUs disagree), 4096×7168×512 1.0015, 2048×6288×7168 1.0425, 8192×6288×7168 1.0643, 4096×4096×2048 1.0662; control at 2048×7168×512 0.9994 (aiter's FlyDSL port of Turbo's 8-wave fp8 dense NT loop, 256×256 tile, m×N×K as given) check: checks/gemm__mainloop__03_2_the_8_wave_pipeline_fp8_compile_dense_/check_1.py
 - E73 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, CUDA-graph replays timed by a kernel tracer built on rocprofiler-sdk with the cache flushed before each call, run again on a second GPU] time over the delivered step (all G2S DMAs at the step head under its `sched_group_barrier` list) at m 893 / 2732 / 4096 / 9397 / 16384 (256 / 256 / 384 / 864 / 1504 tiles): one DMA per MFMA 0.9768 / 0.9834 / 0.9778 / 0.9821 / 0.9894 (72.245 against 74.193 µs at m 893); one per 4 MFMAs 0.9834 / 0.9946 / 0.9916 / 0.9945 / 1.0070; head placement under `sched_barrier` fences instead of the list 1.0238 / 1.0099 / 1.0159 / 1.0116 / 1.0058; over that fenced head, one DMA per MFMA 0.9540 / 0.9737 / 0.9625 / 0.9708 / 0.9837, one per 4 MFMAs 0.9606 / 0.9848 / 0.9760 / 0.9831 / 1.0012; control at m 2732 1.0003; an arm changing only the `sched_group_barrier` hints compiled to the same DMA positions (FlyDSL 8-wave bf16 GEMM N 6144 × K 7168, 2×4 waves, two waves per SIMD) check: checks/gemm__mainloop__04_3_the_4_wave_whole_loop_one_inline_asm_r/check_2.py
 - E74 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, CUDA-graph replays timed by a kernel tracer built on rocprofiler-sdk with the cache flushed before each call, run again on a second GPU] aiter's FlyDSL bf16 GEMM (4-wave multi-stage full tile at m ≤ 1024, 8-wave two-stage half-tile ping-pong above, persistent at m 8192, 16384) over a 4-wave one-tile kernel with a 3–4-deep LDS-DMA ring and K-start rotation, each with its own tile and knobs per m, time: N 3072 K 1024 m 512 1.1051 (7.700 / 6.904 µs), m 1024 1.1734, m 2048 1.0966, m 4096 1.0373, m 8192 1.0390, m 16384 1.0290; K 4096 m 1024 1.1359; K 512 m 4096 1.0471; K 4096 m 4096 0.9968 and K 8192 m 4096 1.0091 (no difference); N 6144 K 1024 m 2048 1.0895; control 0.9998 (bf16 GEMM; tiles 64×96, 128×96, 128×192, 256×192, 256×256) check: checks/structure__gemm_large_m_n3072_k1024/check_1.py
+- E75 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1 per arm: 30 interleaved rounds of one call each, a 512 MB buffer cleared before every call, torch event time, median; outputs compared bitwise on shared inputs] merge mask of the fp8 block-scaled 8-wave port over no merge, N 4096 × K 8192: 256×256 at m 4096 two A_t DOTs per interval 1.012, both pairs 0.973, a whole M slice 0.949 (109.8 against 115.7 µs); 128×256 at m 2048 0.981, 0.874 (73.9 against 84.5 µs), 0.908; every mask bitwise equal to no merge over 20 repeats; a second run on CUDA-graph replays (warm-up 3, 20 iterations, one reading per arm) ranked them the same: 104.3 / 106.4 / 109.0 µs for slice / pairs / none at m 4096, 66.6 / 69.3 / 72.4 / 73.4 µs for pairs / slice / A_t pair / none at m 2048
+- E76 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1, final ISA of each build; time: 5 batches of 20 back-to-back calls, torch events, warm cache, median] fp8 block-scaled 4-wave GEMM, N 4096 × K 8192, m 1024: 128×128 tile with no hint 302 VGPRs, 0 spilled, 50.2 µs; `waves_per_eu` 2: 256 VGPRs, 132 spilled (240 B scratch), 146.0 µs; 64×128 tile with no hint 194 VGPRs, 51.1 µs; hint 2: 194 VGPRs, same time; hint 4: 128 VGPRs, 62 spilled, 171.8 µs; a second run on CUDA-graph replays (warm-up 3, 20 iterations): 108.3 against 46.15 µs (128×128, hint 2), 236.7 against 47.9 µs (64×128, hint 4)
+- E77 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1, final ISA of each build; time as E76] the fp8 block-scaled 8-wave port, N 4096 × K 8192, launched with `target-features` `-packed-fp32-ops` against without: 128×256 (m 2048) 0 against 36 `v_pk_{fma,mul,add}_f32`, 132 against 204 VGPRs, no spill either way, 66.6 against 68.0 µs on CUDA-graph replays (warm-up 3, 20 iterations); 256×256 (m 4096) 0 against 89 `v_pk_*_f32`, 242 against 256 VGPRs, 0 against 153 spilled (504 B scratch), 120.3 against 1095.6 µs, 104.3 against 1261 µs on the graph replays
 - S1 ROCm/aiter@a6c759b1f:aiter/ops/flydsl/kernels/gemm_a8w8_blockscale_8wave.py:737 every phase is its fragment reads, DMAs and waits, then `lgkmcnt(0)`, `s_barrier`, 4 MFMAs with the 16 FMAs that retire the previous partial, `s_barrier` (:489-498, :725); 8 phases per 128-wide K tile, two M slices of four (:742-746); the top and the bottom A half are read into the same register fragment (:503-509)

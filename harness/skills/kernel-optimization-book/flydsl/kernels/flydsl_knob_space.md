@@ -170,8 +170,8 @@ and "TUNE" `aiter/ops/flydsl/gemm_tune/flydsl_gemm_a8w8_blockscale_common.py`, b
 
 - **Nothing is tunable by name.** The tune table holds two kernels, one for a plain B and one for a 16×16-shuffled
   B (TUNE:35-38). The tile 256×256×128 is an assert (B8:60), the XCD remap groups 4 M tiles by a literal (B8:149),
-  and `opt_level` 2 is set by the adapter, not in the kernel file (`gemm_a8w8_blockscale.py:104`): a copy of the
-  kernel file compiled without that hint is another build.
+  and `opt_level` 2 is set by the adapter, not in the kernel file (`gemm_a8w8_blockscale.py:104`); on FlyDSL 0.5.0
+  that hint changes no code ([limits](../language/limits.md)).
 - **Shapes:** K a multiple of 256, N a multiple of 16 with a shuffled B and of 8 with a plain one, any M ≥ 1
   (TUNE:48-52; B8:62, B8:69).
 - **Scales:** fp32; `x_scale` as `[K/128][M]` bytes, `w_scale` as `[⌈N/128⌉][K/128]` (`gemm_a8w8_blockscale.py:40-77`).
