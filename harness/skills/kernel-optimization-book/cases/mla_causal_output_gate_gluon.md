@@ -57,6 +57,13 @@ shape on fp8 operands: [cases/mla_varlen_many_query_rows](mla_varlen_many_query_
 - **The longest sequence is taken on trust.** The grid is sized from the announced value, not the offsets: a longer
   sequence would lose its last rows silently (read from the source).
 - **QK head dim is written in as 128 + 64**: a larger one would be cut at 192 without an error.
+- **One sequence of 8192: the 128-row tiles' softmax is VALU-heavy.** Taking the softmax per 32-key group instead
+  of per 16-key block and using `exp2` with the scale folded in cut this size's time by about a quarter, and a
+  swizzle of V's LDS tile cut it further (§ Unverified records). The single softmax step drops the per-row guard of
+  § Mechanism: a row a group has not reached is masked to −inf and keeps a finite maximum only because each
+  128-row tile starts after the 64-row prefix tiles, so stage 0 always gives it keys. A tile starting at row 0
+  would need the guard back. That size's kernel now takes rows 0–255, not 0–511, in 64-row tiles; § Code 1 and
+  the mixed-grid row of § Mechanism are the other sizes'.
 - **Not covered:** a cached prefix, a log-sum-exp output, fp8 operands, a mask other than causal. **Not timed:**
   the tile and key-group picks against each other, the gate in the epilogue against a gate launch.
 
@@ -178,6 +185,24 @@ tokens, 1.171–1.571 for one sequence of 2048 to 4096, 1.063–1.237 for one se
 grid, 1.272 and 1.293 for two sequences in 8192 tokens. Not timed: any pick against another at one size, the
 kernel against the baseline with the gate left out of both, any port.
 
+## Unverified records
+
+Recorded once by an optimization loop on one sequence of 8192 tokens, no test case; measure before acting.
+
+- The 128-row tiles of the mixed grid, rewritten so that each 32-key group takes one mask and one online-softmax
+  rescale before its two 16-key P·V MFMAs, with `p = exp2(fma(s, scale·log2 e, −m·scale·log2 e))` on unscaled
+  scores, and the K and V prefetches clamped to the sequence's last row in place of masked: 0.446 → 0.332 ms;
+  the hot loop then held 20 MFMAs, 17 `v_exp_f32`, no `v_cndmask` and 244 VGPRs, no spill *(field, E2)*.
+- On that kernel, V's LDS tile swizzled as (vec 32, per-phase 1, max-phase 4) in place of (8, 2, 8): 0.3156 ms
+  against about 0.333; (16, 1, 8), (64, 1, 2), (16, 1, 4) and (32, 2, 4) read 0.318–0.323 ms. Rows 0–255 in
+  64-row tiles in place of rows 0–511: 0.3146 against 0.3156 ms *(field, E3)*.
+- Slower than that kernel's 0.3156 ms: splitting the 128-row tiles' keys over two launches with a merge of fp32
+  partials, 0.340–0.341 ms with the V swizzle (without it 0.328–0.348 against 0.333; the merge alone about 14 µs);
+  QK of the next key group issued before the softmax with single-buffered LDS, 0.327–0.342 ms; other K swizzles,
+  0.324–0.347 ms *(field, E3)*.
+
 ## Evidence
 
 - E1 [2026-12, gfx950 (MI355X), Triton 3.8 or later (its version was not recorded), N=1, the speedup over the baseline and the kernel time stored with each of the seven kernels as of this month, one run per kernel; the ruler's settings are not stored with the values] longest sequence / tokens (sequences): speedup (µs): 1024 / 1024 (1): 2.581 (29.9); 1024 / 2048 (2): 1.551 (54.2); 1024 / 3072 (3): 2.35 (45.3); 1024 / 4096 (4): 2.352 (51.0); 1024 / 5120 (5): 2.163 (59.6); 1024 / 6144 (6): 2.289 (67.0); 1024 / 7168 (7): 2.198 (74.7); 1024 / 8192 (8): 2.149 (80.7); 2048 / 2048 (1): 1.171 (94.7); 3072 / 3072 (1): 1.528 (108.0); 4096 / 4096 (1): 1.571 (144.0); 4096 / 8192 (2): 1.293 (257.0); 5120 / 5120 (1): 1.063 (269.0); 5120 / 8192 (2): 1.272 (372.0); 6144 / 6144 (1): 1.159 (325.0); 8192 / 8192 (1): 1.212 (454.0); the accuracy check stored with every size reads passed (causal MLA self-attention with the output gate, 12 heads, QK head dim 192, V head dim 128)
+- E2 [2026-12, gfx950 (MI355X), Triton 3.8.0, N=3, paired CUDA-graph replay times of the candidate beside the previous kernel on the same inputs, three pairs; ISA counts of the hot loop from the compiled kernel] 0.4464 → 0.3325, 0.3325, 0.3324 ms, pair ratios 1.344–1.346 (1.344, 1.346, 1.344) (one sequence of 8192 tokens, 12 heads, QK 192, V 128, bf16)
+- E3 [2026-12, gfx950 (MI355X), Triton 3.8.0, N=1 per arm, the same ruler's single calls within one tuning session, kept arm confirmed by three pairs (ratios 1.054–1.055 over the kernel of E2, 0.3146 ms)] V swizzle (32, 1, 4) 0.3156; (16, 1, 8) 0.3178; (64, 1, 2) 0.3176; (32, 2, 4) 0.3233; (16, 1, 4) 0.3220; (8, 1, 16) 0.3320; 64-row prefix rows 128 / 256 / 384 / 768 / 1024: 0.3147 / 0.3146–0.3148 / 0.3149 / 0.3163 / 0.3169; split keys over two launches 0.3284–0.3477 without, 0.3403–0.3480 with the V swizzle; QK one group ahead 0.3273, 0.3359, 0.3419; K swizzles (8, 1, 8) 0.3235, (8, 4, 4) 0.3392, (8, 1, 16) 0.3406, (8, 2, 4) 0.3386, (8, 1, 4) 0.3472 ms (same size)
