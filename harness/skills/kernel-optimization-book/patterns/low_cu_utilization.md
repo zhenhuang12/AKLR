@@ -8,6 +8,7 @@ gens: [gfx950]
 flydsl: 0.3.2
 basis: "measured N=3 where E4–E10 are cited (flushed graph timer, rerun on a second GPU); the rest rests on the pages its S lines cite"
 sources:
+  - cases/attn_residual_inplace_prefix_hidden7168.md
   - cases/bf16_n6144_k16384_counter_fold.md
 ---
 
@@ -65,6 +66,8 @@ sources:
   8×64×8192 (1 tile, split 16) 8.6 against 43.4 µs; at 8×6144×16384 (96 tiles) split 4 46% less *(field, E9)*. On
   short K count the reduce launch: at K 512 split 1 won, by 25–28% against the fold *(field, E10)*.
 - Idle CUs load later K-tiles of B into L2 — `gemm/small_m.md` §6; race the first prefetched tile per M (S33).
+- A helper workgroup on the same XCD pulls a latency-bound workgroup's rows into L2 while it sleeps before loading
+  them; keep the sleep — [cases/attn_residual_inplace_prefix_hidden7168](../cases/attn_residual_inplace_prefix_hidden7168.md) § Counter-signals.
 - Other kernel families: `attention/grid_dispatch.md` §2, §7 (XCD-major mapping); `attention/split_kv.md` §4–5;
   `moe/grouped_scheduling.md` §1, §5–6 (skew, longest-first, persistent); `moe/grouped_sorted_tokens.md` §3 (MoE
   grids that fill few M-blocks).

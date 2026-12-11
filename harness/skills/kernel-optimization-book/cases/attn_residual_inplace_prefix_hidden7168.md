@@ -79,10 +79,10 @@ at 406–600 tokens `kernel_3.py` with its share path off (§ Counter-signals).
   8 rows, addend, no norm weight is `kernel_4.py`'s lowest: 1.155–1.315 at 1024–16384 *(field, E1)*.
 - **3–125 tokens sit near the profiled-clock floor:** 4.08–9.89 µs stored *(field, E1)*, an empty kernel reads about
   4 µs ([pitfalls/profiled_timer_floor](../pitfalls/profiled_timer_floor.md)).
-- **Helpers rest on unmeasured placement and timing:** a helper helps only on the token's XCD and if its requests go out
-  first (the sleep leaves about 0.3 µs, by the docstring); nor what they gain up to
-  125 tokens is measured. In `kernel_2.py` token t's helper for row j is workgroup
-  tokens × (j + 1) + t, on the token's XCD class only where that is a multiple of 8 (`../gemm/schedule_and_locality.md`
+- **Helpers rest on unmeasured placement:** a helper helps only on the token's XCD and if its requests go out
+  first (the sleep leaves about 0.3 µs, estimated). At 4–16 tokens (8 rows, addend, norm) dropping `s_sleep 12` cost
+  7.6–8.2%; sleeps 16–20 gained 1.1% at most, 2 or 4 helpers a token 0.4% at most *(field, E3)*; what helpers gain at 17–125 tokens is not measured. In `kernel_2.py`
+  token t's helper for row j is workgroup tokens × (j + 1) + t, on the token's XCD class only where that is a multiple of 8 (`../gemm/schedule_and_locality.md`
   §2).
 - **Host work per call:** a `torch.zeros` counter where the walk claims; `kernel_3.py`'s workspace and tag zeroing;
   untimed, and graph replays leave it out ([pitfalls/eager_call_host_time](../pitfalls/eager_call_host_time.md)).
@@ -281,7 +281,9 @@ vLLM's Triton time over the kernel's, as stored with each kernel, one run per ke
 `kernel_5.py` against `kernel_1.py` at 8, 10, 16 tokens, µs *(field, E1)*: 4.09–4.35 against 4.42–4.5 with 1–2 rows,
 4.26–4.31 against 4.45–4.48 with 3 rows and no addend; 4.72–4.8 against 4.41–4.43 with 4 rows and no
 addend; 6.86–9.89 against
-5.26–5.67 with 7–8 rows. Not timed: any port, the bf16 files at 126–399 tokens but `kernel_1.py` at 130–240 (since
+5.26–5.67 with 7–8 rows. Ported to FlyDSL 0.5.0 (the file runs there unchanged), 8 rows, addend, norm, 4–16 tokens:
+5.58–5.77 against 9.71–9.93 *(field, E3)*. Not timed: any other port, the bf16 files at 126–399 tokens but
+`kernel_1.py` at 130–240 (since
 the 2026-12 re-measure `kernel_5.py`'s text stores 1.347–1.81 there with 1–2 rows and no addend, in definitions this
 page does not count), the helper and walk thresholds as separate arms.
 
@@ -289,3 +291,4 @@ page does not count), the helper and walk thresholds as separate arms.
 
 - E1 [2026-12, gfx950 (MI355X), FlyDSL 0.4.2 or later as the kernels require (0.3.2 or later for the 24 kernels of 3–12 tokens; the version of the runs is not recorded), N=1, the speedup over the baseline and the kernel time stored with each of the 192 kernels, one run per kernel; the ruler's settings are not stored] hidden 7168, 8 bank rows, `score_eps` and `norm_eps` 1e-5 (0 where no norm weight), baseline vLLM's Triton kernel with its launch configuration; 3963 stored sizes, 267 below 1.05 and 162 below 1: 265 and 161 on the 14-wave helper design (253 and 161 at 130–240 tokens, 12 and 0 at 516–600 with 3 rows), two and one on the fp8 walk's first version; per design, size band and variant as in § Result and § Counter-signals; accuracy passed at every size
 - E2 [2026-12, gfx950 (MI355X), FlyDSL 0.4.2 or later (the version of the runs is not recorded), N=1, stored with two of the 34 kernels of `kernel_6.py`, one run per kernel] tokens: speedup (µs): 1 row, no addend 16: 1.657 (4.31); 120: 1.615 (4.61); 500: 1.431 (7.79); 1024: 1.576 (11.5); 2048: 0.96 (30.2); no row scored, addend and bank write 120: 1.133 (4.28); 500: 1.039 (8.3); accuracy passed at every size
+- E3 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1 per sweep arm (the port N=3 paired), median of 20 CUDA-graph kernel times, L2 and MALL flushed by a 1 GiB read before each call] 8 rows scored, addend, norm, no bank write, µs at 4 / 8 / 10 / 16 tokens: `kernel_1.py` (1 helper, `s_sleep 12`) 5.576 / 5.600 / 5.716 / 5.774, `kernel_5.py` 9.708 / 9.816 / 9.890 / 9.932; sweep: sleep 0 6.018 / 6.020 / 6.190 / 6.248, sleep 6 5.610 / 5.651 / 5.780 / 5.807, sleep 12 5.568 / 5.597 / 5.732 / 5.773, sleep 16 5.532 / 5.604 / 5.672 / 5.738, sleep 20 5.536 / 5.594 / 5.668 / 5.730; 2 helpers (rows dealt r mod 2) sleep 0 6.167 / 6.126 / 6.226 / 6.268, sleep 6 5.672 / 5.678 / 5.830 / 5.836; 4 helpers sleep 0 6.137 / 6.092 / 6.182 / 6.252, sleep 6 5.680 / 5.680 / 5.840 / 5.882, sleep 12 5.564 / 5.656 / 5.707 / 5.752; pairing noise floor 0.12%; outputs passed the bitwise check
