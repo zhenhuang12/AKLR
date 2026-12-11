@@ -163,7 +163,8 @@ near a measured rate (§1): whole K in each of 224 workgroups took 17–60% long
 *(field, E173)*. **When it does not:** anything chosen on an idle-device tuner (§1).
 
 **The reduction is a fixed cost of 0.6–1.4 µs a call, 4–23% of it** *(field, E158)*, priced against a copy with the
-split-K protocol stubbed out; its share grows as the call gets shorter.
+split-K protocol stubbed out; its share grows as the call gets shorter. On one kernel it grew with the partial bytes
+(§ Unverified records).
 - In aiter's FlyDSL `gemm_a16w16` (`gemm_a16w16_gfx950_utils.py`) split 0 writes zero or the bias into C and publishes
   a launch-tagged signal, the other splits spin on it, and every split adds its bf16 partial with packed atomics; the
   spin is safe because split 0 is `block_idx.y` 0, dispatched first *(field, E158)*.
@@ -173,7 +174,8 @@ split-K protocol stubbed out; its share grows as the call gets shorter.
   queue intercept drops the CU mask).
 - **Race the spacing of the tiles' arrival counters; on a reset-then-add counter 64 B apart was enough:** 8 B apart
   cost up to 33%, 64–256 B read the same *(field, E159)*. Elsewhere 8 B cost 3% or nothing (`wait_free_fold.md`
-  § Folding without a counter: launch-tagged slots, What it costs); race it on a plain-add counter.
+  § Folding without a counter: launch-tagged slots, What it costs); a plain-add counter 4 B apart cost 3.5–6.2% on one
+  kernel (§ Unverified records).
 - **Zero counters in per-call scratch before launching the GEMM.** The delivered bf16 GEMM for N=2048, K=4096
   allocates its split-K workspace and counters once per shape, and ports of it failed the stress check (§ Unverified
   records, §4, E211): run `driver.py --stress` on a port. Allocate counters with `torch.zeros` on every call; partial
@@ -272,7 +274,8 @@ In FlyDSL: `../flydsl/gemm.md` § small_m §4.
   the size of most knobs below.
 - **Race B's cache bits per kernel and per m, with B exactly as cold or as reused as deployment: the ruler flips the
   answer.** `nt` on B was best or tied flushed and cost 6.4–17% with the same B re-read back to back *(field, E192)*.
-  - Long K per workgroup, B cold: dropping `nt` cost up to 9.3% at m=1, nothing at m=128 *(field, E193)*.
+  - Long K per workgroup, B cold: dropping `nt` cost up to 9.3% at m=1, nothing at m=128 *(field, E193)*; on one fp8
+    kernel 1.5–5.1% at every m 1–128, and only the `nt` bit counted (§ Unverified records).
   - Short K: on a read-once 80 MB B at K=256 `nt` cost 16–17% *(field, E195)*. "Read once" does not decide the bit.
   - The K block moved the size, not the sign *(field, E196)*.
   - `nt` on A and B together cost 15% at m=16 to 70% at m=128, nothing at m=1 *(field, E194)*.
@@ -406,6 +409,12 @@ Recorded once, no test case; measure before acting.
 - §6: **Fetch only the real A rows when M < 16**, and race it (−1.5% on one row, +11% on another) *(field, E103)*. A
   per-lane exec mask on an LDS DMA is safe; keep M0 wave-uniform and a skipped slot's old contents out of every kept
   output *(field, E144)*.
+- §4: **Price the fold at your tile: it grows with the partial bytes.** With 4 and 8 MB of fp32 partials (split 4,
+  256 workgroups) it cost 2.8 and 3.8 µs, 24–28% of the call, on an fp8 GEMM *(field, E212)*.
+- §4: **Space a plain-add counter too** (each split adds one, the folder subtracts the split count): 4 B apart cost
+  3.5–6.2% against 64 B, and 256 B read as 64 B, on an fp8 GEMM *(field, E213)*.
+- §6: **On a read-once B the `nt` bit carries the gain:** `sc0 nt` and `sc1 nt` timed as `nt`; `nt` paid 1.5–5.1% at
+  m 1–128 on an fp8 GEMM *(field, E214)*. Race `nt` alone first.
 
 ## Evidence
 
@@ -506,4 +515,7 @@ every GPU's runs.
 - E209 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, graph timer with the cache flushed, run again on a second GPU] (N=896, K=7168, B 12.25 MiB) a torch row sum of B with fp32 accumulation 19.12 and 19.13 µs in two readings, against 4.30 µs for the 4-wave LDS-ring kernel at m=1 (E174) (torch row sum; FlyDSL bf16 GEMM) check: checks/structure__gemm_small_m_n896_k7168/check_2.py
 - E210 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=1 a run, four forge runs of 7–8 h on one node, each run's kept kernels timed beside the baseline in one process, graph timer with the cache flushed, 8 paired rounds; no test case] N=2560 K=5120 bf16, m 1–256: runs without the book, each final kernel 5.63 / 5.58 µs at m=1, 5.81 / 5.78 at m=4 (aiter `gemm_a16w16_skinny_gfx950.py` as ported in round 1, 160 workgroups: 1.53 / 1.54× hipBLASLt at m=1; final table m ≤ 8: block_m 8, 10-column slab, block_k 128, 6–8 stages, 2 K waves); runs with the book 6.29 / 6.70 µs at m=1, 6.40 / 7.31 at m=4; baseline (hipBLASLt) 9.56 at m=1; the book's floor then 6.46 µs at m=1 (2.47 + 0.152 µs/MB) (FlyDSL bf16 GEMM; aiter FlyDSL skinny)
 - E211 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=1 a kernel, the forge driver's stress check (each listed Point on streams limited to 16 and 64 CUs and beside a second call on another stream, outputs compared bitwise with the call alone); no test case] N=2560 K=5120 bf16: kernels of rounds 1, 3 and 4 of one run, all with the once-per-shape workspace and counters of the delivered bf16 GEMM for N=2048, K=4096: stress FAIL at m=32/64/128 (round 4), m=32–256 (round 3), m=64–256 (round 1); the best kernel of another run on the same task: stress PASS (FlyDSL bf16 GEMM)
+- E212 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1, CUDA-graph timer with L2 and MALL flushed before each call, median of 20 readings; no test case] fp8 GEMM with 128×128 block scales, N=4096 K=8192, 16×16-preshuffled B, split-K 4 folded by the last-arriving workgroup from fp32 partial planes, m=64 (64×64 tiles, 4 MB of partials) / m=128 (64×128, 8 MB): full kernel 11.562 / 13.642 µs; each split storing its partial straight to C (no fold, wrong output) 8.738 / 9.853; partial stores, `vmcnt(0)` and barrier with no counter or peer reads 9.522 / 11.616 (FlyDSL fp8 GEMM)
+- E213 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1, the ruler of E212; the 4 B arm read at the start of the same session; no test case] the kernel of E212, one 32-bit arrival counter per tile (atomic add 1, the folder adds −4), counters 4 / 64 / 256 B apart: m=64 11.562 / 10.888 / 10.853 µs, m=128 13.642 / 13.176 / 13.248 (FlyDSL fp8 GEMM)
+- E214 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=1, the ruler of E212, the no-bits arm read twice within 0.2%; no test case] the fp8 GEMM of E212, B straight to registers by `buffer_load_dwordx4` (m ≤ 32: one 16-column strip per workgroup over the whole K; m 64, 128: split-K 4), B's cache bits the only change, no bits / `nt`: m=1 7.773 / 7.638 µs, m=2 7.622 / 7.402, m=4 7.719 / 7.470, m=8 7.752 / 7.624, m=16 8.342 / 8.013, m=32 10.396 / 9.896, m=64 11.788 / 11.613, m=128 14.280 / 13.735; aux 3 (`sc0 nt`) and 18 (`sc1 nt`) timed as aux 2, aux 1 (`sc0`) and 16 (`sc1`) reported with no gain, their times not kept; each set's bits read on the B loads of the final ISA (FlyDSL fp8 GEMM)
 - S1 ROCm/aiter@a6c759b1f:aiter/ops/flydsl/kernels/gemm_a16w16_skinny_gfx950.py:127 `skinny_config_error`: LDS bytes are `k_waves * wave_elems * 2` with `wave_elems = min(stages, K chunks per wave) * (block_m + block_n) * block_k` (:117), rejected above the gfx950 LDS capacity (:128); each wave streams its K slice through a wave-private ring with no workgroup barrier in the K loop (the file's docstring, :14-19)
