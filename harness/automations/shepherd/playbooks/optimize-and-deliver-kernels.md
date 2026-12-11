@@ -273,7 +273,7 @@ budget is left, and never stop only because one round missed. Record the decisio
 | ended `plateau` with a gain | go on once, only when the gap left is small against what this round gained; otherwise stop |
 | ended `plateau` without a gain, or a second round in a row gained less than a quarter of the gap left | stop: more of the same does not reach the gate |
 | was refused by its check | dispatch it corrected, or not at all |
-| ended `crashed`, did not reach its loop, or did not run (the pod was lost, the runtime could not be installed) | run it again once as it was; a second time, you cannot go on (`shepherd:needs-diagnose`) |
+| ended `crashed`, did not reach its loop, or did not run (the pod was lost, the runtime could not be installed) | run it again once as it was, but alone (`campaigns_per_gpu` 1) when it shared a GPU and crashed on a timeout: the driver's wait for the GPU lock counts toward KernelForge's bench timeout; a second time, you cannot go on (`shepherd:needs-diagnose`) |
 | any, when the budget's `campaigns` or `limits.campaigns_per_request` has no campaign left for it | stop |
 
 A target that stops is delivered as it is: its best verified gain stays in its draft pull request, and the
