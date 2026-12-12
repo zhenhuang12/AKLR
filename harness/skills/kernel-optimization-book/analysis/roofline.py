@@ -19,7 +19,7 @@ Two numbers per workload:
   2.9x) less than the compute term says. At calls of a few microseconds no kernel reaches the formula.
 - **measured floor**: what probe kernels that do one part of the call and nothing else read on AKLR's own timer
   (kernel time in a replayed graph, caches flushed before each call, rocprofiler-sdk tracer), fitted over a grid
-  of shapes. On that timer a kernel that does nothing reads about 4 us and each further launch adds 3.7 us (on
+  of shapes. On that timer a kernel that does nothing reads about 2.2 us and each further launch adds 1.7 us (on
   the wall clock of a replayed graph the same launch costs 0 to 2 us): a floor on this timer is what a kernel is
   scored against, not what a model step pays. It is the probes' time, not a bound: within about 2 us of the
   timer's cost of one kernel, real kernels have read under it.
@@ -45,9 +45,9 @@ from pathlib import Path
 # 2026-11-26; a whole GEMM reaches 1476-1512), fp8 3150-3320 TF/s at 12288^3-16384^3 (2026-09-04). HBM read: 6.5-6.9
 # TB/s (read-only kernels and the MoE and logits read probes, 2026-11-26).
 BF16_FLOPS, FP8_FLOPS, HBM_READ = 1749e12, 3200e12, 6.59e12
-# AKLR's timer: an empty kernel, and each further launch in the call (the test case probe__gemm_large_m reads 4.00-4.03 and
-# 7.75-7.77 us for one and two kernels; the small-m probes these were first read on have no test case in this tree)
-KERNEL_US, EXTRA_LAUNCH_US = 3.95, 3.72
+# AKLR's timer: an empty kernel, and each further launch in the call (a one-element zero_ read 2.08-2.14 us, two of them
+# 3.77-3.86 us, MI355X, 2026-12; it read 4.00-4.03 and 7.75-7.77 before the tracer signalled only the timed kernels)
+KERNEL_US, EXTRA_LAUNCH_US = 2.2, 1.7
 NODE_US = KERNEL_US
 
 
@@ -58,8 +58,8 @@ def gemm_floor(megabytes: float, gigaflops: float) -> tuple[float, str]:
     m 512-16384 (5-120 GFLOP), residuals within 3%.
 
     Near the timer's cost of one kernel (m up to a few hundred) this is an estimate, not a bound: an empty kernel
-    reads 3.40-4.12 us between processes, a real kernel read under it on one GPU of two, and a probe that reads and
-    multiplies (2.47 us + 0.152 us/MB, the law this replaced) was beaten by 13% at 26 MB."""
+    reads about 2.2 us (3.40-4.12 on the earlier tracer, where a real kernel read under it on one GPU of two), and a
+    probe that reads and multiplies (2.47 us + 0.152 us/MB, the law this replaced) was beaten by 13% at 26 MB."""
     read = 1.20 + megabytes * 1e12 / HBM_READ  # a read probe's fixed cost; no test case in this tree
     large = 1.76 + gigaflops / 1.749  # the test case probe__gemm_large_m
     floor = max(KERNEL_US, read, large)
@@ -402,8 +402,8 @@ def main() -> int:
             "estimate, up to 1.4-1.5x (fp4: 2.9x) above what the MFMAs alone need"
         )
     print(
-        f"one more launch in the call adds about 4 us on this timer ({EXTRA_LAUNCH_US} in the probes of roofline.py, "
-        "4.04-4.07 per added trivial kernel in triton/tuning.md §1) and 0-2 us on a replayed graph's wall clock"
+        f"one more launch in the call adds about {EXTRA_LAUNCH_US} us on this timer (4.04-4.07 per added trivial kernel "
+        "on Kineto, triton/tuning.md §1) and 0-2 us on a replayed graph's wall clock"
     )
     if not no_floor and kernel and all("kernel_us" in row and "baseline_us" in row for row in rows):
         at_floor = sum(row["baseline_us"] / row["floor_us"] for row in rows) / len(rows)
