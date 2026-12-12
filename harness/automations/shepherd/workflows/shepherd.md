@@ -194,7 +194,8 @@ safe-outputs:
           env:
             PYTHONDONTWRITEBYTECODE: '1'
             GH_TOKEN: ${{ steps.app.outputs.token }}
-            SAFE_API_KEY: ${{ secrets.SAFE_API_KEY }}
+            SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
+            SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
           run: >-
             python3 -I harness/automations/shepherd/scripts/safe_launcher.py cancel
             --config harness/automations/shepherd/workflows/shared/safe-mcp.md

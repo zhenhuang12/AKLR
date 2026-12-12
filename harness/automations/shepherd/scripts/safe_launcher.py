@@ -9,7 +9,8 @@ does once its agent has ended.
 
 provision and cancel read GitHub at GITHUB_API_URL for GITHUB_REPOSITORY with GH_TOKEN; all three read
 Primus-SaFE with SAFE_API_KEY at the origin of the primus-safe MCP server's url in the frontmatter of
---config, workflows/shared/safe-mcp.md. No key, nor a runner's registration, is ever printed, and a call
+--config, workflows/shared/safe-mcp.md, trusting the PEM CA chain of SHEPHERD_SAFE_CA for SaFE alone
+when one is given. No key, nor a runner's registration, is ever printed, and a call
 that carries a registration says only its status when it fails.
 
 provision reads the run's inputs from SHEPHERD_INPUTS (toJSON(inputs)) and checks only the pod's: a
@@ -48,6 +49,7 @@ import math
 import os
 import re
 import secrets
+import ssl
 import sys
 import urllib.error
 import urllib.parse
@@ -91,6 +93,19 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirect)
 
 
+def safe_opener(environ):
+    """SaFE's opener: the system's trust, and the CA chain of SHEPHERD_SAFE_CA (PEM) when one is given."""
+    extra = environ.get("SHEPHERD_SAFE_CA", "").strip()
+    if not extra:
+        return OPENER
+    context = ssl.create_default_context()
+    try:
+        context.load_verify_locations(cadata=extra)
+    except ssl.SSLError as error:
+        raise ValueError(f"SHEPHERD_SAFE_CA is not a PEM certificate: {error}") from None
+    return urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=context))
+
+
 def hide(*values):
     """Keep these strings out of everything printed."""
     HIDDEN.update(value for value in values if isinstance(value, str) and value)
@@ -102,17 +117,17 @@ def redact(text):
     return text
 
 
-def send(method, url, headers, body):
+def send(method, url, headers, body, opener=OPENER):
     """The one call to the network: the answer's status and body."""
     request = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
-        with OPENER.open(request, timeout=60) as answer:
+        with opener.open(request, timeout=60) as answer:
             return answer.status, answer.read(16 << 20)
     except urllib.error.HTTPError as error:
         return error.code, error.read(16 << 20)
 
 
-def call(method, url, token, body=None, accept="application/json", tolerated=(), quiet=False):
+def call(method, url, token, body=None, accept="application/json", tolerated=(), quiet=False, opener=OPENER):
     """An API call whose answer is JSON or nothing; Refused for any other status than 2xx and tolerated.
     A quiet call's refusal gives only the status: its answer may echo a credential."""
     where = f"{method} {urllib.parse.urlsplit(url).path}"
@@ -122,7 +137,7 @@ def call(method, url, token, body=None, accept="application/json", tolerated=(),
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
     try:
-        status, text = send(method, url, headers, data)
+        status, text = send(method, url, headers, data, opener=opener)
     except OSError as error:
         raise Refused(redact(f"{where}: {error}")) from None
     if not 200 <= status < 300 and status not in tolerated:
@@ -143,6 +158,7 @@ class Apis:
         needs(environ, *(("GITHUB_REPOSITORY", "GH_TOKEN") if github else ()), "SAFE_API_KEY")
         self.key, self.token = environ["SAFE_API_KEY"], None
         self.safe_url = config["url"].rstrip("/") + "/api/v1"
+        self.safe_opener = safe_opener(environ)
         hide(self.key)
         if github:
             if not REPOSITORY.fullmatch(environ["GITHUB_REPOSITORY"]):
@@ -157,7 +173,15 @@ class Apis:
         return call(method, url, self.token, body, "application/vnd.github+json", tolerated, quiet)
 
     def safe(self, method, path, body=None, tolerated=(), quiet=False):
-        return call(method, self.safe_url + path, self.key, body, tolerated=tolerated, quiet=quiet)
+        return call(
+            method,
+            self.safe_url + path,
+            self.key,
+            body,
+            tolerated=tolerated,
+            quiet=quiet,
+            opener=self.safe_opener,
+        )
 
 
 def integer(value):

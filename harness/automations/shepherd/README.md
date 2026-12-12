@@ -87,8 +87,8 @@ the doctor is looking), `shepherd:needs-owner` (the doctor's question for you) o
 7. **Finish.** When nothing is left, the agent comments the outcome and sets `shepherd:done`, or `idle` when
    more could still pay.
 
-The agents hold no key and write only through gh-aw safe outputs. The SaFE key `SAFE_API_KEY` is read by
-the MCP gateway (the agent's container is started without it, and its tools there only read), by
+The agents hold no key and write only through gh-aw safe outputs. The SaFE key, the secret
+`SHEPHERD_SAFE_API_KEY`, is read by the MCP gateway (the agent's container is started without it, and its tools there only read), by
 `run-on-safe`'s jobs `provision`, which also holds the App's token that registers runners, and `cleanup`,
 and by the safe-output job `cancel-safe-workload`. The agents of the shepherd and the doctor do not have
 `workload_get`, since a workload's whole spec is not theirs to read, and their firewall blocks
@@ -187,11 +187,15 @@ Then:
   deployment branches to `main`. Give it no required reviewers and no wait timer: one run has several jobs
   in the environment, and each would wait.
   - Secrets: `SHEPHERD_LLM_API_KEY` (the model gateway's subscription key, for the workflows' agents and
-    the campaigns), `SHEPHERD_APP_PRIVATE_KEY`, and `SAFE_API_KEY` (a Primus-SaFE API key of an account
-    that may read, start and delete workloads in `allowed_workspaces`, and create and delete its own
+    the campaigns), `SHEPHERD_APP_PRIVATE_KEY`, and `SHEPHERD_SAFE_API_KEY` (a Primus-SaFE API key of an
+    account that may read, start and delete workloads in `allowed_workspaces`, and create and delete its own
     general secrets; the pods and secrets are that account's).
   - Variables: `SHEPHERD_APP_ID`, `SHEPHERD_LLM_MODEL` and `SHEPHERD_LLM_BASE_URL` (the model gateway's
-    URL for a campaign).
+    URL for a campaign). `SHEPHERD_SAFE_CA`, optional: the PEM chain of the CA that signs SaFE's certificate,
+    when the system's trust lacks it. The MCP gateway trusts SaFE with it (`ca-cert-file` in
+    `shared/safe-mcp.md`, whose step writes it, or the system's bundle without it); `safe_launcher.py`, in
+    `provision`, `cleanup` and `cancel-safe-workload`, adds it to the system's trust for SaFE's calls alone,
+    never GitHub's.
 - **The App's tokens.** `run-on-safe`'s `provision` job mints a token with only repository
   `Administration` write, to register runners. The safe-output job `cancel-safe-workload` and the
   `wake` jobs mint separate tokens with `Actions` write. Install both permissions on the App. See

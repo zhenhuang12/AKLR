@@ -3,8 +3,11 @@ import datetime
 import importlib.util
 import json
 import os
+import ssl
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -31,7 +34,7 @@ mcp-servers:
     type: http
     url: https://global.primus-safe.amd.com/api/v1/safe-mcp/mcp
     headers:
-      Authorization: "Bearer ${{ secrets.SAFE_API_KEY }}"
+      Authorization: "Bearer ${{ secrets.SHEPHERD_SAFE_API_KEY }}"
     allowed:
       - workspace_list
 ---
@@ -108,7 +111,7 @@ class Fake:
         self.made = 0
         self.secret = None
 
-    def __call__(self, method, url, headers, body):
+    def __call__(self, method, url, headers, body, opener=None):
         parts = urlsplit(url)
         sent = json.loads(body) if body else None
         self.calls.append(
@@ -1076,3 +1079,55 @@ def test_a_cleanup_removes_no_secret_but_a_runners(launcher, fake, capsys, tmp_p
 def test_a_cleanup_needs_no_github_token(launcher, fake, capsys, tmp_path):
     code, _, err = cleanup(launcher, capsys, tmp_path, SAFE_API_KEY="")
     assert code == 2 and "needs SAFE_API_KEY" in err and fake.calls == []
+
+
+class Hello(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.endswith("/moved"):
+            self.send_response(302)
+            self.send_header("Location", "/api/v1/hello")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"ok": true}')
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def private_tls(tmp_path):
+    made = subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1"]
+        + ["-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "key.pem", "-out", "ca.pem"],
+        cwd=tmp_path,
+        capture_output=True,
+    )
+    assert made.returncode == 0, made.stderr
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Hello)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(tmp_path / "ca.pem", tmp_path / "key.pem")
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"https://127.0.0.1:{server.server_address[1]}", (tmp_path / "ca.pem").read_text()
+    server.shutdown()
+
+
+def test_a_safe_whose_certificate_a_private_ca_signed_is_trusted_with_that_ca_and_github_never_is(
+    launcher, private_tls
+):
+    origin, ca = private_tls
+    environ = {"GITHUB_REPOSITORY": "r/r", "GH_TOKEN": TOKEN, "SAFE_API_KEY": KEY, "GITHUB_API_URL": origin}
+    apis = launcher.Apis({"url": origin}, environ)
+    with pytest.raises(launcher.Refused, match="CERTIFICATE_VERIFY_FAILED"):
+        apis.safe("GET", "/hello")
+    apis = launcher.Apis({"url": origin}, {**environ, "SHEPHERD_SAFE_CA": ca})
+    assert apis.safe("GET", "/hello") == (200, {"ok": True})
+    # The CA is SaFE's alone: GitHub keeps the system's trust, and neither follows a redirect.
+    with pytest.raises(launcher.Refused, match="CERTIFICATE_VERIFY_FAILED"):
+        apis.github("GET", "/hello")
+    with pytest.raises(launcher.Refused, match=": 302"):
+        apis.safe("GET", "/moved")
+    with pytest.raises(ValueError, match="SHEPHERD_SAFE_CA"):
+        launcher.Apis({"url": origin}, {**environ, "SHEPHERD_SAFE_CA": "not a certificate"})

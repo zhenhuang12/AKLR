@@ -119,7 +119,8 @@ jobs:
         env:
           SHEPHERD_INPUTS: ${{ toJSON(inputs) }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          SAFE_API_KEY: ${{ secrets.SAFE_API_KEY }}
+          SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
+          SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
         run: >-
           python3 -I harness/automations/shepherd/scripts/safe_launcher.py provision
           --config harness/automations/shepherd/workflows/shared/safe-mcp.md --stack stack.json
@@ -286,7 +287,8 @@ jobs:
           persist-credentials: false
       - name: Remove the runner's secret
         env:
-          SAFE_API_KEY: ${{ secrets.SAFE_API_KEY }}
+          SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
+          SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
           SECRET_ID: ${{ needs.provision.outputs.secret_id }}
         run: >-
           python3 -I harness/automations/shepherd/scripts/safe_launcher.py cleanup

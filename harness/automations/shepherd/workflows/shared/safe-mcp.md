@@ -4,7 +4,8 @@ mcp-servers:
     type: http
     url: https://global.primus-safe.amd.com/api/v1/safe-mcp/mcp
     headers:
-      Authorization: "Bearer ${{ secrets.SAFE_API_KEY }}"
+      Authorization: "Bearer ${{ secrets.SHEPHERD_SAFE_API_KEY }}"
+    ca-cert-file: "${{ runner.temp }}/shepherd-safe-ca.pem"
     allowed:
       - workspace_list
       - workspace_get
@@ -17,6 +18,17 @@ mcp-servers:
       - workload_logs
       - workload_pod_containers
       - workload_pod_logs
+
+steps:
+  - name: Write the CA the MCP gateway trusts SaFE with
+    env:
+      SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
+    run: |
+      if [ -n "$SHEPHERD_SAFE_CA" ]; then
+        printf '%s\n' "$SHEPHERD_SAFE_CA" > "$RUNNER_TEMP/shepherd-safe-ca.pem"
+      else
+        cp /etc/ssl/certs/ca-certificates.crt "$RUNNER_TEMP/shepherd-safe-ca.pem"
+      fi
 ---
 
 ## Primus-SaFE

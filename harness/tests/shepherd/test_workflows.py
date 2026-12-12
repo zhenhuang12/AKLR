@@ -161,7 +161,7 @@ def test_a_step_that_pipes_fails_when_the_command_before_the_pipe_fails(path):
         }
 
 
-def test_a_workflow_and_its_imports_set_nothing_twice_but_the_network_allow_list():
+def test_a_workflow_and_its_imports_set_nothing_twice_but_the_network_allow_list_and_steps():
     for path in SOURCES:
         front, _ = read_workflow_source(path.stem)
         seen = leaf_paths({key: value for key, value in front.items() if key != "imports"})
@@ -179,7 +179,7 @@ def test_a_workflow_and_its_imports_set_nothing_twice_but_the_network_allow_list
                 for other in seen
                 if one[: len(other)] == other or other[: len(one)] == one
             }
-            assert twice <= {("network", "allowed")}, (path.stem, entry, twice)
+            assert twice <= {("network", "allowed"), ("steps",)}, (path.stem, entry, twice)
             seen |= mine
 
 
@@ -297,11 +297,22 @@ def test_the_shepherds_own_code_is_the_campaign_and_its_safe_launcher():
     assert not (SHEPHERD / "gpu-runner.json").exists()
 
 
+SAFE_SECRET = "SHEPHERD_SAFE_API_KEY"
+RETIRED_SAFE_KEYS = ("SHEPHERD_SAFE_URL", "SHEPHERD_SAFE_HOST", "SHEPHERD_SAFE_KEY_FILE")
+SAFE_CA = {"SHEPHERD_SAFE_CA": "${{ vars.SHEPHERD_SAFE_CA }}"}
+SAFE_CA_FILE = "${{ runner.temp }}/shepherd-safe-ca.pem"
+WRITE_SAFE_CA = "Write the CA the MCP gateway trusts SaFE with"
+
+
 @pytest.mark.parametrize("path", SOURCES, ids=lambda path: path.stem)
 def test_the_agent_writes_nothing_itself_and_holds_no_key_of_the_runners(path):
     jobs = compiled(path.stem)["jobs"]
     assert set(jobs["agent"]["permissions"].values()) == {"read"}
-    assert "SHEPHERD_SAFE" not in json.dumps(jobs) and "SPUR" not in json.dumps(jobs) and "node" not in jobs
+    assert (
+        not any(key in json.dumps(jobs) for key in RETIRED_SAFE_KEYS)
+        and "SPUR" not in json.dumps(jobs)
+        and "node" not in jobs
+    )
     for step in jobs["agent"]["steps"]:
         if step.get("name") == RESULTS:
             assert path.stem == AGENT
@@ -310,7 +321,7 @@ def test_the_agent_writes_nothing_itself_and_holds_no_key_of_the_runners(path):
         # The agent's container is started without the SaFE key: only the MCP gateway holds it.
         if step.get("name") == "Execute Claude Code CLI":
             assert "SAFE_API_KEY" not in json.dumps(step.get("env", {}))
-            assert path.stem not in (AGENT, DOCTOR) or "--exclude-env SAFE_API_KEY" in step["run"]
+            assert path.stem not in (AGENT, DOCTOR) or f"--exclude-env {SAFE_SECRET} " in step["run"]
     front, _ = source(path.stem)
     if path.stem in (AGENT, DOCTOR):
         assert set(front["mcp-servers"]) == {"primus-safe"}
@@ -327,7 +338,8 @@ def test_the_agent_writes_nothing_itself_and_holds_no_key_of_the_runners(path):
     assert (path.stem in (AGENT, DOCTOR)) == ("Start MCP Gateway" in agent_reads)
     assert "SHEPHERD_ALLOWED_USERS" not in json.dumps(front)
     lock = (LOCKS / f"{path.stem}.lock.yml").read_text()
-    assert "SHEPHERD_SAFE" not in lock and "shepherd.py" not in lock
+    assert not any(key in lock for key in RETIRED_SAFE_KEYS) and "shepherd.py" not in lock
+    assert "secrets.SAFE_API_KEY" not in lock
     others = {
         name: job
         for name, job in jobs.items()
@@ -341,12 +353,17 @@ def test_primus_safe_is_read_through_its_mcp_server_with_its_reading_tools_alone
     text = (SHEPHERD / "workflows" / SAFE_MCP).read_text()
     front, body = text.removeprefix("---\n").split("\n---\n", 1)
     shared = yaml.safe_load(front)
-    assert set(shared) == {"mcp-servers"}
+    assert set(shared) == {"mcp-servers", "steps"}
+    (write,) = shared["steps"]
+    assert write["name"] == WRITE_SAFE_CA and write["env"] == SAFE_CA
+    assert 'printf \'%s\\n\' "$SHEPHERD_SAFE_CA" > "$RUNNER_TEMP/shepherd-safe-ca.pem"' in write["run"]
+    assert "cp /etc/ssl/certs/ca-certificates.crt" in write["run"]
     server = shared["mcp-servers"]["primus-safe"]
     assert server == {
         "type": "http",
         "url": "https://global.primus-safe.amd.com/api/v1/safe-mcp/mcp",
-        "headers": {"Authorization": "Bearer ${{ secrets.SAFE_API_KEY }}"},
+        "headers": {"Authorization": "Bearer ${{ secrets.SHEPHERD_SAFE_API_KEY }}"},
+        "ca-cert-file": SAFE_CA_FILE,
         "allowed": SAFE_READS,
     }
     for tool in server["allowed"]:
@@ -388,8 +405,11 @@ def test_primus_safe_is_read_through_its_mcp_server_with_its_reading_tools_alone
         manifest = json.loads(lock.split("# gh-aw-manifest: ", 1)[1].split("\n", 1)[0])
         (listed,) = [server for server in manifest["mcp_servers"] if server["name"] == "primus-safe"]
         assert sorted(listed["tools"]) == sorted(SAFE_READS)
-        assert '"Authorization": "Bearer \\${SAFE_API_KEY}"' in lock
+        assert f'"Authorization": "Bearer \\${{{SAFE_SECRET}}}"' in lock
         assert '\\"blockDomains\\":[\\"global.primus-safe.amd.com\\"]' in lock, name
+        names = [step.get("name") for step in compiled(name)["jobs"]["agent"]["steps"]]
+        assert names.index(WRITE_SAFE_CA) < names.index("Start MCP Gateway"), name
+        assert '"caCertFile": "\\${RUNNER_TEMP}/shepherd-safe-ca.pem"' in lock, name
         _, prompt = load_resolved_workflow(name)
         assert prompt.count("\n## Resource configuration\n") == 1, name
         assert "gpu-runner" not in prompt and "workload_get" not in prompt, name
@@ -429,8 +449,9 @@ def test_the_shepherd_starts_pods_by_dispatching_run_on_safe_and_cancels_them_th
     token = job["steps"][names.index("actions/create-github-app-token")]
     assert {key for key in token["with"] if key.startswith("permission-")} == {"permission-actions"}
     run = job["steps"][-1]
-    assert run["env"]["SAFE_API_KEY"] == "${{ secrets.SAFE_API_KEY }}"
+    assert run["env"]["SAFE_API_KEY"] == "${{ secrets.SHEPHERD_SAFE_API_KEY }}"
     assert run["env"]["GH_TOKEN"] == "${{ steps.app.outputs.token }}"
+    assert run["env"]["SHEPHERD_SAFE_CA"] == SAFE_CA["SHEPHERD_SAFE_CA"]
     assert run["env"]["GH_AW_AGENT_OUTPUT"].endswith("/gh-aw/safe-jobs/agent_output.json")
     assert run["run"] == (
         f"python3 -I harness/automations/shepherd/scripts/safe_launcher.py cancel --config {SAFE_CONFIG}"
@@ -775,7 +796,8 @@ def test_a_run_on_safe_provisions_its_pod_on_main_one_at_a_time_after_the_same_c
     assert launch["id"] == "launch" and launch["env"] == {
         "SHEPHERD_INPUTS": "${{ toJSON(inputs) }}",
         "GH_TOKEN": "${{ steps.app.outputs.token }}",
-        "SAFE_API_KEY": "${{ secrets.SAFE_API_KEY }}",
+        "SAFE_API_KEY": "${{ secrets.SHEPHERD_SAFE_API_KEY }}",
+        **SAFE_CA,
     }
     assert launch["run"] == (
         "python3 -I harness/automations/shepherd/scripts/safe_launcher.py provision"
@@ -808,7 +830,8 @@ def test_a_run_on_safe_removes_its_runners_registration_from_safe_once_its_campa
     assert cleanup["steps"][1]["with"] == {"ref": "main", "persist-credentials": False}
     remove = cleanup["steps"][-1]
     assert remove["env"] == {
-        "SAFE_API_KEY": "${{ secrets.SAFE_API_KEY }}",
+        "SAFE_API_KEY": "${{ secrets.SHEPHERD_SAFE_API_KEY }}",
+        **SAFE_CA,
         "SECRET_ID": "${{ needs.provision.outputs.secret_id }}",
     }
     assert remove["run"] == (
