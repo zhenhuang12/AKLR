@@ -18,7 +18,6 @@ SCHEMA = "aklr/plugins/aiter/provider/gemm/impls/flydsl/name/abc.json"
 IMAGE = "registry.example/aiter@sha256:" + "a" * 64
 TOKEN = "github-token"
 CONFIG = {
-    "runner": {"url": "https://safe.example/", "cpu": "12"},
     "campaign": {"timeout_minutes": 480},
     "runtime": {
         "hyperloom_sha": "f" * 40,
@@ -33,9 +32,10 @@ CONFIG = {
     },
     "results": {"created_within_hours": 72, "artifact_max_mb": 1},
 }
-RUNNER = SHEPHERD / "gpu-runner.json"
+RESOURCES = SHEPHERD / "workflows/shared/safe-mcp.md"
 PLAYBOOK = SHEPHERD / "playbooks/optimize-and-deliver-kernels.md"
 TIP = "c" * 40
+TASK = "optimize-and-deliver-kernels"
 MOVED = SCHEMA.replace("abc.json", "def.json")
 
 
@@ -44,13 +44,11 @@ def block(value):
 
 
 def configure(root, config):
-    """Write the three files a configuration is read from, as the repository has them."""
-    own = {name: value for name, value in config.items() if name != "runner"}
+    """Write the playbook's page, whose section "Task configuration" is the configuration."""
     (root / "playbook.md").write_text(
         f"# A playbook\n\n## Gate\n\n{block({'not': 'this'})}\n## Task configuration\n\nProse.\n\n"
-        f"{block(own)}\n## Launch\n\n{block({'nor': 'this'})}"
+        f"{block(config)}\n## Launch\n\n{block({'nor': 'this'})}"
     )
-    (root / "gpu-runner.json").write_text(json.dumps(config["runner"]))
 
 
 def schema_text(*ms):
@@ -95,13 +93,14 @@ class Fake(BaseHTTPRequestHandler):
         if path.startswith("/git/ref/heads/"):
             sha = state["branches"].get(path.removeprefix("/git/ref/heads/"))
             return self.answer(200, {"object": {"sha": sha}}) if sha else self.answer(404, {})
-        if path == "/actions/workflows/shepherd-campaign.yml/runs":
+        if path == "/actions/workflows/run-on-safe.yml/runs":
             return self.answer(200, {"workflow_runs": state["runs"]})
         if path.startswith("/actions/runs/") and path.endswith("/jobs"):
-            steps = [{"name": name} for name in state["steps"].get(path.split("/")[3], [])]
-            status = state.get("waits", {}).get(path.split("/")[3], "in_progress")
-            track = {"name": "track", "status": "completed", "steps": [{"name": "Pod of-another-job"}]}
-            return self.answer(200, {"jobs": [track, {"name": "campaign", "status": status, "steps": steps}]})
+            run = path.split("/")[3]
+            jobs = [{"name": "provision", "status": state.get("provisions", {}).get(run, "completed")}]
+            if run not in state.get("unprovisioned", ()):
+                jobs.append({"name": "execute", "status": state.get("waits", {}).get(run, "in_progress")})
+            return self.answer(200, {"jobs": jobs})
         if path.startswith("/actions/runs/") and path.endswith("/artifacts"):
             run = path.split("/")[3]
             found = [{"id": int(run), "name": name, "size_in_bytes": len(state["zips"].get(run, b""))}
@@ -122,7 +121,6 @@ def fake():
         "branches": {"shepherd/5-abc": TIP},
         "files": {(TIP, SCHEMA): schema_text(1, 2, 512)},
         "runs": [],
-        "steps": {},
         "artifacts": {},
         "zips": {},
     }
@@ -145,21 +143,39 @@ def repo(tmp_path):
     return root
 
 
-def inputs(**more):
+def a_target(**more):
+    """One campaign of the payload's `targets`, as JSON has it."""
+    return {"schema": SCHEMA, "points": None, "mode": "new", "backend": "flydsl", "loop_hours": None,
+            "start_from": None, **more}  # fmt: skip
+
+
+def payload(*targets, **more):
+    """The input `payload`: the request's slug, the agents' model and the campaigns that share the pod."""
+    return json.dumps({"slug": "abc", "model": "claude-opus-5-5", "targets": list(targets), **more})
+
+
+def inputs(*targets, **more):
+    """The inputs of a run of run-on-safe, as toJSON(inputs) gives them: one campaign unless more are given."""
     return {
+        "task": TASK,
         "issue": "5",
-        "schema": SCHEMA,
-        "points": "",
-        "mode": "new",
-        "backend": "flydsl",
-        "loop_hours": "",
-        "model": "claude-opus-5-5",
-        "start_from": "",
+        "workspace": "ws-a",
+        "cpu": "",
+        "memory_gi": "",
+        "shared_memory_gi": "",
+        "ephemeral_storage_gi": "",
+        "timeout_minutes": "",
+        "payload": payload(*(targets or [a_target()])),
         **more,
     }
 
 
-def run(fake, repo, command, out, given=None):
+def several(*targets, **more):
+    """The inputs of a run whose campaigns share a pod."""
+    return inputs(*targets, **more)
+
+
+def run(fake, repo, command, out, given=None, one_cpu=False):
     env = {
         **os.environ,
         "GITHUB_API_URL": f"http://127.0.0.1:{fake.server_port}",
@@ -168,8 +184,14 @@ def run(fake, repo, command, out, given=None):
         "GH_TOKEN": TOKEN,
         "SHEPHERD_INPUTS": json.dumps(inputs() if given is None else given),
     }
+    # On one CPU, a launcher pins itself to it and becomes the script, which keeps the pin.
+    pin = (
+        "import os, sys; os.sched_setaffinity(0, {min(os.sched_getaffinity(0))});"
+        " os.execv(sys.argv[1], sys.argv[1:])"
+    )
     return subprocess.run(
         [
+            *([sys.executable, "-I", "-c", pin] if one_cpu else []),
             sys.executable,
             "-I",
             str(SCRIPT),
@@ -178,8 +200,6 @@ def run(fake, repo, command, out, given=None):
             out,
             "--playbook",
             str(repo / "playbook.md"),
-            "--runner",
-            str(repo / "gpu-runner.json"),
         ],  # fmt: skip
         capture_output=True,
         text=True,
@@ -188,17 +208,18 @@ def run(fake, repo, command, out, given=None):
     )
 
 
-def refused(fake, repo, tmp_path, **more):
-    done = run(fake, repo, "check", tmp_path / "out", inputs(**more))
+def refused(fake, repo, tmp_path, *targets, **more):
+    done = run(fake, repo, "check", tmp_path / "out", inputs(*targets, **more))
     assert done.returncode == 1, done.stdout + done.stderr
     assert not (tmp_path / "out").exists()
     return json.loads(done.stdout)["refused"]
 
 
-def a_run(number, issue="5", status="completed", conclusion="success", several=""):
+def a_run(number, issue="5", status="completed", conclusion="success", several=" x1", attempt=1):
     return {
         "id": number,
-        "display_title": f"campaign #{issue} {SCHEMA}{several}",
+        "run_attempt": attempt,
+        "display_title": f"campaign #{issue} abc{several}",
         "status": status,
         "conclusion": conclusion if status == "completed" else None,
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -246,14 +267,15 @@ def test_check_writes_the_spec_and_the_containers_environment_from_the_configura
 
 
 def test_the_points_and_the_loop_hours_are_read_from_their_text(fake, repo, tmp_path):
-    given = inputs(points='[{"m": 2}, {"m": 512}]', loop_hours="1.5")
+    given = inputs(a_target(points=[{"m": 2}, {"m": 512}], loop_hours=1.5))
     assert run(fake, repo, "check", tmp_path / "out", given).returncode == 0
     spec = json.loads((tmp_path / "out/spec.json").read_text())
     assert spec["target"]["points"] == [{"m": 2}, {"m": 512}] and spec["loop_hours"] == 1.5
 
 
 def test_a_campaign_may_start_from_its_targets_branch_of_this_issue(fake, repo, tmp_path):
-    assert run(fake, repo, "check", tmp_path / "out", inputs(start_from="shepherd/5-abc")).returncode == 0
+    given = inputs(a_target(start_from="shepherd/5-abc"))
+    assert run(fake, repo, "check", tmp_path / "out", given).returncode == 0
     spec = json.loads((tmp_path / "out/spec.json").read_text())
     assert spec["start_from"] == {"branch": "shepherd/5-abc", "sha": TIP}
 
@@ -263,19 +285,19 @@ def test_a_campaign_that_starts_from_a_branch_names_the_schema_and_the_points_th
 ):
     # An earlier round replaced the target's schema on its branch: main has abc.json, the branch def.json.
     fake.state["files"] = {(TIP, MOVED): schema_text(1, 8)}
-    given = inputs(schema=MOVED, points='[{"m": 8}]', start_from="shepherd/5-abc")
+    given = inputs(a_target(schema=MOVED, points=[{"m": 8}], start_from="shepherd/5-abc"))
     done = run(fake, repo, "check", tmp_path / "out", given)
     assert done.returncode == 0, done.stdout + done.stderr
     spec = json.loads((tmp_path / "out/spec.json").read_text())
     assert spec["target"] == {"schema": MOVED, "points": [{"m": 8}]}
-    assert refused(fake, repo, tmp_path / "main", schema=MOVED) == [
-        f"schema {MOVED!r} is not a schema file on main"
+    assert refused(fake, repo, tmp_path / "main", a_target(schema=MOVED)) == [
+        f"targets[0] schema {MOVED!r} is not a schema file on main"
     ]
-    assert refused(fake, repo, tmp_path / "old", start_from="shepherd/5-abc") == [
-        f"schema {SCHEMA!r} is not a schema file on shepherd/5-abc at ccccccccc"
+    assert refused(fake, repo, tmp_path / "old", a_target(start_from="shepherd/5-abc")) == [
+        f"targets[0] schema {SCHEMA!r} is not a schema file on shepherd/5-abc at ccccccccc"
     ]
-    again = inputs(schema=MOVED, points='[{"m": 512}]', start_from="shepherd/5-abc")
-    assert "is no Point of the schema" in refused(fake, repo, tmp_path / "points", **again)[0]
+    again = a_target(schema=MOVED, points=[{"m": 512}], start_from="shepherd/5-abc")
+    assert "is no Point of the schema" in refused(fake, repo, tmp_path / "points", again)[0]
 
 
 def test_one_of_several_campaigns_reads_its_schema_on_its_own_branch(fake, repo, tmp_path):
@@ -289,10 +311,40 @@ def test_one_of_several_campaigns_reads_its_schema_on_its_own_branch(fake, repo,
     ]
 
 
-def test_the_runs_own_mode_is_not_read_beside_targets_since_github_may_fill_a_choice(fake, repo, tmp_path):
-    done = run(fake, repo, "check", tmp_path / "out", several(a_target(mode="reoptimize"), mode="new"))
+@pytest.mark.parametrize(
+    "sizes",
+    [{}, {"workspace": "ws-b", "cpu": 16, "memory_gi": 128, "timeout_minutes": 600},
+     {"cpu": "16", "shared_memory_gi": None, "ephemeral_storage_gi": 40.0}],
+    ids=["defaults", "numbers", "text-and-null"],
+)  # fmt: skip
+def test_the_workspace_and_pod_sizes_are_the_launchers_and_leave_the_campaign_as_it_is(
+    fake, repo, tmp_path, sizes
+):
+    done = run(fake, repo, "check", tmp_path / "out", inputs(**sizes))
     assert done.returncode == 0, done.stdout + done.stderr
-    assert json.loads((tmp_path / "out/0/spec.json").read_text())["mode"] == "reoptimize"
+    assert json.loads((tmp_path / "out/spec.json").read_text())["id"] == "c77"
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"task": "other"}, "task 'other' is not optimize-and-deliver-kernels"),
+        ({"issue": 5}, "the issue 5 is not a number"),
+        ({"workspace": ["ws-a"]}, "input 'workspace' is not a string"),
+        ({"cpu": True}, "input 'cpu' is neither a number nor a string"),
+        ({"payload": "{"}, "payload is not a JSON object"),
+        ({"payload": "[]"}, "payload is not a JSON object"),
+        ({"payload": payload(a_target(), slug="Abc")}, "slug 'Abc' is not lowercase words joined by hyphens"),
+        ({"payload": payload(a_target(), slug="abc-")}, "slug 'abc-' is not lowercase words joined by hyphens"),
+        ({"payload": payload(a_target(), slug=None)}, "slug None is not lowercase words joined by hyphens"),
+        ({"payload": payload(a_target(), schema=SCHEMA)}, "payload has 'schema', which is not one of model, slug, targets"),
+        ({"payload": json.dumps({"slug": "abc", "targets": [a_target()]})}, "model None is not a name"),
+    ],
+)  # fmt: skip
+def test_a_run_whose_task_inputs_or_payload_are_not_a_requests_is_refused(
+    fake, repo, tmp_path, change, reason
+):
+    assert reason in refused(fake, repo, tmp_path, **change)
 
 
 def test_a_page_without_its_json_block_is_not_a_configuration(fake, repo, tmp_path):
@@ -311,43 +363,51 @@ def test_the_image_is_the_one_the_stack_pins_and_nothing_else(fake, repo, tmp_pa
 def test_a_start_from_of_another_issue_or_not_a_target_branch_is_refused_without_asking_github(
     fake, repo, tmp_path, branch
 ):
-    assert "is not a branch shepherd/5-<slug>" in refused(fake, repo, tmp_path, start_from=branch)[0]
+    assert (
+        "is not a branch shepherd/5-<slug>" in refused(fake, repo, tmp_path, a_target(start_from=branch))[0]
+    )
     assert not [path for path, _, _ in fake.state["calls"] if "/git/ref/" in path]
 
 
 def test_a_start_from_branch_the_repository_lacks_is_refused(fake, repo, tmp_path):
-    assert "does not exist" in refused(fake, repo, tmp_path, start_from="shepherd/5-gone")[0]
+    assert "does not exist" in refused(fake, repo, tmp_path, a_target(start_from="shepherd/5-gone"))[0]
 
 
-@pytest.mark.parametrize("field", ["backend", "model"])
 @pytest.mark.parametrize("value", ["--gpus", "a b", "a;id", "$(id)", ""])
-def test_a_backend_or_model_that_is_an_option_or_holds_shell_is_refused(fake, repo, tmp_path, field, value):
-    assert refused(fake, repo, tmp_path, **{field: value}) == [f"{field} {value!r} is not a name"]
+def test_a_backend_or_model_that_is_an_option_or_holds_shell_is_refused(fake, repo, tmp_path, value):
+    assert refused(fake, repo, tmp_path, a_target(backend=value)) == [
+        f"targets[0] backend {value!r} is not a name"
+    ]
+    two = (a_target(points=[{"m": 1}]), a_target(points=[{"m": 2}]))
+    assert refused(fake, repo, tmp_path / "model", payload=payload(*two, model=value)) == [
+        f"model {value!r} is not a name"
+    ]
 
 
-@pytest.mark.parametrize("hours", ["1", "7", "nan", "soon"])
+@pytest.mark.parametrize("hours", [1, 7, float("nan"), "soon", True])
 def test_loop_hours_outside_the_range_are_refused(fake, repo, tmp_path, hours):
-    assert "loop_hours" in refused(fake, repo, tmp_path, loop_hours=hours)[0]
+    assert "loop_hours" in refused(fake, repo, tmp_path, a_target(loop_hours=hours))[0]
 
 
 @pytest.mark.parametrize(
     "schema", ["aklr/x.json", "/etc/passwd", "aklr/../impls/a.json", SCHEMA + "x", "README.md"]
 )
 def test_a_target_that_is_not_a_schema_on_main_is_refused(fake, repo, tmp_path, schema):
-    assert "is not a schema file on main" in refused(fake, repo, tmp_path, schema=schema)[0]
+    assert "is not a schema file on main" in refused(fake, repo, tmp_path, a_target(schema=schema))[0]
 
 
 @pytest.mark.parametrize(
     ("points", "reason"),
     [
-        ('[{"m": 3}]', "is no Point of the schema"),
-        ('[{"m": 1}, {"m": 1}]', "names a Point twice"),
-        ('{"m": 1}', "is neither empty nor a JSON list"),
-        ("[", "points is not JSON"),
+        ([{"m": 3}], "is no Point of the schema"),
+        ([{"m": 1}, {"m": 1}], "names a Point twice"),
+        ({"m": 1}, "is neither empty nor a JSON list"),
+        ([], "is neither empty nor a JSON list"),
+        ("[]", "is neither empty nor a JSON list"),
     ],
 )
 def test_points_must_be_points_of_the_schema(fake, repo, tmp_path, points, reason):
-    assert reason in " ".join(refused(fake, repo, tmp_path, points=points))
+    assert reason in " ".join(refused(fake, repo, tmp_path, a_target(points=points)))
 
 
 def test_an_issue_that_is_closed_or_lacks_the_running_label_is_refused(fake, repo, tmp_path):
@@ -369,15 +429,6 @@ def test_the_campaigns_an_issue_has_are_counted_from_the_workflows_runs_whatever
     ]
 
 
-def several(*targets, **more):
-    """The inputs of a run whose campaigns share a pod."""
-    return {"issue": "5", "model": "claude-opus-5-5", "targets": json.dumps(list(targets)), **more}
-
-
-def a_target(**more):
-    return {"schema": SCHEMA, "mode": "new", "backend": "flydsl", **more}
-
-
 def test_check_writes_a_spec_per_campaign_of_a_run_whose_campaigns_share_a_pod(fake, repo, tmp_path):
     fake.state["issue"]["labels"].append({"name": "x"})
     configure(repo, {**CONFIG, "limits": {**CONFIG["limits"], "campaigns_per_request": 4}})
@@ -388,7 +439,7 @@ def test_check_writes_a_spec_per_campaign_of_a_run_whose_campaigns_share_a_pod(f
         a_target(points=[{"m": 512}], loop_hours=None, start_from=None),
     )
     out = tmp_path / "out"
-    done = run(fake, repo, "check", out, given)
+    done = run(fake, repo, "check", out, given, one_cpu=True)
     assert done.returncode == 0, done.stdout + done.stderr
     specs = [json.loads((out / f"{place}/spec.json").read_text()) for place in range(3)]
     assert specs == json.loads(done.stdout)["campaigns"] and not (out / "spec.json").exists()
@@ -397,7 +448,8 @@ def test_check_writes_a_spec_per_campaign_of_a_run_whose_campaigns_share_a_pod(f
     assert [spec["loop_hours"] for spec in specs] == [1.5, 2, 2]
     assert specs[1]["start_from"] == {"branch": "shepherd/5-abc", "sha": "c" * 40}
     assert "start_from" not in specs[0] and {spec["model"] for spec in specs} == {"claude-opus-5-5"}
-    assert (out / "container.env").read_text().splitlines()[-1] == "MAX_JOBS=4"
+    # The pod's campaigns share the CPUs the check runs on, not the size asked for the pod: one here.
+    assert (out / "container.env").read_text().splitlines()[-1] == "MAX_JOBS=1"
     # The run before it had three campaigns, as its title says: one more is the request's fourth and last.
     fake.state["runs"] = [a_run(77, status="in_progress"), a_run(70, several=" x3")]
     assert run(fake, repo, "check", tmp_path / "one").returncode == 0
@@ -409,15 +461,54 @@ def test_check_writes_a_spec_per_campaign_of_a_run_whose_campaigns_share_a_pod(f
 
 
 @pytest.mark.parametrize(
+    ("membership", "files", "most"),
+    [
+        ("0::/\n", {"cpu.max": "max 100000"}, None),
+        ("0::/\n", {"cpu.max": "250000 100000"}, 2),
+        ("0::/a/b\n", {"a/b/cpu.max": "max 100000", "a/cpu.max": "300000 100000", "cpu.max": "max 100000"}, 3),
+        ("0::/a\n", {"a/cpu.max": "50000 100000"}, 1),
+        ("4:cpu,cpuacct:/k\n", {"cpu,cpuacct/k/cpu.cfs_quota_us": "500000",
+                                "cpu,cpuacct/k/cpu.cfs_period_us": "100000"}, 5),
+        ("4:cpu,cpuacct:/k\n", {"cpu,cpuacct/k/cpu.cfs_quota_us": "-1",
+                                "cpu,cpuacct/k/cpu.cfs_period_us": "100000"}, None),
+        ("0::/\n", {}, None),
+        (None, {}, None),
+    ],
+    ids=["v2-no-quota", "v2-quota", "v2-parent-quota", "v2-under-one", "v1-quota", "v1-no-quota",
+         "no-files", "no-membership"],
+)  # fmt: skip
+def test_the_cpus_a_check_counts_are_its_affinity_capped_by_its_cgroups_quota(
+    tmp_path, membership, files, most
+):
+    cgroup = tmp_path / "cgroup"
+    for name, text in files.items():
+        (cgroup / name).parent.mkdir(parents=True, exist_ok=True)
+        (cgroup / name).write_text(text + "\n")
+    if membership is not None:
+        (tmp_path / "membership").write_text(membership)
+    load = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('campaign', {str(SCRIPT)!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        f"print(module.available_cpus({str(cgroup)!r}, {str(tmp_path / 'membership')!r}))\n"
+    )
+    done = subprocess.run([sys.executable, "-I", "-c", load], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    mine = len(os.sched_getaffinity(0))
+    assert int(done.stdout) == (mine if most is None else min(mine, most))
+
+
+@pytest.mark.parametrize(
     ("given", "reason"),
     [
-        ({"targets": "[]"}, "targets is not a JSON list of 1 to 4 campaigns"),
-        ({"targets": "{"}, "targets is not a JSON list of 1 to 4 campaigns"),
+        (inputs(payload=payload()), "targets is not a JSON list of 1 to 4 campaigns"),
+        (inputs(payload=json.dumps({"slug": "abc", "model": "m", "targets": a_target()})),
+         "targets is not a JSON list of 1 to 4 campaigns"),
         (several(*[a_target(points=[{"m": m}]) for m in (1, 2, 512)], a_target(), a_target(mode="reoptimize")),
          "targets is not a JSON list of 1 to 4 campaigns"),
         (several(a_target(), a_target()), "targets names a target twice"),
-        (several(a_target(), schema=SCHEMA, backend="flydsl"),
-         "has targets and backend, schema: a run with targets gives each campaign's there"),
+        (several(a_target(), schema=SCHEMA), "has the input 'schema', which is not a run's"),
         (several(a_target(), "x"), "targets[1] is not an object"),
         (several(a_target(), a_target(schema="README.md")), "targets[1] schema 'README.md' is not a schema file on main"),
         (several(a_target(mode="fast", points=[{"m": 1}])), "targets[0] mode 'fast' is not one of ['new', 'reoptimize']"),
@@ -432,43 +523,55 @@ def test_check_writes_a_spec_per_campaign_of_a_run_whose_campaigns_share_a_pod(f
 def test_a_run_of_several_campaigns_is_refused_whole_for_what_one_of_them_breaks(
     fake, repo, tmp_path, given, reason
 ):
-    done = run(fake, repo, "check", tmp_path / "out", {"issue": "5", "model": "claude-opus-5-5", **given})
+    done = run(fake, repo, "check", tmp_path / "out", given)
     assert done.returncode == 1 and not (tmp_path / "out").exists(), done.stdout + done.stderr
     assert reason in json.loads(done.stdout)["refused"]
 
 
 def test_every_reason_is_given_at_once_and_an_issue_is_a_number(fake, repo, tmp_path):
-    assert len(refused(fake, repo, tmp_path, mode="fast", backend="-x", loop_hours="9", extra="1")) == 4
+    wrong = a_target(mode="fast", backend="-x", loop_hours=9)
+    assert len(refused(fake, repo, tmp_path, wrong, extra="1")) == 4
     assert refused(fake, repo, tmp_path, issue="5; id") == ["the issue '5; id' is not a number"]
 
 
 @pytest.mark.parametrize(
-    "change", [{"issue": "5 "}, {"issue": " 5"}, {"schema": " " + SCHEMA}, {"schema": SCHEMA + " "}]
+    ("change", "target"),
+    [
+        ({"issue": "5 "}, {}),
+        ({"issue": " 5"}, {}),
+        ({}, {"schema": " " + SCHEMA}),
+        ({}, {"schema": SCHEMA + " "}),
+    ],
 )
 def test_an_issue_or_schema_with_space_around_it_is_refused_for_its_run_would_not_be_counted(
-    fake, repo, tmp_path, change
+    fake, repo, tmp_path, change, target
 ):
-    assert refused(fake, repo, tmp_path, **change)
+    assert refused(fake, repo, tmp_path, a_target(**target), **change)
 
 
 def test_results_write_what_each_completed_campaign_returned_and_index_every_run(fake, repo, tmp_path):
     files = {"result.json": '{"stage": "loop"}', "changes.patch": "From 0\n", "log_tail.txt": "tail\n"}
     fake.state["runs"] = [
         a_run(70),
-        a_run(71, status="in_progress"),
+        a_run(71, status="in_progress", attempt=2),
         a_run(72, conclusion="failure"),
         a_run(73, issue="6"),
     ]
-    fake.state["runs"] += [a_run(74, status="in_progress"), a_run(75, status="queued")]
+    fake.state["runs"] += [a_run(74, status="in_progress"), a_run(75, status="in_progress")]
     fake.state["runs"] += [a_run(76, status="in_progress"), a_run(78, several=" x3")]
-    fake.state["waits"] = {"75": "queued", "76": "queued"}
-    pod = "shepherd-campaign-b6c13d-36b05496-bf25l"
-    fake.state["steps"] = {
-        "70": [f"Pod {pod}"],
-        "71": ["Set up job", f"Pod {pod}"],
-        "74": ["Pod ", "Pod a); x"],
+    # 79's second attempt failed before its pod ran: the artifact of its first is not this attempt's.
+    fake.state["runs"].append(a_run(79, conclusion="failure", attempt=2))
+    # 75's pod is being asked for; 76's runner has yet to take its job; 74 runs on its GPU.
+    fake.state["provisions"] = {"75": "in_progress"}
+    fake.state["unprovisioned"] = {"75"}
+    fake.state["waits"] = {"76": "queued"}
+    fake.state["artifacts"] = {
+        "70": ["campaign-1"],
+        "72": ["campaign"],
+        "73": ["other", "campaign-1"],
+        "78": ["campaign-1"],
+        "79": ["campaign-1"],
     }
-    fake.state["artifacts"] = {"70": ["campaign"], "73": ["other", "campaign"], "78": ["campaign"]}
     shared = {
         "0/result.json": '{"id": "c78-0"}',
         "0/changes.patch": "From 0\n",
@@ -478,14 +581,16 @@ def test_results_write_what_each_completed_campaign_returned_and_index_every_run
         "70": zipped({**files, "run.sh": "id\n", "../escape": "x", "sub/result.json": "{}"}),
         "78": zipped({**shared, "4/result.json": "{}", "1/run.sh": "id\n", "0/sub/result.json": "{}"}),
         "73": b"not a zip",
+        "79": zipped(files),
     }
     out = tmp_path / "out"
     done = run(fake, repo, "results", out)
     assert done.returncode == 0, done.stderr
     index = json.loads((out / "index.json").read_text())["campaigns"]
-    assert sorted(index) == ["70", "71", "72", "73", "74", "75", "76", "78"]
-    assert index["70"]["pod"] == index["71"]["pod"] == f"https://safe.example/training/detail?id={pod}"
-    assert [index[name]["pod"] for name in ("72", "74", "75", "76")] == [None, None, None, None]
+    assert sorted(index) == ["70", "71", "72", "73", "74", "75", "76", "78", "79"]
+    assert all("pod" not in record for record in index.values())
+    assert (index["70"]["workload_name"], index["70"]["attempt"]) == ("shepherd-70-1", 1)
+    assert (index["71"]["workload_name"], index["71"]["attempt"]) == ("shepherd-71-2", 2)
     assert index["70"]["returned"] == ["result.json", "changes.patch", "log_tail.txt"]
     assert (index["70"]["issue"], index["70"]["conclusion"], index["70"]["failed"]) == ("5", "success", None)
     assert sorted(path.name for path in (out / "70").iterdir()) == sorted(files)
@@ -497,13 +602,14 @@ def test_results_write_what_each_completed_campaign_returned_and_index_every_run
         None,
     )
     assert index["72"]["failed"] == "the run has no artifact" and not (out / "72").exists()
+    assert index["79"]["failed"] == "the run has no artifact" and not (out / "79").exists()
     # A run whose campaigns shared a pod returns each one's files in the folder of its place.
     assert index["78"]["returned"] == list(shared) and index["78"]["failed"] is None
     assert sorted(str(path.relative_to(out / "78")) for path in (out / "78").rglob("*.*")) == sorted(shared)
     assert index["78"]["title"].endswith(" x3")
     assert (index["74"]["status"], index["75"]["status"], index["76"]["status"]) == (
         "in_progress",
-        "queued",
+        "in_progress",
         "queued",
     )
     assert (index["73"]["issue"], index["73"]["returned"]) == ("6", [])
@@ -514,7 +620,7 @@ def test_results_write_what_each_completed_campaign_returned_and_index_every_run
 
 def test_an_artifact_larger_than_the_limit_is_not_written(fake, repo, tmp_path):
     fake.state["runs"] = [a_run(70), a_run(71), a_run(72), a_run(73)]
-    fake.state["artifacts"] = {name: ["campaign"] for name in ("70", "71", "72", "73")}
+    fake.state["artifacts"] = {name: ["campaign-1"] for name in ("70", "71", "72", "73")}
     fake.state["zips"] = {
         "70": zipped({"result.json": "{}", "changes.patch": "0" * (2 << 20)}),
         "71": zipped({"result.json": os.urandom(5 << 20).hex()}),
@@ -531,14 +637,14 @@ def test_an_artifact_larger_than_the_limit_is_not_written(fake, repo, tmp_path):
 
 
 def test_the_shepherds_configuration_has_every_key_the_scripts_read():
-    shared = {"runner": json.loads(RUNNER.read_text())}
-    assert "image" not in shared["runner"], "the image is the stack's"
     section = PLAYBOOK.read_text().split("\n## Task configuration\n", 1)[1].split("\n## ", 1)[0]
-    own = json.loads(section.split("```json\n", 1)[1].split("\n```", 1)[0])
-    assert set(own) == set(CONFIG) - {"runner"} and "image" not in own["campaign"]
-    config = {**own, **shared}
+    config = json.loads(section.split("```json\n", 1)[1].split("\n```", 1)[0])
+    assert set(config) == set(CONFIG) and "image" not in config["campaign"]
     for name, keys in CONFIG.items():
         assert set(keys) <= set(config[name]), name
-    assert config["campaign"]["timeout_minutes"] + 20 + 40 <= config["runner"]["timeout_minutes"]
+    # A pod of the default size outlives its campaign, with time for the runtime's install and the upload.
+    section = RESOURCES.read_text().split("\n## Resource configuration\n", 1)[1].split("\n## ", 1)[0]
+    pod = json.loads(section.split("```json\n", 1)[1].split("\n```", 1)[0])
+    assert config["campaign"]["timeout_minutes"] + 20 + 40 <= pod["defaults"]["timeout_minutes"]
     stack = json.loads((SHEPHERD.parents[2] / "stack.json").read_text())
     assert "@sha256:" in stack["aiter_image"]

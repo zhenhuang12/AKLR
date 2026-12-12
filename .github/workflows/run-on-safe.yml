@@ -1,54 +1,53 @@
-name: shepherd-campaign
+name: run-on-safe
 
-# A run of several campaigns is titled with the first one's schema and their number, which the limit counts.
+# The shepherd finds a run by its title, and the limit counts a run's campaigns from it.
 run-name: >-
-  campaign #${{ inputs.issue }}
-  ${{ inputs.targets && format('{0} x{1}', fromJSON(inputs.targets)[0].schema,
-  fromJSON(inputs.targets)[3] && 4 || fromJSON(inputs.targets)[2] && 3 || fromJSON(inputs.targets)[1] && 2 || 1)
-  || inputs.schema }}
+  campaign #${{ inputs.issue }} ${{ fromJSON(inputs.payload).slug }} x${{
+  fromJSON(inputs.payload).targets[3] && 4 || fromJSON(inputs.payload).targets[2] && 3
+  || fromJSON(inputs.payload).targets[1] && 2 || 1 }}
 
 on:
   workflow_dispatch:
     inputs:
+      task:
+        description: The playbook whose campaign the run does.
+        required: true
+        type: choice
+        options: [optimize-and-deliver-kernels]
       issue:
         description: The request's issue number.
         required: true
         type: string
-      schema:
-        description: The target's schema file on main, aklr/**/impls/**/<name>.json.
-        required: false
-        type: string
-      points:
-        description: A JSON list of the target's Points' axes; empty for every Point of the schema.
-        required: false
-        type: string
-      mode:
-        description: new for a schema without a kernel, reoptimize for one that has a kernel.
-        required: false
-        type: choice
-        options: [new, reoptimize]
-      backend:
-        description: The kernel's language, flydsl for example.
-        required: false
-        type: string
-      loop_hours:
-        description: The most hours the loop runs; empty for the default.
-        required: false
-        type: string
-      model:
-        description: The model of the campaign's agents.
+      workspace:
+        description: The Primus-SaFE workspace the pod runs in, one of the allowed workspaces.
         required: true
         type: string
-      start_from:
-        description: The target's branch shepherd/<issue>-<slug> to go on from; empty to start from main.
+      cpu:
+        description: The pod's CPUs, a whole number within the limits; empty for the default.
         required: false
         type: string
-      targets:
-        description: >-
-          For campaigns that share one GPU, in place of the six inputs above: a JSON list of up to four
-          campaigns of the issue, each an object with schema, points, mode, backend, loop_hours and
-          start_from; points is a list or null, loop_hours a number or null. Empty for one campaign.
+      memory_gi:
+        description: The pod's memory in GiB, a whole number within the limits; empty for the default.
         required: false
+        type: string
+      shared_memory_gi:
+        description: The pod's shared memory in GiB, a whole number within the limits; empty for the default.
+        required: false
+        type: string
+      ephemeral_storage_gi:
+        description: The pod's ephemeral storage in GiB, a whole number within the limits; empty for the default.
+        required: false
+        type: string
+      timeout_minutes:
+        description: The pod's lifetime in minutes, a whole number within the limits; empty for the default.
+        required: false
+        type: string
+      payload:
+        description: >-
+          A JSON object: slug, the first target's slug of the plan; model, the campaigns' agents' model;
+          targets, a list of 1 to 4 campaigns that share the pod, each an object with schema, points,
+          mode, backend, loop_hours and start_from.
+        required: true
         type: string
 
 permissions: {}
@@ -61,20 +60,51 @@ env:
   CAMPAIGN: harness/automations/shepherd/optimize-and-deliver-kernels
 
 jobs:
-  # The shepherd writes its comment before the campaigns it starts have a run: where the comment's Track
-  # has the placeholder of a campaign of this run, this puts the run, once.
-  track:
+  # Starts the run's one pod and its one-time runner, after the check the campaign makes: a run that
+  # fails it spends nothing. One run at a time, so the pods counted are the pods there are.
+  provision:
+    if: github.ref == 'refs/heads/main'
     runs-on: aklr-shepherd
     environment:
       name: shepherd
       deployment: false
-    timeout-minutes: 10
-    permissions: {}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+      actions: read
     concurrency:
-      group: shepherd-track
+      group: shepherd-provision
       cancel-in-progress: false
       queue: max
+    outputs:
+      runner_label: ${{ steps.launch.outputs.runner_label }}
+      workload_id: ${{ steps.launch.outputs.workload_id }}
+      attempt: ${{ github.run_attempt }}
     steps:
+      - name: Start from an empty workspace
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check the task
+        env:
+          TASK: ${{ inputs.task }}
+        run: |
+          if [[ $TASK != optimize-and-deliver-kernels ]]; then
+            echo "::error::no campaign does the task $TASK"
+            exit 1
+          fi
+      - name: Check the campaign
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          GH_TOKEN: ${{ github.token }}
+          SHEPHERD_INPUTS: ${{ toJSON(inputs) }}
+        run: >-
+          python3 -I "$CAMPAIGN/campaign.py" check
+          --playbook harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md
+          --out "$RUNNER_TEMP/check"
       - id: app
         uses: actions/create-github-app-token@v3.3.0
         with:
@@ -82,62 +112,59 @@ jobs:
           private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          permission-issues: write
-      - name: Put the run where the request's comment has its campaigns' placeholders
-        uses: actions/github-script@v9.0.0
+          permission-administration: write
+      - id: launch
+        name: Start the pod
         env:
-          ISSUE: ${{ inputs.issue }}
-          SCHEMA: ${{ inputs.schema }}
-          TARGETS: ${{ inputs.targets }}
+          SHEPHERD_INPUTS: ${{ toJSON(inputs) }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SAFE_API_KEY: ${{ secrets.SAFE_API_KEY }}
+        run: >-
+          python3 -I harness/automations/shepherd/scripts/safe_launcher.py provision
+          --config harness/automations/shepherd/workflows/shared/safe-mcp.md --stack stack.json
+          --runner-script harness/automations/shepherd/scripts/run-runner.sh
+      - name: Remove what the check wrote
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/check"
+  # The shepherd learns the run's pod as soon as it is started, to link it on the request.
+  wake-provisioned:
+    needs: [provision]
+    if: needs.provision.result == 'success'
+    runs-on: aklr-shepherd
+    environment:
+      name: shepherd
+      deployment: false
+    timeout-minutes: 10
+    permissions: {}
+    steps: &wake
+      - id: app
+        uses: actions/create-github-app-token@v3.3.0
+        with:
+          client-id: ${{ vars.SHEPHERD_APP_ID }}
+          private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: write
+      - name: Start a pass of the shepherd, unless one already waits
+        uses: actions/github-script@v9.0.0
         with:
           github-token: ${{ steps.app.outputs.token }}
           script: |
-            const { ISSUE, SCHEMA, TARGETS } = process.env;
-            let schemas = [SCHEMA];
-            if (TARGETS) {
-              try {
-                schemas = JSON.parse(TARGETS).map(target => target.schema);
-              } catch {
-                schemas = [];
-              }
-            }
-            const named = schemas.length && schemas.every(schema => typeof schema === 'string' && /^\S+$/.test(schema));
-            if (!/^[1-9][0-9]*$/.test(ISSUE) || !named) {
-              core.info('the inputs name no request: the campaign refuses them');
+            const workflow = { ...context.repo, workflow_id: 'shepherd.lock.yml' };
+            const runs = await github.rest.actions.listWorkflowRuns({ ...workflow, per_page: 30 });
+            const waits = ['queued', 'pending', 'requested', 'waiting'];
+            const every = run => (run.display_title || '').trim() === 'shepherd';
+            if (runs.data.workflow_runs.some(run => waits.includes(run.status) && every(run))) {
+              core.info('a pass over every request already waits; it reads this campaign too');
               return;
             }
-            const issue = { ...context.repo, issue_number: Number(ISSUE) };
-            const repository = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}`;
-            // One placeholder per campaign of the run (or per split target of a schema), and the same run
-            // for each; replace every matching placeholder present in the comment once.
-            const placeholders = [...new Set(schemas)].map(
-              schema => `](${repository}/actions/workflows/shepherd-campaign.yml#${schema})`
-            );
-            const shepherd = `/${context.repo.repo}/shepherd `;
-            const link = `[${context.runId}](${repository}/actions/runs/${context.runId})`;
-            // The comment may come a little after the run: the shepherd starts its campaigns and
-            // comments in one job.
-            for (let attempt = 0; attempt < 12; attempt++) {
-              const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 });
-              const found = comments.reverse().find(comment =>
-                comment.user.type === 'Bot' && comment.body.includes(shepherd) &&
-                placeholders.some(from => comment.body.includes(from)));
-              if (found) {
-                let body = found.body;
-                for (const from of placeholders) {
-                  let end;
-                  while ((end = body.indexOf(from)) >= 0) {
-                    body = body.slice(0, body.lastIndexOf('[', end)) + link + body.slice(end + from.length);
-                  }
-                }
-                await github.rest.issues.updateComment({ ...context.repo, comment_id: found.id, body });
-                return;
-              }
-              await new Promise(resolve => setTimeout(resolve, 15000));
-            }
-            core.warning(`no comment on #${ISSUE} has the placeholder of ${schemas.join(', ')}`);
-  campaign:
-    runs-on: shepherd-campaign
+            await github.rest.actions.createWorkflowDispatch({ ...workflow, ref: 'main' });
+  # The campaign runs on the one runner its attempt's provision registered. A rerun of it alone has the
+  # last attempt's runner, which is gone, and a provision that gave no label has none: either fails at
+  # once, on a hosted runner, and says what to do.
+  execute:
+    needs: [provision]
+    runs-on: ${{ needs.provision.outputs.attempt == github.run_attempt && needs.provision.outputs.runner_label || 'ubuntu-slim' }}
     environment:
       name: shepherd
       deployment: false
@@ -147,16 +174,15 @@ jobs:
       issues: read
       actions: read
     steps:
+      - name: Check the runner is this attempt's
+        if: needs.provision.outputs.attempt != github.run_attempt || needs.provision.outputs.runner_label == ''
+        run: |
+          echo "::error::this attempt has no runner of its own: Re-run all jobs"
+          exit 1
       - uses: actions/checkout@v7.0.1
         with:
           ref: main
           persist-credentials: false
-      # A step's name is what GitHub tells of a job while it runs: the shepherd reads the pod from it.
-      - id: pod
-        name: Find the runner's pod
-        run: echo "workload=$(hostname | sed -n 's/-master-0$//p')" >> "$GITHUB_OUTPUT"
-      - name: Pod ${{ steps.pod.outputs.workload }}
-        run: 'true'
       - name: Check the campaign
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -165,7 +191,7 @@ jobs:
         run: >-
           python3 -I "$CAMPAIGN/campaign.py" check
           --playbook harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md
-          --runner harness/automations/shepherd/gpu-runner.json --out "$RUNNER_TEMP/campaign"
+          --out "$RUNNER_TEMP/campaign"
           | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run it without privileges
         env:
@@ -261,12 +287,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: campaign
+          name: campaign-${{ github.run_attempt }}
           path: ${{ runner.temp }}/campaign/out/
           if-no-files-found: ignore
           retention-days: 30
+  # And again when the campaign ends, or the run fails before it starts.
   wake:
-    needs: [campaign]
+    needs: [provision, execute]
     if: always()
     runs-on: aklr-shepherd
     environment:
@@ -274,26 +301,4 @@ jobs:
       deployment: false
     timeout-minutes: 10
     permissions: {}
-    steps:
-      - id: app
-        uses: actions/create-github-app-token@v3.3.0
-        with:
-          client-id: ${{ vars.SHEPHERD_APP_ID }}
-          private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-actions: write
-      - name: Start a pass of the shepherd, unless one already waits
-        uses: actions/github-script@v9.0.0
-        with:
-          github-token: ${{ steps.app.outputs.token }}
-          script: |
-            const workflow = { ...context.repo, workflow_id: 'shepherd.lock.yml' };
-            const runs = await github.rest.actions.listWorkflowRuns({ ...workflow, per_page: 30 });
-            const waits = ['queued', 'pending', 'requested', 'waiting'];
-            const every = run => (run.display_title || '').trim() === 'shepherd';
-            if (runs.data.workflow_runs.some(run => waits.includes(run.status) && every(run))) {
-              core.info('a pass over every request already waits; it reads this campaign too');
-              return;
-            }
-            await github.rest.actions.createWorkflowDispatch({ ...workflow, ref: 'main' });
+    steps: *wake

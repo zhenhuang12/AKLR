@@ -46,7 +46,7 @@ if: >-
   github.event_name == 'issues' || github.event.inputs.item_number != '' ||
   needs.pre_activation.outputs.has_running == 'true'
 
-imports: [shared/agent-base.md, shared/output-style.md]
+imports: [shared/agent-base.md, shared/output-style.md, shared/safe-mcp.md]
 inlined-imports: true
 
 environment:
@@ -103,7 +103,7 @@ steps:
     run: >-
       python3 -I harness/automations/shepherd/optimize-and-deliver-kernels/campaign.py results
       --playbook harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md
-      --runner harness/automations/shepherd/gpu-runner.json --out /tmp/gh-aw/agent/shepherd-campaigns
+      --out /tmp/gh-aw/agent/shepherd-campaigns
 
 safe-outputs:
   allowed-domains: [global.primus-safe.amd.com]
@@ -157,8 +157,46 @@ safe-outputs:
     max: 8
     allowed: ["ci:gpu"]
   dispatch-workflow:
-    workflows: [shepherd-campaign]
+    workflows: [run-on-safe]
+    target-ref: main
     max: 32
+  jobs:
+    cancel-safe-workload:
+      description: >-
+        Cancel a stuck or failed run-on-safe workload on Primus-SaFE, and its run, after checking that the
+        workload is exactly shepherd-<run_id>-<attempt> in an allowed workspace.
+      runs-on: aklr-shepherd
+      permissions:
+        contents: read
+      max: 32
+      inputs:
+        workload_id: {description: "The workload's id on Primus-SaFE.", required: true, type: string}
+        run_id: {description: "Its run of run-on-safe.", required: true, type: string}
+        attempt: {description: "Its run attempt, a whole number.", required: true, type: string}
+        reason: {description: "Why, in a few words: Pending more than 6 hours, Failed, Evicted.", required: false, type: string}
+      steps:
+        - name: Start from an empty workspace
+          run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+        - uses: actions/checkout@v7.0.1
+          with:
+            ref: main
+            persist-credentials: false
+        - id: app
+          uses: actions/create-github-app-token@v3.3.0
+          with:
+            client-id: ${{ vars.SHEPHERD_APP_ID }}
+            private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
+            owner: ${{ github.repository_owner }}
+            repositories: ${{ github.event.repository.name }}
+            permission-actions: write
+        - name: Cancel Safe workloads
+          env:
+            PYTHONDONTWRITEBYTECODE: '1'
+            GH_TOKEN: ${{ steps.app.outputs.token }}
+            SAFE_API_KEY: ${{ secrets.SAFE_API_KEY }}
+          run: >-
+            python3 -I harness/automations/shepherd/scripts/safe_launcher.py cancel
+            --config harness/automations/shepherd/workflows/shared/safe-mcp.md
 
 jobs:
   pre-activation:
@@ -176,10 +214,15 @@ labeled `shepherd` or gave by hand as `item_number`. Otherwise a campaign ended 
 every issue labeled `shepherd:running`, open or closed (search `label:"shepherd:running"`). Make one pass
 over each, then end with a short report of what you did and why.
 
-Each safe output has a `max` per run, shared by every request of the pass: 32 `shepherd_campaign` calls,
-and 8 each of `add_comment`, `replace_label`, `create_pull_request`, `push_to_pull_request_branch` and
-`add_labels`. When one runs out, leave the requests that still need it for the next pass, and say in your
-report which they are.
+Each safe output has a `max` per run, shared by every request of the pass: 32 `run_on_safe`
+calls, 32 `cancel_safe_workload` calls, and 8 each of `add_comment`, `replace_label`,
+`create_pull_request`, `push_to_pull_request_branch` and `add_labels`. When one runs out, leave the
+requests that still need it for the next pass, and say in your report which they are.
+
+A playbook that starts GPU runs says how to choose and clean them up. `run_on_safe` dispatches the
+workflow `run-on-safe` on `main` after your run ends; that run checks the call again before it starts a
+pod. `cancel_safe_workload` also acts after your run, and deletes only the exact pod of the run and
+attempt you name.
 
 ## The request
 

@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -22,9 +23,27 @@ PLAYBOOKS = SHEPHERD / "playbooks"
 PLAYBOOK = "optimize-and-deliver-kernels"
 ROUTE = f"harness/automations/shepherd/playbooks/{PLAYBOOK}.md"
 APP = "aklr-shepherd[bot]"
-CAMPAIGN = "shepherd-campaign"
+CAMPAIGN = "run-on-safe"
 RESULTS = "Fetch what the campaigns returned"
-BASE, STYLE = "shared/agent-base.md", "shared/output-style.md"
+BASE, STYLE, SAFE_MCP = "shared/agent-base.md", "shared/output-style.md", "shared/safe-mcp.md"
+SAFE_READS = [
+    "workspace_list",
+    "workspace_get",
+    "flavor_list",
+    "flavor_avail",
+    "node_list",
+    "node_status",
+    "workload_list",
+    "workload_get",
+    "workload_events",
+    "workload_logs",
+    "workload_pod_containers",
+    "workload_pod_logs",
+]
+LAUNCH, CANCEL = "launch-safe-campaign", "cancel-safe-workload"
+LABEL = r"^shepherd-jit-[0-9a-f]{12}$"
+SAFE_CONFIG = f"harness/automations/shepherd/workflows/{SAFE_MCP}"
+SIZES = ("cpu", "memory_gi", "shared_memory_gi", "ephemeral_storage_gi", "timeout_minutes")
 
 
 def read_workflow_source(name):
@@ -89,8 +108,13 @@ def written_steps(front):
 
 
 def resources():
-    """The pod a GPU job runs in, which the scripts and the runner autoscaler read."""
-    return {"runner": json.loads((SHEPHERD / "gpu-runner.json").read_text())}
+    """The pod a GPU job runs in: the json block of safe-mcp.md's "Resource configuration", with its origin."""
+    text = (SHEPHERD / "workflows" / SAFE_MCP).read_text()
+    front, body = text.removeprefix("---\n").split("\n---\n", 1)
+    url = urlsplit(yaml.safe_load(front)["mcp-servers"]["primus-safe"]["url"])
+    section = body.split("\n## Resource configuration\n", 1)[1].split("\n## ", 1)[0]
+    runner = json.loads(section.split("```json\n", 1)[1].split("\n```", 1)[0])
+    return {"runner": {**runner, "url": f"{url.scheme}://{url.netloc}"}}
 
 
 def limits(name=PLAYBOOK):
@@ -175,7 +199,7 @@ def test_every_source_has_its_lock_and_nothing_else_is_beside_either():
     assert sorted(path.name for path in LOCKS.glob("*.lock.yml")) == [
         f"{path.stem}.lock.yml" for path in SOURCES
     ]
-    assert [path.name for path in LOCKS.glob("shepherd-*")] == [f"{CAMPAIGN}.yml"]
+    assert (LOCKS / f"{CAMPAIGN}.yml").exists() and not list(LOCKS.glob("shepherd-*.yml"))
     assert not list(LOCKS.glob("foreman*")) and not list(LOCKS.glob(f"{PLAYBOOK}*"))
     assert not (SHEPHERD.parent / ".github").exists()
 
@@ -250,7 +274,7 @@ def test_no_job_on_the_shepherds_runner_runs_what_an_agent_left_in_its_checkout(
             assert names.index("Start from an empty workspace") < min(checkouts), name
 
 
-def test_the_shepherds_own_code_is_the_campaign_and_its_runner_autoscaler():
+def test_the_shepherds_own_code_is_the_campaign_and_its_safe_launcher():
     code = sorted(
         str(path.relative_to(SHEPHERD))
         for path in SHEPHERD.rglob("*")
@@ -264,14 +288,14 @@ def test_the_shepherds_own_code_is_the_campaign_and_its_runner_autoscaler():
         "optimize-and-deliver-kernels/campaign/entrypoint.sh",
         "optimize-and-deliver-kernels/campaign/retry.sh",
         "optimize-and-deliver-kernels/campaign/run_campaign.sh",
-        "optimize-and-deliver-kernels/runner-autoscaler/main.go",
-        "optimize-and-deliver-kernels/runner-autoscaler/run-runner.sh",
-        "optimize-and-deliver-kernels/runner-autoscaler/safe.go",
-        "optimize-and-deliver-kernels/runner-autoscaler/safe_test.go",
-        "optimize-and-deliver-kernels/runner-autoscaler/scaler.go",
-        "optimize-and-deliver-kernels/runner-autoscaler/scaler_test.go",
         "scripts/release.py",
+        "scripts/run-runner.sh",
+        "scripts/safe_config.py",
+        "scripts/safe_launcher.py",
     ]
+    assert not (SHEPHERD / "runner-autoscaler").exists()
+    assert not (SHEPHERD / "optimize-and-deliver-kernels/runner-autoscaler").exists()
+    assert not (SHEPHERD / "gpu-runner.json").exists()
 
 
 @pytest.mark.parametrize("path", SOURCES, ids=lambda path: path.stem)
@@ -283,13 +307,146 @@ def test_the_agent_writes_nothing_itself_and_holds_no_key_of_the_runners(path):
         if step.get("name") == RESULTS:
             assert path.stem == AGENT
             assert step["env"]["GH_TOKEN"] == "${{ github.token }}" and "campaign.py results" in step["run"]
+            assert "--runner " not in step["run"] and "safe-mcp" not in step["run"]
+        # The agent's container is started without the SaFE key: only the MCP gateway holds it.
+        if step.get("name") == "Execute Claude Code CLI":
+            assert "SAFE_API_KEY" not in json.dumps(step.get("env", {}))
+            assert path.stem not in (AGENT, DOCTOR) or "--exclude-env SAFE_API_KEY" in step["run"]
     front, _ = source(path.stem)
-    assert "mcp-servers" not in front and "SAFE" not in json.dumps(front)
+    if path.stem in (AGENT, DOCTOR):
+        assert set(front["mcp-servers"]) == {"primus-safe"}
+    else:
+        assert "mcp-servers" not in front and "SAFE" not in json.dumps(front)
+    outside = {key: value for key, value in front.items() if key not in ("mcp-servers", "safe-outputs")}
+    assert "SAFE_API_KEY" not in json.dumps(outside)
+    agent_reads = {
+        step.get("name")
+        for step in jobs["agent"]["steps"]
+        if "SAFE_API_KEY" in json.dumps(step.get("env", {}))
+    }
+    assert agent_reads <= {"Start MCP Gateway", "Redact secrets in logs"}
+    assert (path.stem in (AGENT, DOCTOR)) == ("Start MCP Gateway" in agent_reads)
     assert "SHEPHERD_ALLOWED_USERS" not in json.dumps(front)
     lock = (LOCKS / f"{path.stem}.lock.yml").read_text()
     assert "SHEPHERD_SAFE" not in lock and "shepherd.py" not in lock
-    assert path.stem in (RELEASE, UPGRADE) or "scripts/" not in lock
+    others = {
+        name: job
+        for name, job in jobs.items()
+        if name not in ("launch_safe_campaign", "cancel_safe_workload")
+    }
+    assert path.stem in (RELEASE, UPGRADE) or "scripts/" not in json.dumps(others)
     assert "DEPLOY_KEY" not in lock and "GIT_SSH_COMMAND" not in lock and "shepherd-push" not in lock
+
+
+def test_primus_safe_is_read_through_its_mcp_server_with_its_reading_tools_alone():
+    text = (SHEPHERD / "workflows" / SAFE_MCP).read_text()
+    front, body = text.removeprefix("---\n").split("\n---\n", 1)
+    shared = yaml.safe_load(front)
+    assert set(shared) == {"mcp-servers"}
+    server = shared["mcp-servers"]["primus-safe"]
+    assert server == {
+        "type": "http",
+        "url": "https://global.primus-safe.amd.com/api/v1/safe-mcp/mcp",
+        "headers": {"Authorization": "Bearer ${{ secrets.SAFE_API_KEY }}"},
+        "allowed": SAFE_READS,
+    }
+    for tool in server["allowed"]:
+        assert not re.search(r"create|delete|update|patch|stop|scale|exec|submit", tool), tool
+    # Both agents read the body: how to look at SaFE and the pods' bounds, and nothing on launching.
+    assert re.findall(r"^## (.+)$", body, re.M) == ["Primus-SaFE", "Resource configuration"]
+    assert "launch" not in body and "cancel" not in body
+    choose = body.split("When you choose where a run's pod goes", 1)[1].split("\n\n", 1)[0]
+    assert "`displayName` is exactly `shepherd-<run id>-<attempt>`" in body
+    assert "free MI355X GPUs" in choose and "shortest queue" in choose and "spread" in choose
+    runner = resources()["runner"]
+    assert runner["url"] == "https://global.primus-safe.amd.com"
+    assert set(runner) == {"url", "max_concurrent", "allowed_workspaces", "defaults", "limits"}
+    assert set(runner["defaults"]) == set(runner["limits"]) == set(SIZES)
+    assert runner["defaults"] == {
+        "cpu": 12,
+        "memory_gi": 64,
+        "shared_memory_gi": 16,
+        "ephemeral_storage_gi": 36,
+        "timeout_minutes": 540,
+    }
+    for size, (low, high) in {"cpu": (4, 32), "timeout_minutes": (30, 600)}.items():
+        assert runner["limits"][size] == {"min": low, "max": high}, size
+    assert runner["max_concurrent"] == 32
+    assert runner["allowed_workspaces"] == ["crusoe-hyperloom-dev", "crusoe-primus-turbo-dev"]
+    for path in SOURCES:
+        own, _ = read_workflow_source(path.stem)
+        assert (SAFE_MCP in own["imports"]) == (path.stem in (AGENT, DOCTOR)), path.stem
+        # gh-aw lets the MCP gateway reach the server; no workflow opens the host to the agent's tools itself.
+        assert "primus-safe" not in json.dumps(own.get("network", {})), path.stem
+        assert "mcp-servers" not in own, path.stem
+    for name in (AGENT, DOCTOR):
+        lock = (LOCKS / f"{name}.lock.yml").read_text()
+        manifest = json.loads(lock.split("# gh-aw-manifest: ", 1)[1].split("\n", 1)[0])
+        (listed,) = [server for server in manifest["mcp_servers"] if server["name"] == "primus-safe"]
+        assert sorted(listed["tools"]) == sorted(SAFE_READS)
+        assert '"Authorization": "Bearer \\${SAFE_API_KEY}"' in lock
+        _, prompt = load_resolved_workflow(name)
+        assert prompt.count("\n## Resource configuration\n") == 1, name
+        assert "gpu-runner" not in prompt, name
+    _, doctor = source(DOCTOR)
+    assert "launch_safe_campaign" not in doctor and "cancel_safe_workload" not in doctor
+
+
+def test_the_shepherd_starts_pods_by_dispatching_run_on_safe_and_cancels_them_through_its_safe_output_job():
+    front, _ = read_workflow_source(AGENT)
+    outputs = front["safe-outputs"]
+    # Each call is one run of run-on-safe on main, which provisions its own pod: the agent holds no key.
+    assert outputs["dispatch-workflow"] == {"workflows": [CAMPAIGN], "target-ref": "main", "max": 32}
+    assert set(outputs["jobs"]) == {CANCEL}
+    cancel = outputs["jobs"][CANCEL]
+    assert "needs" not in cancel and cancel["runs-on"] == "aklr-shepherd" and cancel["max"] == 32
+    assert cancel["permissions"] == {"contents": "read"}
+    assert {name for name, value in cancel["inputs"].items() if value.get("required")} == {
+        "workload_id",
+        "run_id",
+        "attempt",
+    }
+    assert set(cancel["inputs"]) == {"workload_id", "run_id", "attempt", "reason"}
+
+    jobs = compiled(AGENT)["jobs"]
+    assert "launch_safe_campaign" not in jobs
+    job = jobs["cancel_safe_workload"]
+    assert job["environment"] == {"name": "shepherd", "deployment": False}
+    assert job["permissions"] == {"contents": "read"}
+    assert "contains(needs.agent.outputs.output_types, 'cancel_safe_workload')" in job["if"]
+    assert "needs.detection.result == 'success'" in job["if"]
+    assert set(job["needs"]) == {"agent", "detection"}
+    names = [step.get("name") or step.get("uses", "").split("@")[0] for step in job["steps"]]
+    assert names.index("Download agent output artifact") < names.index("Start from an empty workspace")
+    assert names.index("Start from an empty workspace") < names.index("actions/checkout")
+    checkout = job["steps"][names.index("actions/checkout")]
+    assert checkout["with"] == {"ref": "main", "persist-credentials": False}
+    token = job["steps"][names.index("actions/create-github-app-token")]
+    assert {key for key in token["with"] if key.startswith("permission-")} == {"permission-actions"}
+    run = job["steps"][-1]
+    assert run["env"]["SAFE_API_KEY"] == "${{ secrets.SAFE_API_KEY }}"
+    assert run["env"]["GH_TOKEN"] == "${{ steps.app.outputs.token }}"
+    assert run["env"]["GH_AW_AGENT_OUTPUT"].endswith("/gh-aw/safe-jobs/agent_output.json")
+    assert run["run"] == (
+        f"python3 -I harness/automations/shepherd/scripts/safe_launcher.py cancel --config {SAFE_CONFIG}"
+    )
+    config = next(
+        json.loads(step["env"]["GH_AW_SAFE_OUTPUTS_CONFIG"])
+        for step in jobs["agent"]["steps"]
+        if "GH_AW_SAFE_OUTPUTS_CONFIG" in step.get("env", {})
+    )
+    assert config[CANCEL]["max"] == 32 and LAUNCH not in config
+    dispatch = config["dispatch_workflow"]
+    assert dispatch["max"] == 32 and dispatch["workflows"] == [CAMPAIGN]
+    assert dispatch["workflow_files"] == {CAMPAIGN: ".yml"}
+    # The agent's tool is run-on-safe's inputs: a choice of task, strings for the rest.
+    lock = (LOCKS / f"{AGENT}.lock.yml").read_text()
+    tool = lock.split('"name": "run_on_safe"', 1)[0].rsplit('"inputSchema": ', 1)[1]
+    assert '"additionalProperties": false' in tool
+    assert re.search(r'"task": \{[^}]*"enum": \[\s*"%s"\s*\]' % PLAYBOOK, tool)
+    inputs = yaml.safe_load((LOCKS / f"{CAMPAIGN}.yml").read_text())[True]["workflow_dispatch"]["inputs"]
+    for name in inputs:
+        assert f'"{name}"' in tool, name
 
 
 @pytest.mark.parametrize("path", SOURCES, ids=lambda path: path.stem)
@@ -365,7 +522,7 @@ def test_the_shepherd_is_the_members_entry_and_the_one_agent_of_a_request():
         "private-key": "${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}",
     }
     outputs = front["safe-outputs"]
-    assert outputs["dispatch-workflow"] == {"workflows": [CAMPAIGN], "max": 32} and "jobs" not in outputs
+    assert set(outputs["jobs"]) == {CANCEL}
     assert outputs["add-comment"]["target"] == "*" and outputs["replace-label"]["target"] == "*"
     assert outputs["add-comment"]["max-links"] == 256
     transitions = outputs["replace-label"]["allowed-transitions"]
@@ -381,10 +538,11 @@ def test_the_shepherd_is_the_members_entry_and_the_one_agent_of_a_request():
     } == {
         "add-comment",
         "replace-label",
-        "dispatch-workflow",
         "create-pull-request",
         "push-to-pull-request-branch",
         "add-labels",
+        "dispatch-workflow",
+        "jobs",
     }
     lock = compiled(AGENT)
     assert lock[True]["issues"] == {"types": ["labeled"]}
@@ -454,9 +612,33 @@ def test_the_kernel_playbook_starts_campaigns_and_delivers_through_the_shepherds
     assert outputs["add-labels"]["allowed"] == ["ci:gpu"]
     assert front["checkout"]["fetch"] == ["shepherd/*"]
     assert "agentic-workflows" in front["tools"]
-    assert "/tmp/gh-aw/agent/shepherd-campaigns" in prompt and "shepherd_campaign" in prompt
+    assert "/tmp/gh-aw/agent/shepherd-campaigns" in prompt and "`run_on_safe`" in prompt
+    assert "launch_safe_campaign" not in prompt and "dispatch_workflow" not in prompt
     assert "shepherd/<issue>-<slug>" in prompt and "push_to_pull_request_branch" in prompt
-    assert "workload" not in prompt.replace("`workloads[].axes`", "") and "[pod](<pod>)" in prompt
+    # A run is matched by its issue, slug and count; its pod by the exact name of the run's attempt.
+    assert "`workload_name` (`shepherd-<run id>-<attempt>`)" in prompt and "ambiguous match" in prompt
+    assert "`displayName` is exactly the run's `workload_name`" in prompt
+    track = "[pod](https://global.primus-safe.amd.com/training/detail?id=<workload id>)"
+    assert (
+        track in prompt and "rewrites the comment with the links, even\nwhen nothing else changed" in prompt
+    )
+    assert "never write a placeholder" in prompt and "actions/workflows/" not in prompt
+    # The agent chooses each pod from what SaFE shows, and clears the pods that never ran.
+    for named in ("`workspace`", "`limits`", "`defaults`", "`cancel_safe_workload`"):
+        assert named in prompt, named
+    stuck = prompt.split("\n### Stuck pods\n", 1)[1].split("\n## ", 1)[0]
+    assert "`Pending` for more than 6 hours" in stuck and "`Failed` or `Evicted`" in stuck
+    assert "45 minutes" not in stuck and "about an hour" not in stuck
+    assert "its workload id, its run id, its `attempt`" in stuck and "another workspace" in stuck
+    assert "Cancel only a pod you matched exactly" in stuck
+    cancel = front["safe-outputs"]["jobs"]["cancel-safe-workload"]["inputs"]["reason"]["description"]
+    assert "Pending more than 6 hours" in cancel and "minutes" not in cancel
+    _, agent_prompt = source(AGENT)
+    assert "32 `run_on_safe`\ncalls, 32 `cancel_safe_workload` calls" in agent_prompt
+    assert (
+        "45 minutes" not in agent_prompt
+        and "dispatches the\nworkflow `run-on-safe` on `main`" in agent_prompt
+    )
     # A pod's link is on SaFE: the comment keeps it only when the output's URLs may be of that host.
     safe = resources()["runner"]["url"].removeprefix("https://")
     assert front["safe-outputs"]["allowed-domains"] == [safe]
@@ -470,7 +652,8 @@ def test_the_kernel_playbook_starts_campaigns_and_delivers_through_the_shepherds
     assert "`campaigns_per_gpu`, at most\n  `limits.campaigns_per_gpu.max`" in prompt
     assert "`limits.campaigns_per_gpu.default`, unless the text names a number" in prompt
     assert "campaigns_per_pod" not in prompt
-    assert "with `issue`, `model` and `targets`, and none of the\n   other arguments" in prompt
+    assert "Its arguments are `task` `optimize-and-deliver-kernels`, `issue`,\n   `workspace`" in prompt
+    assert '"payload": "{\\"slug\\": ' in prompt and "`targets` has one to four campaigns" in prompt
     assert "`<run id>/<n>/`" in prompt
 
 
@@ -485,51 +668,165 @@ def test_every_pass_queues_behind_the_running_one_so_one_run_at_a_time_writes_th
     }
 
 
-def test_a_campaign_runs_in_a_container_without_privileges_or_in_its_runners_pod_and_wakes_the_playbook():
+def run_on_safe():
     text = (LOCKS / f"{CAMPAIGN}.yml").read_text()
-    workflow = yaml.safe_load(text)
-    assert workflow["permissions"] == {}
-    assert set(workflow[True]["workflow_dispatch"]["inputs"]) == {
+    return text, yaml.safe_load(text)
+
+
+def test_a_run_on_safe_takes_one_task_its_pod_and_its_payload_and_is_titled_by_its_issue_slug_and_count():
+    _, workflow = run_on_safe()
+    assert workflow["name"] == CAMPAIGN and workflow["permissions"] == {}
+    assert set(workflow[True]) == {"workflow_dispatch"}
+    inputs = workflow[True]["workflow_dispatch"]["inputs"]
+    assert set(inputs) == {"task", "issue", "workspace", "payload", *SIZES}
+    assert {name for name, value in inputs.items() if value.get("required")} == {
+        "task",
         "issue",
-        "schema",
-        "points",
-        "mode",
-        "backend",
-        "loop_hours",
-        "model",
-        "start_from",
-        "targets",
+        "workspace",
+        "payload",
     }
-    assert {
-        name for name, value in workflow[True]["workflow_dispatch"]["inputs"].items() if value["required"]
-    } == {
-        "issue",
-        "model",
-    }
-    # What has few values is a choice: gh-aw gives the agent's tool the enum, and takes no other input.
-    mode = workflow[True]["workflow_dispatch"]["inputs"]["mode"]
-    assert (mode["type"], mode["options"]) == ("choice", ["new", "reoptimize"]) and "default" not in mode
-    tools = (LOCKS / f"{AGENT}.lock.yml").read_text().split('"_workflow_name": "shepherd-campaign"', 1)[1]
-    schema = tools.split('"inputSchema": ', 1)[1]
-    assert schema.index('"additionalProperties": false') < schema.index('"enum": [') < schema.index('"model"')
-    assert re.search(r'"mode": \{[^}]*"enum": \[\s*"new",\s*"reoptimize"\s*\]', schema)
-    # The title is what the limit counts a run's campaigns from: it holds as many as a pod may have.
+    # gh-aw gives the agent's tool the enum; a dispatch gives every argument as a string, null as "".
+    task = inputs["task"]
+    assert (task["type"], task["options"]) == ("choice", [PLAYBOOK]) and "default" not in task
+    assert all(inputs[name]["type"] == "string" for name in inputs if name != "task")
+    assert "slug" in inputs["payload"]["description"] and "targets" in inputs["payload"]["description"]
+    # The title is what the shepherd finds a run by and the limit counts campaigns from: as many as a pod has.
     most = limits()["campaigns_per_gpu"]["max"]
-    title = workflow["run-name"]
-    assert f"fromJSON(inputs.targets)[{most - 1}] && {most} ||" in title and f"[{most}]" not in title
-    assert title.startswith("campaign #${{ inputs.issue }} ${{ inputs.targets && format('{0} x{1}',")
-    assert title.endswith("|| inputs.schema }}")
-    campaign, wake = workflow["jobs"]["campaign"], workflow["jobs"]["wake"]
-    assert campaign["runs-on"] == CAMPAIGN and set(campaign["permissions"].values()) == {"read"}
+    assert most == 4
+    assert workflow["run-name"] == (
+        "campaign #${{ inputs.issue }} ${{ fromJSON(inputs.payload).slug }} x${{"
+        " fromJSON(inputs.payload).targets[3] && 4 || fromJSON(inputs.payload).targets[2] && 3"
+        " || fromJSON(inputs.payload).targets[1] && 2 || 1 }}"
+    )
+
+
+def test_a_run_on_safe_provisions_its_pod_on_main_one_at_a_time_after_the_same_check_its_campaign_makes():
+    _, workflow = run_on_safe()
+    jobs = workflow["jobs"]
+    assert set(jobs) == {"provision", "execute", "wake-provisioned", "wake"}
+    provision = jobs["provision"]
+    reads = {"contents": "read", "actions": "read", "issues": "read"}
+    assert provision["runs-on"] == "aklr-shepherd" and provision["permissions"] == reads
+    assert jobs["execute"]["permissions"] == reads, "both check the campaign in a private checkout"
+    assert provision["environment"] == {"name": "shepherd", "deployment": False}
+    assert provision["if"] == "github.ref == 'refs/heads/main'" and "needs" not in provision
+    assert provision["concurrency"] == {
+        "group": "shepherd-provision",
+        "cancel-in-progress": False,
+        "queue": "max",
+    }
+    assert provision["outputs"] == {
+        "runner_label": "${{ steps.launch.outputs.runner_label }}",
+        "workload_id": "${{ steps.launch.outputs.workload_id }}",
+        "attempt": "${{ github.run_attempt }}",
+    }
+    steps = provision["steps"]
+    names = [step.get("name") or step.get("uses", "").split("@")[0] for step in steps]
+    assert names == [
+        "Start from an empty workspace",
+        "actions/checkout",
+        "Check the task",
+        "Check the campaign",
+        "actions/create-github-app-token",
+        "Start the pod",
+        "Remove what the check wrote",
+    ]
+    assert steps[1]["with"] == {"ref": "main", "persist-credentials": False}
+    check = steps[names.index("Check the campaign")]
+    execute = {step.get("name"): step for step in jobs["execute"]["steps"]}["Check the campaign"]
+    assert check["env"] == execute["env"] and check["env"]["SHEPHERD_INPUTS"] == "${{ toJSON(inputs) }}"
+    assert (
+        check["run"].replace('"$RUNNER_TEMP/check"', '"$RUNNER_TEMP/campaign"')
+        == execute["run"].split(" |")[0]
+    )
+    token = steps[names.index("actions/create-github-app-token")]
+    assert {key for key in token["with"] if key.startswith("permission-")} == {"permission-administration"}
+    assert token["with"]["permission-administration"] == "write" and token["id"] == "app"
+    launch = steps[names.index("Start the pod")]
+    assert launch["id"] == "launch" and launch["env"] == {
+        "SHEPHERD_INPUTS": "${{ toJSON(inputs) }}",
+        "GH_TOKEN": "${{ steps.app.outputs.token }}",
+        "SAFE_API_KEY": "${{ secrets.SAFE_API_KEY }}",
+    }
+    assert launch["run"] == (
+        "python3 -I harness/automations/shepherd/scripts/safe_launcher.py provision"
+        f" --config {SAFE_CONFIG} --stack stack.json"
+        " --runner-script harness/automations/shepherd/scripts/run-runner.sh"
+    )
+    # The runner's registration stays in the launcher: nothing of the job prints or keeps it.
+    text = json.dumps(provision)
+    assert "set -x" not in text and "GITHUB_STEP_SUMMARY" not in text and "REGISTRATION" not in text
+    clean = steps[-1]
+    assert clean["if"] == "always()" and clean["run"] == 'rm -rf "$RUNNER_TEMP/check"'
+    assert "SAFE_API_KEY" not in json.dumps({name: job for name, job in jobs.items() if name != "provision"})
+
+
+@pytest.mark.parametrize(
+    ("task", "taken"),
+    [(PLAYBOOK, True), ("example", False), (f"{PLAYBOOK}\nexample", False), ("", False)],
+    ids=["playbook", "other", "two-lines", "empty"],
+)
+def test_a_run_on_safe_spends_nothing_on_a_task_it_has_no_campaign_for(task, taken):
+    _, workflow = run_on_safe()
+    step = {step.get("name"): step for step in workflow["jobs"]["provision"]["steps"]}["Check the task"]
+    assert step["env"] == {"TASK": "${{ inputs.task }}"} and "${{" not in step["run"]
+    env = {"PATH": os.environ["PATH"], "TASK": task}
+    done = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", step["run"]], env=env, capture_output=True, text=True
+    )
+    assert (done.returncode == 0) is taken, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(
+    ("provisioned", "attempt", "label", "fresh"),
+    [
+        ("1", "1", "shepherd-jit-0123456789ab", True),
+        ("2", "2", "shepherd-jit-0123456789ab", True),
+        ("1", "2", "shepherd-jit-0123456789ab", False),
+        ("1", "1", "", False),
+    ],
+    ids=["first", "rerun-all", "rerun-failed", "no-label"],
+)
+def test_a_campaign_runs_only_on_the_runner_its_own_attempt_provisioned(provisioned, attempt, label, fresh):
+    _, workflow = run_on_safe()
+    execute = workflow["jobs"]["execute"]
+    assert execute["needs"] == ["provision"]
+
+    def value(expression):
+        for name, given in (
+            ("needs.provision.outputs.attempt", provisioned),
+            ("github.run_attempt", attempt),
+            ("needs.provision.outputs.runner_label", label),
+        ):
+            expression = expression.replace(name, repr(given))
+        return eval(expression.replace("&&", " and ").replace("||", " or "))
+
+    # A rerun of the campaign alone has the last attempt's runner, which is gone, and a provision that
+    # gave no runner has none: either fails at once on a hosted runner, before any secret or campaign.
+    runs_on = execute["runs-on"].removeprefix("${{ ").removesuffix(" }}")
+    guard = execute["steps"][0]
+    assert value(runs_on) == (label if fresh else "ubuntu-slim")
+    assert bool(value(guard["if"])) is not fresh
+    assert "Re-run all jobs" in guard["run"] and guard["run"].rstrip().endswith("exit 1")
+    assert "env" not in guard and "secrets." not in json.dumps(guard)
+
+
+def test_a_campaign_runs_in_a_container_without_privileges_or_in_its_runners_pod():
+    text, workflow = run_on_safe()
+    campaign = workflow["jobs"]["execute"]
+    assert campaign["environment"] == {"name": "shepherd", "deployment": False}
     names = [step.get("name") for step in campaign["steps"]]
     assert names.index("Check the campaign") < names.index("Run it without privileges")
     check, container = (
         campaign["steps"][names.index(name)] for name in ("Check the campaign", "Run it without privileges")
     )
-    assert names[1:3] == ["Find the runner's pod", "Pod ${{ steps.pod.outputs.workload }}"]
+    assert "pod" not in names and "hostname" not in text, "the shepherd finds a pod by its run's name"
     assert 'campaign.py" check' in check["run"] and check["env"]["SHEPHERD_INPUTS"] == "${{ toJSON(inputs) }}"
+    assert f"--playbook {ROUTE}" in check["run"] and "--runner " not in check["run"]
+    assert "safe-mcp" not in check["run"], "the campaign reads nothing of SaFE"
     assert "inputs." not in json.dumps([step.get("run") for step in campaign["steps"]])
     run = container["run"]
+    assert container["env"]["NAME"] == "shepherd-${{ github.run_id }}-${{ github.run_attempt }}"
     assert "--cap-drop ALL" in run and "--security-opt no-new-privileges" in run
     assert not re.search(
         r"--privileged|docker\.sock|seccomp=unconfined|\s-v\s|--volume|--mount|--network",
@@ -556,44 +853,47 @@ def test_a_campaign_runs_in_a_container_without_privileges_or_in_its_runners_pod
     assert "a runner with Docker runs one campaign" in run.split("else\n", 1)[0]
     assert 'done < "$dir/container.env"' in pod
     assert run.index("\nfi\n") < run.index("[[ -f $file && ! -L $file ]]")
-    assert "SHEPHERD_APP" not in json.dumps(campaign) and "SPUR" not in text and "SAFE" not in text
-    assert campaign["steps"][-1]["with"]["name"] == "campaign" and campaign["steps"][-1]["if"] == "always()"
-    assert wake["needs"] == ["campaign"] and wake["if"] == "always()" and wake["runs-on"] == "aklr-shepherd"
-    assert wake["steps"][0]["with"]["permission-actions"] == "write"
-    assert "workflow_id: 'shepherd.lock.yml'" in wake["steps"][1]["with"]["script"]
-    assert "=== 'shepherd'" in wake["steps"][1]["with"]["script"], "a pass over every request has no number"
-    assert f"--playbook {ROUTE}" in check["run"]
+    assert "SHEPHERD_APP" not in json.dumps(campaign) and "SPUR" not in text
+    # Each attempt keeps its own artifact: a rerun never reads what an earlier attempt returned.
+    upload = campaign["steps"][-1]
+    assert upload["with"]["name"] == "campaign-${{ github.run_attempt }}" and upload["if"] == "always()"
     lock = (LOCKS / f"{AGENT}.lock.yml").read_text()
     versions = dict(re.findall(r"uses: (\S+)@[0-9a-f]{40} # (v[\d.]+)", lock))
     used = re.findall(r"uses: (\S+)@(\S+)", text)
-    assert len(used) == 6
+    assert {action for action, _ in used} == {
+        "actions/checkout",
+        "actions/create-github-app-token",
+        "actions/upload-artifact",
+        "actions/github-script",
+    }
     for action, version in used:
         assert versions[action] == version, action
 
 
-def test_a_campaign_puts_its_run_into_the_playbooks_comment_as_soon_as_it_is_dispatched():
-    workflow = yaml.safe_load((LOCKS / f"{CAMPAIGN}.yml").read_text())
-    job = workflow["jobs"]["track"]
-    assert "needs" not in job and job["runs-on"] == "aklr-shepherd" and job["permissions"] == {}
-    assert job["concurrency"] == {"group": "shepherd-track", "cancel-in-progress": False, "queue": "max"}
-    token, link = job["steps"]
-    assert {key for key in token["with"] if key.startswith("permission-")} == {"permission-issues"}
-    assert link["env"] == {
-        "ISSUE": "${{ inputs.issue }}",
-        "SCHEMA": "${{ inputs.schema }}",
-        "TARGETS": "${{ inputs.targets }}",
-    }
-    script = link["with"]["script"]
-    assert "${{" not in script and "updateComment" in script and "createComment" not in script
-    placeholder = f"/actions/workflows/{CAMPAIGN}.yml#"
-    assert placeholder + "${schema})" in script and placeholder + "<schema>)" in page()
-    assert (
-        "JSON.parse(TARGETS).map(target => target.schema)" in script
-        and "while ((end = body.indexOf(from)) >= 0)" in script
-        and "await github.rest.issues.updateComment({ ...context.repo, comment_id: found.id, body });\nreturn;"
-        in "\n".join(line.strip() for line in script.splitlines())
-    )
-    assert "`/${context.repo.repo}/shepherd `" in script
+def test_a_run_on_safe_wakes_the_shepherd_once_its_pod_is_started_and_again_when_it_ends():
+    text, workflow = run_on_safe()
+    jobs = workflow["jobs"]
+    early, late = jobs["wake-provisioned"], jobs["wake"]
+    assert early["needs"] == ["provision"] and early["if"] == "needs.provision.result == 'success'"
+    assert late["needs"] == ["provision", "execute"] and late["if"] == "always()"
+    # One wake, written once: the second job is the first's steps by a YAML alias.
+    assert text.count("steps: &wake") == 1 and text.count("steps: *wake") == 1
+    assert early["steps"] == late["steps"]
+    for job in (early, late):
+        assert job["runs-on"] == "aklr-shepherd" and job["permissions"] == {}
+        assert job["environment"] == {"name": "shepherd", "deployment": False}
+    token, wake = early["steps"]
+    assert {key for key in token["with"] if key.startswith("permission-")} == {"permission-actions"}
+    script = wake["with"]["script"]
+    assert "workflow_id: 'shepherd.lock.yml'" in script and "createWorkflowDispatch" in script
+    assert "=== 'shepherd'" in script, "a pass over every request has no number"
+    assert "updateComment" not in text and "track" not in jobs
+
+
+def test_the_workflows_are_compiled_beside_the_worker_the_shepherd_dispatches():
+    script = (SHEPHERD / "compile_workflows.sh").read_text()
+    assert f'cp "$src"/*.md "$dst"/{CAMPAIGN}.yml "$seen/workflows/"' in script
+    assert "shepherd-" not in script
 
 
 def test_the_doctor_looks_for_failed_shepherd_runs_on_a_timer_and_starts_its_agent_only_when_it_finds_one():
@@ -628,7 +928,10 @@ def test_the_doctor_looks_for_failed_shepherd_runs_on_a_timer_and_starts_its_age
     assert allowed == ["harness/automations/shepherd/**", "harness/tests/shepherd/**"]
     assert front["safe-outputs"]["create-pull-request"]["draft"] is True
     assert "jobs" not in front["safe-outputs"]
-    assert "mcp-servers" not in front
+    assert set(front["mcp-servers"]) == {"primus-safe"} and SAFE_MCP in front["imports"]
+    for tool in ("workload_list", "workload_events", "workload_pod_logs", "node_status", "workspace_list"):
+        assert f"`{tool}`" in load_resolved_workflow(DOCTOR)[1], tool
+    assert "autoscaler" not in prompt and "out of your reach" not in prompt
     assert "agenticworkflows" in (LOCKS / f"{DOCTOR}.lock.yml").read_text()
 
 
@@ -678,7 +981,7 @@ def test_every_job_that_reads_a_secret_or_a_variable_of_the_shepherds_is_in_its_
             reads = "secrets.SHEPHERD_" in json.dumps(job) or "vars.SHEPHERD_" in json.dumps(job)
             assert not reads or job.get("environment") == environment, name
     campaign = workflows[-1]["jobs"]
-    assert all(job["environment"] == environment for job in campaign.values()) and len(campaign) == 3
+    assert all(job["environment"] == environment for job in campaign.values())
 
 
 @pytest.mark.parametrize("path", REQUESTS, ids=lambda path: path.stem)
@@ -715,8 +1018,9 @@ def test_a_job_names_only_steps_and_jobs_it_has():
 
 
 def test_every_playbook_has_the_shared_resources_and_says_how_it_derives_its_tasks_configuration():
-    # The pod is a file of its own, in no prompt; a playbook's limits are its own, the image the stack's.
-    assert "image" not in resources()["runner"] and "harness/automations/shepherd/gpu-runner.json" in page()
+    # The pod's bounds are in the agents' prompts through safe-mcp.md; a playbook's limits are its own.
+    assert "image" not in resources()["runner"] and "gpu-runner" not in page()
+    assert "Resource configuration" in page()
     own = limits()
     assert own["campaigns_per_gpu"]["default"] <= own["campaigns_per_gpu"]["max"]
     assert own["loop_hours"]["min"] <= own["loop_hours"]["default"] <= own["loop_hours"]["max"]
@@ -724,7 +1028,7 @@ def test_every_playbook_has_the_shared_resources_and_says_how_it_derives_its_tas
         _, prompt = source(name)
         for section in ("Who instructs you", "Output format", "Never"):
             assert prompt.count(f"\n## {section}\n") == 1, f"{name}: {section}"
-        assert "max_concurrent" not in (LOCKS / f"{name}.lock.yml").read_text(), "the pod is read when needed"
+        assert load_resolved_workflow(name)[1].count('"max_concurrent"') == 1, f"{name}: said once"
     prompt = page()
     configuration = prompt.split("\n## Task configuration\n", 1)[1].split("\n## ", 1)[0]
     returned = prompt.split("\n## What the campaigns returned\n", 1)[1].split("\n## ", 1)[0]
@@ -749,7 +1053,11 @@ def test_the_playbook_example_is_a_template_and_never_a_route():
 
 def test_what_is_shared_is_what_every_agent_has_and_each_workflow_declares_the_rest():
     shared = SHEPHERD / "workflows/shared"
-    assert sorted(path.name for path in shared.glob("*.md")) == ["agent-base.md", "output-style.md"]
+    assert sorted(path.name for path in shared.glob("*.md")) == [
+        "agent-base.md",
+        "output-style.md",
+        "safe-mcp.md",
+    ]
     base = (shared / "agent-base.md").read_text()
     assert base.startswith("---\n") and base.endswith("\n---\n"), "front matter alone"
     base = yaml.safe_load(base.strip("-\n"))
@@ -765,12 +1073,11 @@ def test_what_is_shared_is_what_every_agent_has_and_each_workflow_declares_the_r
     assert set(base["jobs"]) == {"detection"}
     assert set(base["safe-outputs"]) == {"report-failure-as-issue", "github-app", "threat-detection"}
     assert not (shared / "output-style.md").read_text().startswith("---"), "words alone"
-    assert (
-        not (SHEPHERD / "workflows/shared/resources.md").exists() and (SHEPHERD / "gpu-runner.json").exists()
-    )
+    assert not (SHEPHERD / "workflows/shared/resources.md").exists()
+    assert not (SHEPHERD / "gpu-runner.json").exists()
     for path in SOURCES:
         own = yaml.safe_load(path.read_text().removeprefix("---\n").split("\n---\n", 1)[0])
-        assert own["imports"][0] == BASE and set(own["imports"]) <= {BASE, STYLE}, path.stem
+        assert own["imports"][0] == BASE and set(own["imports"]) <= {BASE, STYLE, SAFE_MCP}, path.stem
         assert ("github-app" in own[True]) == (path.stem == AGENT), path.stem
         # Who comments on a request has the style; the stack upgrade's one comment is its skill's.
         assert (path in REQUESTS and "add-comment" in own["safe-outputs"]) == (STYLE in own["imports"])

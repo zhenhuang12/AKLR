@@ -1,18 +1,21 @@
-"""A request's campaigns, each run of the workflow shepherd-campaign one of them or the few that share its
+"""A request's campaigns, each run of the workflow run-on-safe one of them or the few that share its
 GPU: check the campaigns a run was dispatched with, or fetch what the runs returned.
 
-    campaign.py check   --playbook PLAYBOOK.md --runner gpu-runner.json --out DIR
-    campaign.py results --playbook PLAYBOOK.md --runner gpu-runner.json --out DIR
+    campaign.py check   --playbook PLAYBOOK.md --out DIR
+    campaign.py results --playbook PLAYBOOK.md --out DIR
 
 The playbook's page has its limits and what a campaign runs with, as the json block of its section
-"Task configuration"; gpu-runner.json is the runner, the pod a campaign's job runs in; the image is stack.json's
-`aiter_image`, in the checkout of main that holds the playbook's page.
+"Task configuration"; the image is stack.json's `aiter_image`, in the checkout of main that holds the
+playbook's page. The pod a run's campaigns share is the launcher's, not this script's.
 
-check reads the run's inputs from SHEPHERD_INPUTS (JSON), the issue and the branch a campaign starts from on
+check reads the run's inputs from SHEPHERD_INPUTS (JSON: task, issue, workspace, the pod's sizes, which are
+the launcher's and not a campaign's, and payload, a JSON object of the request's slug, the agents' model and
+targets, the 1 to 4 campaigns that share the pod), the issue and the branch a campaign starts from on
 GitHub (GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN), and the target schema from the checkout
-of main that holds --playbook, or from GitHub at the tip of the branch the campaign starts from. It writes DIR/container.env and the campaign's DIR/spec.json, or, for the campaigns
-the input `targets` lists, DIR/<n>/spec.json each; or it prints {"refused": [reasons]} and exits 1. results
-writes each run's artifact `campaign` into DIR/<run id>/ and DIR/index.json.
+of main that holds --playbook, or from GitHub at the tip of the branch the campaign starts from. It writes
+DIR/container.env and, for one target, its campaign's DIR/spec.json, or, for several, DIR/<n>/spec.json each;
+or it prints {"refused": [reasons]} and exits 1. results writes the artifact `campaign-<attempt>` of each
+run's latest attempt, never an earlier attempt's, into DIR/<run id>/ and DIR/index.json.
 """
 
 import argparse
@@ -29,19 +32,23 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
-WORKFLOW = "shepherd-campaign.yml"
-ARTIFACT = "campaign"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from safe_config import json_block  # noqa: E402
+
+WORKFLOW = "run-on-safe.yml"
+TASK = "optimize-and-deliver-kernels"
 RETURNED = ("result.json", "changes.patch", "log_tail.txt")
 RUNNING = "shepherd:running"
 TARGET = ("schema", "points", "mode", "backend", "loop_hours", "start_from")
-INPUTS = {"issue", "model", "targets", *TARGET}
+SIZES = ("cpu", "memory_gi", "shared_memory_gi", "ephemeral_storage_gi", "timeout_minutes")
+INPUTS = ("task", "issue", "workspace", *SIZES, "payload")
+PAYLOAD = ("model", "slug", "targets")
+SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 MODES = {"new", "reoptimize"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 TITLE = re.compile(r"campaign #([1-9][0-9]{0,9}) (\S+)(?: x([1-9]))?")
-POD = re.compile(r"Pod ([a-z0-9][a-z0-9-]{0,99})")
 PAGES = 10
-JOB = "campaign"
-CONFIG = re.compile(r"^```json\n(.*?)\n```$", re.M | re.S)
+JOB = "execute"
 SECTION = "Task configuration"
 WAITS = ("queued", "waiting", "pending", "requested")
 
@@ -63,20 +70,42 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def json_block(path, section=None):
-    """The first json block of the page, or of its section."""
-    page = Path(path).read_text(encoding="utf-8")
-    if section:
-        page = ("\n" + page).partition(f"\n## {section}\n")[2].split("\n## ", 1)[0]
-    found = CONFIG.search(page)
-    if not found:
-        raise ValueError(f"{path} has no json block" + (f" in {section!r}" if section else ""))
-    return json.loads(found.group(1))
-
-
-def read_config(playbook, runner):
-    """The playbook's own configuration, with the runner every playbook's GPU work shares."""
-    return {**json_block(playbook, SECTION), "runner": json.loads(Path(runner).read_text(encoding="utf-8"))}
+def available_cpus(cgroup="/sys/fs/cgroup", membership="/proc/self/cgroup"):
+    """The CPUs this process may use: those it may run on, capped by the CPU quota of its cgroups, theirs
+    and their parents', in cgroup v2 or v1."""
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or 1
+    try:
+        lines = Path(membership).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return cpus
+    for line in lines:
+        _, controllers, path = (line.split(":", 2) + ["", ""])[:3]
+        if controllers:
+            if "cpu" not in controllers.split(","):
+                continue
+            base = Path(cgroup) / controllers
+        else:
+            base = Path(cgroup)
+        parts = PurePosixPath(path or "/").parts[1:]
+        for depth in range(len(parts), -1, -1):
+            folder = base.joinpath(*parts[:depth])
+            try:
+                if controllers:
+                    quota = int((folder / "cpu.cfs_quota_us").read_text())
+                    period = int((folder / "cpu.cfs_period_us").read_text())
+                else:
+                    quota, period = (folder / "cpu.max").read_text().split()[:2]
+                    if quota == "max":
+                        continue
+                    quota, period = int(quota), int(period)
+            except (OSError, ValueError):
+                continue
+            if quota > 0 and period > 0:
+                cpus = min(cpus, max(1, quota // period))
+    return cpus
 
 
 def image_of(root):
@@ -125,36 +154,8 @@ def campaigns_of(run):
     return int(found.group(3) or 1) if found else 0
 
 
-def campaign_of(inputs):
-    """The one campaign the run's inputs name, each input a string as workflow_dispatch gives it."""
-    reasons = []
-    value = {name: (inputs.get(name) or "").strip() for name in INPUTS}
-    value["schema"] = inputs.get("schema") or ""  # as the run's title has it, which is what the limit counts
-    points, hours = None, None
-    if value["points"]:
-        try:
-            points = json.loads(value["points"])
-        except ValueError:
-            reasons.append("points is not JSON")
-            points = "?"
-    if value["loop_hours"]:
-        try:
-            hours = float(value["loop_hours"])
-        except ValueError:
-            reasons.append(f"loop_hours {value['loop_hours']!r} is not a number")
-    campaign = {
-        "target": {"schema": value["schema"], "points": points},
-        "mode": value["mode"],
-        "backend": value["backend"],
-        "loop_hours": hours,
-        "model": value["model"],
-        "start_from": value["start_from"] or None,
-    }
-    return campaign, reasons
-
-
 def campaign_of_item(item, model):
-    """One campaign of the input `targets`: an object with a campaign's inputs as JSON has them."""
+    """One campaign of the payload's `targets`: an object with a campaign's inputs as JSON has them."""
     if not isinstance(item, dict):
         return None, ["is not an object"]
     reasons = [f"has {name!r}, which is not a campaign's" for name in sorted(set(item) - set(TARGET))]
@@ -182,25 +183,39 @@ def campaign_of_item(item, model):
 
 
 def campaigns_in(inputs, per_gpu):
-    """The campaigns the run's inputs name: one, or the ones of `targets` that share the run's pod."""
-    reasons = [f"has the input {name!r}, which is not a campaign's" for name in sorted(set(inputs) - INPUTS)]
-    listed = (inputs.get("targets") or "").strip()
-    if not listed:
-        campaign, more = campaign_of(inputs)
-        return [campaign], reasons + more
-    # `mode` is a choice, which GitHub may fill in: the run's own is not read beside targets.
-    given = sorted(name for name in TARGET if name != "mode" and (inputs.get(name) or "").strip())
-    if given:
-        reasons.append(f"has targets and {', '.join(given)}: a run with targets gives each campaign's there")
+    """The campaigns the run's payload names, the ones of its `targets` that share the run's pod."""
+    reasons = [f"has the input {name!r}, which is not a run's" for name in sorted(set(inputs) - set(INPUTS))]
+    for name in INPUTS:
+        value = inputs.get(name)
+        if name in SIZES:
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (str, int, float))):
+                reasons.append(f"input {name!r} is neither a number nor a string")
+        elif not isinstance(value, str):
+            reasons.append(f"input {name!r} is not a string")
+    if inputs.get("task") != TASK and isinstance(inputs.get("task"), str):
+        reasons.append(f"task {inputs['task']!r} is not {TASK}")
     try:
-        items = json.loads(listed)
+        payload = json.loads(inputs["payload"]) if isinstance(inputs.get("payload"), str) else None
     except ValueError:
-        items = None
+        payload = None
+    if not isinstance(payload, dict):
+        return [], reasons + ["payload is not a JSON object"]
+    reasons += [
+        f"payload has {name!r}, which is not one of {', '.join(PAYLOAD)}"
+        for name in sorted(set(payload) - set(PAYLOAD))
+    ]
+    slug, model = payload.get("slug"), payload.get("model")
+    if not isinstance(slug, str) or not SLUG.fullmatch(slug):
+        reasons.append(f"slug {slug!r} is not lowercase words joined by hyphens")
+    if not isinstance(model, str) or not NAME.fullmatch(model):
+        reasons.append(f"model {model!r} is not a name")
+        model = ""
+    items = payload.get("targets")
     if not isinstance(items, list) or not 1 <= len(items) <= per_gpu["max"]:
         return [], reasons + [f"targets is not a JSON list of 1 to {per_gpu['max']} campaigns"]
     campaigns = []
     for place, item in enumerate(items):
-        campaign, more = campaign_of_item(item, (inputs.get("model") or "").strip())
+        campaign, more = campaign_of_item(item, model)
         reasons += [f"targets[{place}] {reason}" for reason in more]
         if campaign:
             campaigns.append(campaign)
@@ -239,11 +254,10 @@ def campaign_refusals(item, limits, root, issue, tip):
         reasons += points_refusals(target["points"], schema)
     if item["mode"] not in MODES:
         reasons.append(f"mode {item['mode']!r} is not one of {sorted(MODES)}")
-    for field in ("backend", "model"):
-        if not NAME.fullmatch(item[field]):
-            reasons.append(f"{field} {item[field]!r} is not a name")
+    if not NAME.fullmatch(item["backend"]):
+        reasons.append(f"backend {item['backend']!r} is not a name")
     hours, allowed = item["loop_hours"], limits["loop_hours"]
-    if hours is not None and not allowed["min"] <= hours <= allowed["max"]:
+    if hours is not None and not allowed["min"] <= hours <= allowed["max"]:  # NaN is outside too
         reasons.append(
             f"loop_hours {hours!r} is outside limits.loop_hours, {allowed['min']} to {allowed['max']}"
         )
@@ -306,10 +320,10 @@ def check(config, inputs, root, out):
     """Write the specs and the container's environment of the campaigns this run was dispatched with."""
     limits, run = config["limits"], os.environ["GITHUB_RUN_ID"]
     issue = inputs.get("issue") or ""
-    if not re.fullmatch(r"[1-9][0-9]{0,9}", issue):
+    if not isinstance(issue, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", issue):
         raise Refused([f"the issue {issue!r} is not a number"])
     campaigns, reasons = campaigns_in(inputs, limits["campaigns_per_gpu"])
-    several = bool((inputs.get("targets") or "").strip())
+    several = len(campaigns) > 1
     request = github(f"/issues/{issue}")
     if request.get("state") != "open":
         reasons.append(f"issue #{issue} is {request.get('state')}, not open")
@@ -318,7 +332,7 @@ def check(config, inputs, root, out):
     tips = [branch_tip(issue, campaign["start_from"]) for campaign in campaigns]
     for place, (campaign, tip) in enumerate(zip(campaigns, tips)):
         found = campaign_refusals(campaign, limits, root, issue, tip)
-        reasons += [f"targets[{place}] {reason}" for reason in found] if several else found
+        reasons += [f"targets[{place}] {reason}" for reason in found]
     earlier = sum(
         campaigns_of(found) for found in runs({}) if issue_of(found) == issue and str(found["id"]) != run
     )
@@ -357,7 +371,7 @@ def check(config, inputs, root, out):
         "EFFORT": runtime["effort"],
     }
     if len(specs) > 1:  # the pod's campaigns compile side by side on the pod's CPUs
-        env["MAX_JOBS"] = str(max(1, int(config["runner"]["cpu"]) // len(specs)))
+        env["MAX_JOBS"] = str(max(1, available_cpus() // len(specs)))
     for place, spec in enumerate(specs):
         folder = out / str(place) if several else out
         folder.mkdir(parents=True, exist_ok=True)
@@ -420,17 +434,9 @@ def campaign_job(run):
     return None
 
 
-def pod_of(job, safe):
-    """Where on Primus-SaFE the campaign's pod is, from the name of the job's step that tells it."""
-    for step in job.get("steps") or []:
-        found = POD.fullmatch(step.get("name") or "")
-        if found:
-            return f"{safe.rstrip('/')}/training/detail?id={found.group(1)}"
-    return None
-
-
-def returned(run, out, most, safe, per_gpu):
+def returned(run, out, most, per_gpu):
     """One run's line of the index, with its artifact unpacked into out once the run has completed."""
+    attempt = run.get("run_attempt") or 1
     record = {
         "issue": issue_of(run),
         "title": (run.get("display_title") or "")[:300],
@@ -439,24 +445,25 @@ def returned(run, out, most, safe, per_gpu):
         "created": run.get("created_at"),
         "updated": run.get("updated_at"),
         "url": run.get("html_url"),
-        "pod": None,
+        # The Primus-SaFE workload the run's provision job named for its pod, as the workload's displayName.
+        "workload_name": f"shepherd-{run['id']}-{attempt}",
+        "attempt": attempt,
         "returned": [],
         "failed": None,
     }
     try:
         job = campaign_job(run)
-        if job:
-            # A campaign waits for its GPU while the run's other job has already run.
-            if record["status"] != "completed" and job.get("status") in WAITS:
-                record["status"] = "queued"
-            record["pod"] = pod_of(job, safe)
+        # A campaign waits for its pod's runner while the run's provision job has already run.
+        if job and record["status"] != "completed" and job.get("status") in WAITS:
+            record["status"] = "queued"
     except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     if run.get("status") != "completed":
         return record
     try:
         artifacts = github(f"/actions/runs/{run['id']}/artifacts")["artifacts"]
-        found = [item for item in artifacts if item["name"] == ARTIFACT and not item.get("expired")]
+        name = f"campaign-{attempt}"
+        found = [item for item in artifacts if item["name"] == name and not item.get("expired")]
         if not found:
             record["failed"] = "the run has no artifact"
             return record
@@ -481,7 +488,6 @@ def results(config, out):
                 run,
                 out / name,
                 kept["artifact_max_mb"] << 20,
-                config["runner"]["url"],
                 config["limits"]["campaigns_per_gpu"]["max"],
             )
     (out / "index.json").write_text(json.dumps(index, indent=2) + "\n")
@@ -494,18 +500,17 @@ def main(argv):
     for name in ("check", "results"):
         command = commands.add_parser(name)
         command.add_argument("--playbook", required=True)
-        command.add_argument("--runner", required=True)
         command.add_argument("--out", required=True)
     args = parser.parse_args(argv)
-    config = read_config(args.playbook, args.runner)
+    config = json_block(args.playbook, SECTION)
     if args.command == "results":
         results(config, Path(args.out))
         return 0
     root = Path(git(Path(args.playbook).resolve().parent, "rev-parse", "--show-toplevel"))
     try:
         inputs = json.loads(os.environ["SHEPHERD_INPUTS"])
-        if not isinstance(inputs, dict) or not all(isinstance(value, str) for value in inputs.values()):
-            raise Refused(["the inputs are not a JSON object of strings"])
+        if not isinstance(inputs, dict):
+            raise Refused(["the inputs are not a JSON object"])
         spec = check(config, inputs, root, Path(args.out))
     except Refused as refused:
         print(json.dumps({"refused": refused.args[0]}))

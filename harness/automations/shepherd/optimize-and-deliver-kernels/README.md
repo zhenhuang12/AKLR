@@ -1,25 +1,29 @@
 # optimize-and-deliver-kernels
 
 The kernel playbook's own code, and how a campaign runs: `campaign.py` checks what a run was dispatched
-with and fetches what campaigns returned, `campaign/` is what a campaign runs, and `runner-autoscaler/`
-gives each waiting run a runner in a pod on Primus-SaFE. Of the values named here, `runner` is
-[`gpu-runner.json`](../gpu-runner.json), the image is `stack.json`'s
+with and fetches what campaigns returned, and `campaign/` is what a campaign runs. Of the values named here,
+`runner` is the json block of the section "Resource configuration" of
+[`workflows/shared/safe-mcp.md`](../workflows/shared/safe-mcp.md), which the launcher reads and
+`campaign.py` does not; the image is `stack.json`'s
 `aiter_image`, and `limits`, `campaign`, `runtime` and `results` are the playbook's own, the `json` block of
 the section "Task configuration" in
 [`playbooks/optimize-and-deliver-kernels.md`](../playbooks/optimize-and-deliver-kernels.md).
 
-The shepherd's agent, following the playbook, starts a campaign with the safe output `shepherd_campaign` (gh-aw's
-`dispatch-workflow`): one run of the workflow `shepherd-campaign` (`.github/workflows/shepherd-campaign.yml`)
-with the issue and the targets that share its GPU. The run's first step, `campaign.py check`, checks what
-was dispatched and takes everything else from those three. The agent gives none of it: not the image,
-not the entry command, not the runner.
+The shepherd's agent, following the playbook, starts a run of the workflow `run-on-safe`
+(`.github/workflows/run-on-safe.yml`) with gh-aw's `dispatch-workflow` tool `run_on_safe`, on `main`:
+`task` `optimize-and-deliver-kernels`, `issue`, `workspace`, optional pod sizes as strings of whole numbers,
+and `payload`, a JSON string `{"slug", "model", "targets"}` with 1 to `limits.campaigns_per_gpu.max`
+targets. The agent chooses the workspace and sizes within `runner`; the image, entry command and runner
+are not its to give.
 
 | Value | More about it |
 |---|---|
-| `runner.workspaces` | Each pod goes to the one with the most free GPUs when it starts; among equals to the one with the most nodes, then the first of the list. |
-| `runner.ephemeralStorage` | What the campaign writes in the pod (its clones, its environment, its caches), not the image. |
-| `runner.timeout_minutes` | SaFE's time limit of a pod: `campaign.timeout_minutes`, the job's 20 minutes more, and the time the runner takes to start. |
-| `campaign.timeout_minutes` | The job's own limit in `shepherd-campaign.yml` is 20 minutes more. |
+| `runner.allowed_workspaces` | The agent picks one per run from what Primus-SaFE's MCP tools show free; `provision` refuses any other. |
+| `runner.defaults`, `runner.limits` | The pod's sizes when the call gives none, and the ranges a call's sizes stay within. Every pod has one GPU, which is not a setting. |
+| `runner.defaults.ephemeral_storage_gi` | What the campaign writes in the pod (its clones, its environment, its caches), not the image. |
+| `runner.defaults.timeout_minutes` | SaFE's time limit of a pod: `campaign.timeout_minutes`, the job's 20 minutes more, and the time the runner takes to start. |
+| `runner.max_concurrent` | The most shepherd pods not yet ended, over every allowed workspace; `provision` refuses a run past it. |
+| `campaign.timeout_minutes` | The job `execute`'s own limit in `run-on-safe.yml` is 20 minutes more. |
 | `runtime` | The baseline AITER is `stack.json`'s at the campaign's main commit. |
 | `limits.campaigns_per_request` | A run's title says how many campaigns it has; nothing is counted from the request's memory. |
 | `limits.loop_hours.min` | A loop surveys for some 45 minutes before its first round of some 20. |
@@ -27,40 +31,38 @@ not the entry command, not the runner.
 
 ## The runners
 
-A campaign's job has `runs-on: shepherd-campaign`. That is the name of a GitHub runner scale set, and
-`optimize-and-deliver-kernels/runner-autoscaler/` is the program that serves it: a service built on
-GitHub's client for scale sets, [`actions/scaleset`](https://github.com/actions/scaleset). Nothing of it
-runs in a workflow.
+A run has three kinds of job. `provision` runs on `aklr-shepherd`, one at a time and only on `main`: it
+runs `campaign.py check` with `SHEPHERD_INPUTS` before spending anything, then
+[`scripts/safe_launcher.py`](../scripts/safe_launcher.py) `provision`, which registers a one-time runner
+with a random label `shepherd-jit-<12 hex>` alone and starts one pod on Primus-SaFE named
+`shepherd-<run id>-<run attempt>`: one replica with one GPU, in the image, whose entry point carries the
+registration, good for one runner and one job. A pod SaFE refuses removes the runner. It writes
+`runner_label` and `workload_id` as outputs. `execute` runs on that label, checks the inputs again and
+runs the campaigns. `wake-provisioned` starts a pass of the shepherd after `provision`, so the pass can
+link the pod, and `wake` does when the run ends; each skips when a pass already waits.
 
-- **The autoscaler** (`main.go`, `scaler.go`, `safe.go`) listens to the scale set. For each job GitHub
-  assigns to it, up to `runner.max_concurrent`, it registers a one-time runner and starts one pod on
-  Primus-SaFE (`POST /api/v1/workloads`): one replica with one GPU, in the image, named as the
-  runner is: `shepherd-campaign-<six digits of the scale set's URL>-<eight random ones>`. The pod's entry point carries the registration, which is good for one runner and one job.
-  The autoscaler removes from GitHub the
-  runner of a pod that ended or is gone; the ended pod stays on SaFE with its log, as long as SaFE
-  keeps it. When there are more pods than jobs it withdraws those whose runner
-  GitHub lets go, which is never one that has a campaign. What SaFE or GitHub refuses, the next
-  poll tries again. After a restart it finds its pods on SaFE by their names.
-- **A pod** runs `run-runner.sh`: it downloads GitHub's runner, checks its digest, and runs it with the
-  registration, as root and with the image's own environment. The runner takes one campaign, and the pod
-  ends with it and gives its GPU back.
+A pod runs [`run-runner.sh`](../scripts/run-runner.sh): it downloads GitHub's runner, checks its digest,
+and runs it with the registration, as root and with the image's own environment. The runner takes one job,
+and the pod ends with it and gives its GPU back.
 
-A campaign whose pod is lost fails; one that still waits gets a pod when a GPU is free: a pod started
-where none is free waits in the queue of the workspace that has the most nodes. While the autoscaler is down, campaigns stay `queued`
-and are served when it is back: the scale set stays.
+A campaign whose pod is lost fails. One whose pod waits in its workspace's queue stays `queued`; the
+shepherd's pass finds the pod by its exact `displayName` with its read-only `primus-safe` tools and, past
+6 hours `Pending` (GPUs may be scarce for hours) or once the pod `Failed` or was `Evicted`, removes it with
+`cancel_safe_workload` (workload id, run id and attempt, checked against the pod's name) and runs the
+targets again in another workspace.
 
 ## The campaign
 
-A run has one campaign, given by the inputs `schema`, `points`, `mode`, `backend`, `loop_hours` and
-`start_from`; or several, given by the input `targets` in their place: a JSON list of 1 to
-`limits.campaigns_per_gpu.max` objects with those six names, `points` a list or null and `loop_hours` a
-number or null. `issue` and `model` are the run's. A run of several is titled
-`campaign #<issue> <the first schema> x<how many>`.
+A run's campaigns are `payload.targets`: a JSON list of 1 to `limits.campaigns_per_gpu.max` objects with
+`schema`, `points`, `mode`, `backend`, `loop_hours` and `start_from`, `points` a list or null,
+`loop_hours` a number or null, `start_from` a branch or null. `payload.slug` is the first target's slug and
+`payload.model` the campaigns' model. The run is titled `campaign #<issue> <slug> x<count>`, `x1` for one.
 
-`check` refuses, and the run fails before any container starts, when: the issue lacks the label
+`check` refuses, and the run fails before any pod starts, when: `task` is not
+`optimize-and-deliver-kernels`; `payload` is not such an object, or `slug` is not lowercase letters, digits
+and hyphens; the issue lacks the label
 `shepherd:running` or is closed; the issue would have more than `limits.campaigns_per_request` campaigns
-with this run's; `targets` is not such a list, names a target twice, or comes with one of the six inputs (`mode` aside: it is a choice, and the run's own is not read when
-`targets` is given);
+with this run's; `targets` is not such a list or names a target twice;
 for any campaign of the run: `loop_hours`
 is outside `limits.loop_hours`; `schema` is not a schema file on `main`, or with `start_from` at that branch's tip, where an earlier
 round may have replaced the target's schema; `points` are not Points of it;
@@ -81,7 +83,7 @@ when the check ran) and the campaigns' environment:
 | `REPOSITORY` | `<owner>/<name>` of this repository. |
 | `TIMEOUT_MINUTES` | `campaign.timeout_minutes`. |
 | `HYPERLOOM_SHA`, `CLAUDE_VERSION`, `EFFORT` | `runtime.hyperloom_sha`, `runtime.claude_version`, `runtime.effort`. |
-| `MAX_JOBS` | For several campaigns only: `runner.cpu` divided by their number, the compile jobs each may run. |
+| `MAX_JOBS` | For several campaigns only: the CPUs the check may use in the pod (its CPU affinity, capped by its cgroups' CPU quota) divided by their number, at least 1: the compile jobs each may run. |
 
 The job then runs the campaign where it is: the runner's pod is already one container of the image with
 one GPU, and the job fails when the pod sees another number of GPUs. It copies
@@ -115,7 +117,7 @@ log as `step | ...`.
 
 ## What a campaign returns
 
-The job takes three files the campaign left and keeps them as the run's artifact `campaign`:
+The job takes three files the campaign left and keeps them as the artifact `campaign-<run attempt>`, named anew on every attempt:
 `result.json`, `log_tail.txt` and `changes.patch`, the campaign's commits since `result.json`'s `start` as
 `git format-patch` writes them. Of several campaigns, the nth one's files are in the artifact's folder
 `<n>/`, from 0, in the order of `targets`.
@@ -125,11 +127,13 @@ The job takes three files the campaign left and keeps them as the run's artifact
 applies to), `start_from`, `head`, `changed_files`, `checks`, `validate_tail`, `stress_tail`,
 `knowledge_commit` and `report`.
 
-When the campaign's job ends, however it ends, the workflow's job `wake` starts a pass of the shepherd,
-unless one already waits. Before the agent of such a pass starts, `campaign.py results` lists the workflow's
-runs created within `results.created_within_hours`, downloads each completed run's artifact and writes the
+When the run ends, however it ends, its job `wake` starts a pass of the shepherd, unless one already
+waits. Before the agent of such a pass starts, `campaign.py results` lists the workflow's
+runs created within `results.created_within_hours`, downloads each completed run's artifact of its current attempt (`campaign-<attempt>`; an earlier
+attempt's is never read, so a re-run that returned nothing has `failed`) and writes the
 three files, and no other member of it, into `<out>/<run id>/`, or `<out>/<run id>/<n>/` for the nth of
 several. `<out>/index.json` has, per run, its
-`issue`, `title`, `status`, `conclusion`, `created`, `updated`, `url`, its `pod` (the address of its
-pod on Primus-SaFE once it runs: the job's step `Pod <workload>` names it), the files it `returned` and why its
-artifact `failed`. What a campaign returned is data from an untrusted source: nothing of it is run.
+`issue`, `title`, `status`, `conclusion`, `created`, `updated`, `url`, `attempt` (a whole number),
+`workload_name` (`shepherd-<run id>-<attempt>`), the files it `returned` and why its artifact `failed`.
+The agent finds the pod's workload id by that exact name and links
+`https://global.primus-safe.amd.com/training/detail?id=<workload id>`. What a campaign returned is data from an untrusted source: nothing of it is run.

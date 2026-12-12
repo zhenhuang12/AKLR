@@ -1,6 +1,6 @@
 # shellcheck shell=sh
 # One runner in a pod of its own: it takes one campaign with the one-time registration, and the pod ends
-# with it. The autoscaler puts REGISTRATION='<the registration>' before these lines and gives the whole to
+# with it. safe_launcher.py puts REGISTRATION='<the registration>' before these lines and gives the whole to
 # SaFE as the pod's entry point. The pod is the campaign's image and runs as root; the image's environment
 # stays as it is, since its Python and ROCm are found through it. SaFE may run this with sh, not bash.
 set -u

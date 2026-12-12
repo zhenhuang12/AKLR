@@ -10,7 +10,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp" "$seen"; rm -f "$src"/*.lock.yml' EXIT
 
 mkdir -p "$seen/workflows"
-cp "$src"/*.md "$dst"/shepherd-*.yml "$seen/workflows/"
+cp "$src"/*.md "$dst"/run-on-safe.yml "$seen/workflows/"
 gh aw compile --approve --no-check-update "$src"/*.md
 mv "$src"/*.lock.yml "$tmp/"
 
