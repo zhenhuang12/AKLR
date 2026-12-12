@@ -190,9 +190,9 @@ This playbook's own configuration: the campaign's check reads this block, and no
   "limits": {
     "campaigns_per_request": 512,
     "campaigns_per_gpu": {"default": 4, "max": 4},
-    "loop_hours": {"min": 1.5, "max": 6, "default": 2}
+    "loop_hours": {"min": 1.5, "max": 4, "default": 2}
   },
-  "campaign": {"timeout_minutes": 480},
+  "campaign": {"timeout_minutes": 300},
   "runtime": {
     "hyperloom_sha": "7d51b4af18a34e012e5192b9e4c32a60ff9cf1cd",
     "claude_version": "2.1.317",
@@ -216,7 +216,7 @@ values under `## Plan`, with one line of why.
 
 | Value | Derive it from |
 |---|---|
-| `loop_hours` | How far the gate is and how hard the kernel is, within `limits.loop_hours`. A loop surveys for some 45 minutes, then each round takes some 20, longer on a shared GPU, where measurements wait for their turn. `min`: a small step (up to about 1.10x) on a plain GEMM with few Points. 2 to 3: 1.10x to 1.20x, or a small step on a shared GPU. 4 to `max`: 1.30x and more, a kernel written from nothing for an op that is not plain GEMM, many Points or mixed regimes, or a target whose last round ended with `hours` while still gaining. A budget in hours or money for the request is divided over its campaigns first. |
+| `loop_hours` | How far the gate is and how hard the kernel is, within `limits.loop_hours`. A loop surveys for some 45 minutes, then each round takes some 20, longer on a shared GPU, where measurements wait for their turn. `min`: a small step (up to about 1.10x) on a plain GEMM with few Points. 2 to 3: 1.10x to 1.20x, or a small step on a shared GPU. `max`: 1.30x and more, a kernel written from nothing for an op that is not plain GEMM, many Points or mixed regimes, or a target whose last round ended with `hours` while still gaining. A budget in hours or money for the request is divided over its campaigns first. |
 | `campaigns_per_gpu` | The request's, in the gate's budget. `limits.campaigns_per_gpu.default`, unless the text names a number, or the work needs fewer: 1 when the request asks for a GPU of its own or for isolation; fewer than the default when the targets' measurements are long (many Points, large shapes) and the loops would mostly wait, or when campaigns that shared a GPU ended with `hours` after few rounds. |
 | `mode` | `new` for a schema whose `kernel.sources` is empty, `reoptimize` for one with sources. |
 | `backend` | The schema's language, unless the text names another. |

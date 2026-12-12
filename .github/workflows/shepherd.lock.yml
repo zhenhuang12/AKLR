@@ -483,14 +483,14 @@ jobs:
                 "memory_gi": 64,
                 "shared_memory_gi": 16,
                 "ephemeral_storage_gi": 36,
-                "timeout_minutes": 540
+                "timeout_minutes": 360
               },
               "limits": {
                 "cpu": {"min": 4, "max": 32},
                 "memory_gi": {"min": 32, "max": 256},
                 "shared_memory_gi": {"min": 8, "max": 64},
                 "ephemeral_storage_gi": {"min": 20, "max": 128},
-                "timeout_minutes": {"min": 30, "max": 600}
+                "timeout_minutes": {"min": 30, "max": 360}
               }
             }
             ```

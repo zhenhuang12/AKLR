@@ -385,9 +385,10 @@ def test_primus_safe_is_read_through_its_mcp_server_with_its_reading_tools_alone
         "memory_gi": 64,
         "shared_memory_gi": 16,
         "ephemeral_storage_gi": 36,
-        "timeout_minutes": 540,
+        "timeout_minutes": 360,
     }
-    for size, (low, high) in {"cpu": (4, 32), "timeout_minutes": (30, 600)}.items():
+    # SaFE refuses a pod longer than 6 hours in these workspaces without the long-runtime grant.
+    for size, (low, high) in {"cpu": (4, 32), "timeout_minutes": (30, 360)}.items():
         assert runner["limits"][size] == {"min": low, "max": high}, size
     assert runner["max_concurrent"] == 32
     assert runner["allowed_workspaces"] == ["crusoe-hyperloom-dev", "crusoe-primus-turbo-dev"]

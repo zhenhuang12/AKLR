@@ -21,7 +21,7 @@ are not its to give.
 | `runner.allowed_workspaces` | The agent picks one per run from what Primus-SaFE's MCP tools show free; `provision` refuses any other. |
 | `runner.defaults`, `runner.limits` | The pod's sizes when the call gives none, and the ranges a call's sizes stay within. Every pod has one GPU, which is not a setting. |
 | `runner.defaults.ephemeral_storage_gi` | What the campaign writes in the pod (its clones, its environment, its caches), not the image. |
-| `runner.defaults.timeout_minutes` | SaFE's time limit of a pod: at least `campaign.timeout_minutes`, the job's 20 minutes more and the time the runner takes to start, and at least `limits.loop_hours.max` and 90 minutes more. A test holds both. |
+| `runner.defaults.timeout_minutes` | SaFE's time limit of a pod: at least `campaign.timeout_minutes`, the job's 20 minutes more and the time the runner takes to start, and at least `limits.loop_hours.max` and 90 minutes more. It and `runner.limits.timeout_minutes.max` are 360: SaFE refuses a longer timeout in the allowed workspaces without the long-runtime grant. A test holds all three. |
 | `runner.max_concurrent` | The most shepherd pods not yet ended, over every allowed workspace; `provision` refuses a run past it. |
 | `campaign.timeout_minutes` | The job `execute`'s own limit in `run-on-safe.yml` is 20 minutes more. |
 | `runtime` | The baseline AITER is `stack.json`'s at the campaign's main commit. |

@@ -47,14 +47,14 @@ RESOURCES = {
         "memory_gi": 64,
         "shared_memory_gi": 16,
         "ephemeral_storage_gi": 36,
-        "timeout_minutes": 540,
+        "timeout_minutes": 360,
     },
     "limits": {
         "cpu": {"min": 4, "max": 32},
         "memory_gi": {"min": 32, "max": 256},
         "shared_memory_gi": {"min": 8, "max": 64},
         "ephemeral_storage_gi": {"min": 20, "max": 128},
-        "timeout_minutes": {"min": 30, "max": 600},
+        "timeout_minutes": {"min": 30, "max": 360},
     },
 }
 
@@ -280,7 +280,7 @@ def test_a_provision_registers_a_runner_and_starts_the_runs_pod_with_it(
                 "ephemeralStorage": "36Gi",
             }
         ],
-        "timeout": 540 * 60,
+        "timeout": 360 * 60,
     }
     for call in fake.calls:
         to_safe = call["url"].startswith(SAFE)
@@ -296,7 +296,7 @@ def test_a_provision_registers_a_runner_and_starts_the_runs_pod_with_it(
         "memory_gi": 64,
         "shared_memory_gi": 16,
         "ephemeral_storage_gi": 36,
-        "timeout_minutes": 540,
+        "timeout_minutes": 360,
     }
 
 
@@ -312,7 +312,7 @@ def test_a_provision_registers_a_runner_and_starts_the_runs_pod_with_it(
 def test_the_pod_is_sized_as_the_inputs_give_and_by_the_defaults_for_what_they_omit(
     launcher, fake, capsys, tmp_path, stack, sizes
 ):
-    given = inputs(workspace=WORKSPACES[1], timeout_minutes="600", **sizes)
+    given = inputs(workspace=WORKSPACES[1], timeout_minutes="300", **sizes)
     code, said, err, _ = provision(launcher, capsys, tmp_path, stack, given)
     assert code == 0, err
     (started,) = fake.sent("POST", "/api/v1/workloads")
@@ -327,7 +327,7 @@ def test_the_pod_is_sized_as_the_inputs_give_and_by_the_defaults_for_what_they_o
             "ephemeralStorage": "36Gi",
         }
     ]
-    assert started["body"]["timeout"] == 600 * 60
+    assert started["body"]["timeout"] == 300 * 60
 
 
 @pytest.mark.parametrize(
@@ -340,7 +340,7 @@ def test_the_pod_is_sized_as_the_inputs_give_and_by_the_defaults_for_what_they_o
         ({"cpu": 3}, "cpu 3 is outside limits.cpu, 4 to 32"),
         ({"cpu": 33}, "cpu 33 is outside limits.cpu, 4 to 32"),
         ({"memory_gi": -64}, "memory_gi -64 is outside limits.memory_gi, 32 to 256"),
-        ({"timeout_minutes": 601}, "timeout_minutes 601 is outside limits.timeout_minutes, 30 to 600"),
+        ({"timeout_minutes": 361}, "timeout_minutes 361 is outside limits.timeout_minutes, 30 to 360"),
         ({"cpu": True}, "cpu True is not a whole number"),
         ({"cpu": 12.5}, "cpu 12.5 is not a whole number"),
         ({"cpu": "twelve"}, "cpu 'twelve' is not a whole number"),

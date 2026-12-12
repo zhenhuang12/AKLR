@@ -170,7 +170,7 @@ jobs:
     environment:
       name: shepherd
       deployment: false
-    timeout-minutes: 500
+    timeout-minutes: 320
     permissions:
       contents: read
       issues: read

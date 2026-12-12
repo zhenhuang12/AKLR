@@ -11,13 +11,15 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
+import yaml
 
-SHEPHERD = Path(__file__).resolve().parents[2] / "automations/shepherd"
+REPO = Path(__file__).resolve().parents[3]
+SHEPHERD = REPO / "harness/automations/shepherd"
 SCRIPT = SHEPHERD / "optimize-and-deliver-kernels/campaign.py"
 SCHEMA = "aklr/plugins/aiter/provider/gemm/impls/flydsl/name/abc.json"
 TOKEN = "github-token"
 CONFIG = {
-    "campaign": {"timeout_minutes": 480},
+    "campaign": {"timeout_minutes": 300},
     "runtime": {
         "hyperloom_sha": "f" * 40,
         "claude_version": "2.1.317",
@@ -27,7 +29,7 @@ CONFIG = {
     "limits": {
         "campaigns_per_request": 2,
         "campaigns_per_gpu": {"default": 1, "max": 4},
-        "loop_hours": {"min": 1.5, "max": 6, "default": 2},
+        "loop_hours": {"min": 1.5, "max": 4, "default": 2},
     },
     "results": {"created_within_hours": 72, "artifact_max_mb": 1},
 }
@@ -271,7 +273,7 @@ def test_check_writes_the_spec_and_the_containers_environment_from_the_configura
     assert (tmp_path / "out/container.env").read_text().splitlines() == [
         f"MAIN_SHA={head.strip()}",
         "REPOSITORY=r/r",
-        "TIMEOUT_MINUTES=480",
+        "TIMEOUT_MINUTES=300",
         "HYPERLOOM_SHA=" + "f" * 40,
         "CLAUDE_VERSION=2.1.317",
         "EFFORT=high",
@@ -325,7 +327,7 @@ def test_one_of_several_campaigns_reads_its_schema_on_its_own_branch(fake, repo,
 
 @pytest.mark.parametrize(
     "sizes",
-    [{}, {"workspace": "ws-b", "cpu": 16, "memory_gi": 128, "timeout_minutes": 600},
+    [{}, {"workspace": "ws-b", "cpu": 16, "memory_gi": 128, "timeout_minutes": 360},
      {"cpu": "16", "shared_memory_gi": None, "ephemeral_storage_gi": 40.0}],
     ids=["defaults", "numbers", "text-and-null"],
 )  # fmt: skip
@@ -368,10 +370,10 @@ def test_a_page_without_its_json_block_is_not_a_configuration(fake, repo, tmp_pa
 @pytest.mark.parametrize(
     ("targets", "timeout", "reason"),
     [
-        ([a_target(loop_hours=6)], "449", "timeout_minutes 449 is under the longest loop_hours, 6, plus 90 minutes"),
+        ([a_target(loop_hours=4)], "329", "timeout_minutes 329 is under the longest loop_hours, 4, plus 90 minutes"),
         ([a_target()], 209, "timeout_minutes 209 is under the longest loop_hours, 2, plus 90 minutes"),
-        ([a_target(points=[{"m": 1}], loop_hours=1.5), a_target(points=[{"m": 2}], loop_hours=5)], 389.5,
-         "timeout_minutes 389.5 is under the longest loop_hours, 5, plus 90 minutes"),
+        ([a_target(points=[{"m": 1}], loop_hours=1.5), a_target(points=[{"m": 2}], loop_hours=3.5)], 299.5,
+         "timeout_minutes 299.5 is under the longest loop_hours, 3.5, plus 90 minutes"),
         ([a_target()], "soon", "input 'timeout_minutes' 'soon' is not a number"),
         ([a_target()], float("nan"), "input 'timeout_minutes' nan is not a number"),
     ],
@@ -384,12 +386,12 @@ def test_a_pod_timeout_given_that_does_not_cover_the_longest_loop_and_90_minutes
 
 
 @pytest.mark.parametrize(
-    "timeout", ["450", 450, 600, "", None], ids=["text", "number", "more", "empty", "null"]
+    "timeout", ["330", 330, 360, "", None], ids=["text", "number", "more", "empty", "null"]
 )
 def test_a_pod_timeout_that_covers_the_longest_loop_or_is_left_to_its_default_is_accepted(
     fake, repo, tmp_path, timeout
 ):
-    given = inputs(a_target(loop_hours=6), timeout_minutes=timeout)
+    given = inputs(a_target(loop_hours=4), timeout_minutes=timeout)
     done = run(fake, repo, "check", tmp_path / "out", given)
     assert done.returncode == 0, done.stdout + done.stderr
 
@@ -457,7 +459,7 @@ def test_a_backend_or_model_that_is_an_option_or_holds_shell_is_refused(fake, re
     ]
 
 
-@pytest.mark.parametrize("hours", [1, 7, float("nan"), "soon", True])
+@pytest.mark.parametrize("hours", [1, 5, float("nan"), "soon", True])
 def test_loop_hours_outside_the_range_are_refused(fake, repo, tmp_path, hours):
     assert "loop_hours" in refused(fake, repo, tmp_path, a_target(loop_hours=hours))[0]
 
@@ -586,7 +588,7 @@ def test_the_cpus_a_check_counts_are_its_affinity_capped_by_its_cgroups_quota(
         (several(a_target(), a_target(schema="README.md")), "targets[1] schema 'README.md' is not a schema file on main"),
         (several(a_target(mode="fast", points=[{"m": 1}])), "targets[0] mode 'fast' is not one of ['new', 'reoptimize']"),
         (several(a_target(loop_hours="2", points=[{"m": 1}])), "targets[0] loop_hours '2' is not a number"),
-        (several(a_target(loop_hours=9, points=[{"m": 1}])), "targets[0] loop_hours 9 is outside limits.loop_hours, 1.5 to 6"),
+        (several(a_target(loop_hours=9, points=[{"m": 1}])), "targets[0] loop_hours 9 is outside limits.loop_hours, 1.5 to 4"),
         (several(a_target(backend=["-x"], points=[{"m": 1}])), "targets[0] backend is not a string"),
         (several(a_target(model="other", points=[{"m": 1}])), "targets[0] has 'model', which is not a campaign's"),
         (several(a_target(start_from="shepherd/6-abc")), "targets[0] start_from 'shepherd/6-abc' is not a branch shepherd/5-<slug>"),
@@ -758,6 +760,13 @@ def test_the_shepherds_configuration_has_every_key_the_scripts_read():
     # A pod of the default size outlives its campaign, with time for the runtime's install and the upload.
     section = RESOURCES.read_text().split("\n## Resource configuration\n", 1)[1].split("\n## ", 1)[0]
     pod = json.loads(section.split("```json\n", 1)[1].split("\n```", 1)[0])
-    assert config["campaign"]["timeout_minutes"] + 20 + 40 <= pod["defaults"]["timeout_minutes"]
+    # SaFE gives these workspaces' pods 6 hours at most without the long-runtime grant, so no pod asks more.
+    assert pod["defaults"]["timeout_minutes"] == pod["limits"]["timeout_minutes"]["max"] == 360
+    # The campaign stops first, its job 20 minutes later, and the pod 40 minutes after that.
+    workflow = yaml.safe_load((REPO / ".github/workflows/run-on-safe.yml").read_text())
+    execute = workflow["jobs"]["execute"]["timeout-minutes"]
+    assert (config["campaign"]["timeout_minutes"], execute) == (300, 320)
+    assert config["campaign"]["timeout_minutes"] + 20 == execute == pod["defaults"]["timeout_minutes"] - 40
     # A pod left to its default timeout covers the longest loop a campaign may ask for and 90 minutes more.
+    assert config["limits"]["loop_hours"]["max"] == 4
     assert config["limits"]["loop_hours"]["max"] * 60 + 90 <= pod["defaults"]["timeout_minutes"]
