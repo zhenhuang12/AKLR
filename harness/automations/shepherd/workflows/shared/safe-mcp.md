@@ -13,7 +13,6 @@ mcp-servers:
       - node_list
       - node_status
       - workload_list
-      - workload_get
       - workload_events
       - workload_logs
       - workload_pod_containers
@@ -24,7 +23,7 @@ mcp-servers:
 
 The `primus-safe` tools read Primus-SaFE; they change nothing there. Use `workspace_list`,
 `workspace_get`, `flavor_list`, `flavor_avail`, `node_list` and `node_status` for the free MI355X GPUs and
-the nodes of a workspace, and `workload_list` and `workload_get` for its workloads and their phases.
+the nodes of a workspace, and `workload_list` for its workloads and their phases.
 A shepherd pod is the workload whose `displayName` is exactly `shepherd-<run id>-<attempt>`, for one
 attempt of a run of `run-on-safe`; its page is
 `https://global.primus-safe.amd.com/training/detail?id=<workload id>`.

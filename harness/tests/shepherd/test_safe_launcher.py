@@ -1,4 +1,5 @@
 import base64
+import datetime
 import importlib.util
 import json
 import os
@@ -18,6 +19,7 @@ CONFIG = SHEPHERD / "workflows/shared/safe-mcp.md"
 IMAGE = "registry.example/aiter@sha256:" + "a" * 64
 TOKEN, KEY = "ghs_github-token-value", "safe-api-key-value"
 REGISTRATION = "ZW5jb2RlZC1qaXQtY29uZmln+/=="
+STORED = base64.b64encode(REGISTRATION.encode()).decode()
 GITHUB = "https://api.github.example"
 SAFE = "https://global.primus-safe.amd.com/api/v1"
 WORKSPACES = ["crusoe-hyperloom-dev", "crusoe-primus-turbo-dev"]
@@ -88,10 +90,23 @@ class Fake:
     def __init__(self):
         self.calls = []
         self.listed = {workspace: [] for workspace in WORKSPACES}
-        self.workload = {"displayName": f"shepherd-{RUN_ID}-2", "workspaceId": WORKSPACES[0]}
+        self.workload = {
+            "displayName": f"shepherd-{RUN_ID}-2",
+            "workspaceId": WORKSPACES[0],
+            "phase": "Pending",
+            "creationTime": "2020-01-01T00:00:00",
+            "startTime": "",
+            "pods": [],
+        }
         self.run = {"id": int(RUN_ID), "path": WORKFLOW, "run_attempt": 2, "status": "in_progress"}
+        self.jobs = [
+            {"name": "provision", "status": "completed", "conclusion": "success", "runner_name": "r"},
+            {"name": "execute", "status": "queued", "conclusion": None, "runner_name": None},
+        ]
+        self.cancel_ends_run = True
         self.answers = {}
         self.made = 0
+        self.secret = None
 
     def __call__(self, method, url, headers, body):
         parts = urlsplit(url)
@@ -115,6 +130,9 @@ class Fake:
             return 200, json.dumps({"totalCount": len(items), "items": page}).encode()
         if method == "POST" and path.endswith("/actions/runners/generate-jitconfig"):
             return 201, json.dumps({"runner": {"id": 7}, "encoded_jit_config": REGISTRATION}).encode()
+        if method == "POST" and path == "/api/v1/secrets":
+            named = "{name}" if self.secret is None else self.secret
+            return 200, json.dumps({"secretId": named.format(name=self.calls[-1]["body"]["name"])}).encode()
         if method == "POST" and path == "/api/v1/workloads":
             self.made += 1
             return 200, json.dumps({"workloadId": f"w-{self.made}"}).encode()
@@ -122,9 +140,13 @@ class Fake:
             return 204, b""
         if method == "GET" and path.startswith("/api/v1/workloads/"):
             return 200, json.dumps(self.workload).encode()
+        if method == "GET" and path.endswith("/jobs"):
+            return 200, json.dumps({"total_count": len(self.jobs), "jobs": self.jobs}).encode()
         if method == "GET" and "/actions/runs/" in path:
             return 200, json.dumps(self.run).encode()
         if method == "POST" and path.endswith("/cancel"):
+            if self.cancel_ends_run:
+                self.run = {**self.run, "status": "completed", "conclusion": "cancelled"}
             return 202, b"{}"
         raise AssertionError(f"unexpected {method} {path}")
 
@@ -190,7 +212,7 @@ def provision(launcher, capsys, tmp_path, stack, given=None, config=None, **env)
     ]
     code = launcher.main(argv, environ)
     printed = capsys.readouterr()
-    for secret in (TOKEN, KEY, REGISTRATION):
+    for secret in (TOKEN, KEY, REGISTRATION, STORED):
         assert secret not in printed.out + printed.err + output.read_text()
     said = json.loads(printed.out) if printed.out.strip() else None
     return code, said, printed.err, output.read_text()
@@ -218,6 +240,7 @@ def test_a_provision_registers_a_runner_and_starts_the_runs_pod_with_it(
         "GET /api/v1/workloads",
         "GET /api/v1/workloads",
         "POST /actions/runners/generate-jitconfig",
+        "POST /api/v1/secrets",
         "POST /api/v1/workloads",
     ]
     (registered,) = fake.sent("POST", "generate-jitconfig")
@@ -226,16 +249,24 @@ def test_a_provision_registers_a_runner_and_starts_the_runs_pod_with_it(
     assert len(nonce) == 12 and int(nonce, 16) >= 0
     assert registered["body"] == {"name": label, "runner_group_id": 1, "labels": [label]}
     assert registered["url"] == f"{GITHUB}/repos/r/r/actions/runners/generate-jitconfig"
+    (stored,) = fake.sent("POST", "/api/v1/secrets")
+    assert stored["body"] == {
+        "name": label,
+        "type": "general",
+        "workspaceIds": [WORKSPACES[0]],
+        "params": [{"jitconfig": STORED}],
+    }
     (started,) = fake.sent("POST", "/api/v1/workloads")
     pod = started["body"]
     entry = base64.b64decode(pod.pop("entryPoints")[0]).decode()
-    assert entry == f"REGISTRATION='{REGISTRATION}'\n" + RUNNER_SCRIPT.read_text()
+    assert entry == f"JIT_FILE='/etc/secrets/{label}/jitconfig'\n" + RUNNER_SCRIPT.read_text()
     assert pod == {
         "displayName": f"shepherd-{RUN_ID}-2",
         "description": f"run {RUN_ID} attempt 2 of run-on-safe.yml, on runner {label}",
         "workspaceId": WORKSPACES[0],
         "groupVersionKind": {"kind": "PyTorchJob", "version": "v1"},
         "images": [IMAGE],
+        "secrets": [{"id": label, "type": "general"}],
         "resources": [
             {
                 "replica": 1,
@@ -251,10 +282,11 @@ def test_a_provision_registers_a_runner_and_starts_the_runs_pod_with_it(
     for call in fake.calls:
         to_safe = call["url"].startswith(SAFE)
         assert call["headers"]["Authorization"] == f"Bearer {KEY if to_safe else TOKEN}"
-    assert output == f"runner_label={label}\nworkload_id=w-1\n"
+    assert output == f"runner_label={label}\nworkload_id=w-1\nsecret_id={label}\n"
     assert said == {
         "runner_label": label,
         "workload_id": "w-1",
+        "secret_id": label,
         "workload_name": f"shepherd-{RUN_ID}-2",
         "workspace": WORKSPACES[0],
         "cpu": 12,
@@ -359,6 +391,7 @@ def test_the_pods_that_run_are_counted_in_every_workspace_up_to_max_concurrent(
         WORKSPACES[1]: [
             {"displayName": "shepherd-14-1", "phase": "Pending"},
             {"displayName": "shepherd-15-1", "phase": "Stopped"},
+            {"displayName": "shepherd-18-1", "phase": "Evicted"},
             {"displayName": "shepherd-x-1", "phase": "Pending"},
             {"displayName": "my-shepherd-16-1", "phase": "Pending"},
         ],
@@ -466,13 +499,50 @@ def test_a_registration_that_is_not_base64_reaches_no_pod_and_its_runner_is_remo
 
 
 def test_a_pod_safe_does_not_start_removes_its_runner(launcher, fake, capsys, tmp_path, stack):
-    echoed = {"message": f"refused {REGISTRATION} with {KEY} and {TOKEN}"}
+    echoed = {"message": f"refused {REGISTRATION} and {STORED} with {KEY} and {TOKEN}"}
     fake.answers[("POST", "/api/v1/workloads")] = (500, echoed)
     code, _, err, output = provision(launcher, capsys, tmp_path, stack)
     assert code == 1 and output == ""
     assert err.startswith("safe_launcher.py: refused: POST /api/v1/workloads: 500 ")
     assert err.strip().endswith("; removed runner 7") and "***" in err
-    assert fake.steps()[-2:] == ["POST /api/v1/workloads", "DELETE /actions/runners/7"]
+    label = fake.sent("POST", "generate-jitconfig")[0]["body"]["name"]
+    assert fake.steps()[-3:] == [
+        "POST /api/v1/workloads",
+        f"DELETE /api/v1/secrets/{label}",
+        "DELETE /actions/runners/7",
+    ]
+
+
+@pytest.mark.parametrize("step", ["generate-jitconfig", "/api/v1/secrets"])
+def test_a_credential_call_that_fails_says_only_its_status(launcher, fake, capsys, tmp_path, stack, step):
+    fake.answers[("POST", step)] = (500, {"message": "echoed credential material"})
+    code, _, err, output = provision(launcher, capsys, tmp_path, stack)
+    assert code == 1 and output == "" and "echoed" not in err
+    assert f"{step}: 500" in err
+    assert not fake.sent("POST", "/api/v1/workloads")
+
+
+@pytest.mark.parametrize(
+    "secret_id",
+    ["", "other-secret", "shepherd-jit-000000000000", "../secrets", "SHEPHERD-JIT-x", "x" * 64],
+    ids=["empty", "other", "other-nonce", "path", "upper", "long"],
+)
+def test_a_secret_safe_names_wrongly_reaches_no_pod_and_its_runner_is_removed(
+    launcher, fake, capsys, tmp_path, stack, secret_id
+):
+    fake.secret = secret_id
+    code, _, err, output = provision(launcher, capsys, tmp_path, stack)
+    assert code == 1 and output == "" and "SaFE named no secret id" in err
+    assert err.strip().endswith("; removed runner 7")
+    assert not fake.sent("POST", "/api/v1/workloads") and not fake.sent("DELETE", "/api/v1/secrets")
+
+
+def test_a_secret_id_may_carry_a_suffix_safe_gives_it(launcher, fake, capsys, tmp_path, stack):
+    fake.secret = "{name}-x7k2p"
+    code, said, err, output = provision(launcher, capsys, tmp_path, stack)
+    assert code == 0, err
+    assert said["secret_id"] == said["runner_label"] + "-x7k2p"
+    assert output.endswith(f"secret_id={said['runner_label']}-x7k2p\n")
 
 
 @pytest.mark.parametrize(
@@ -495,8 +565,13 @@ def test_outputs_that_cannot_be_written_remove_the_pod_and_the_runner(
 ):
     code, _, err, _ = provision(launcher, capsys, tmp_path, stack, GITHUB_OUTPUT=str(tmp_path / "no/such"))
     assert code == 1 and "could not write the outputs" in err
-    assert err.strip().endswith("; removed workload w-1; removed runner 7")
-    assert fake.steps()[-2:] == ["DELETE /api/v1/workloads/w-1", "DELETE /actions/runners/7"]
+    label = fake.sent("POST", "generate-jitconfig")[0]["body"]["name"]
+    assert err.strip().endswith(f"; removed workload w-1; removed secret {label}; removed runner 7")
+    assert fake.steps()[-3:] == [
+        "DELETE /api/v1/workloads/w-1",
+        f"DELETE /api/v1/secrets/{label}",
+        "DELETE /actions/runners/7",
+    ]
 
 
 def test_what_could_not_be_undone_is_said(launcher, fake, capsys, tmp_path, stack):
@@ -520,47 +595,207 @@ def a_cancel(**more):
     return {"type": "cancel_safe_workload", "workload_id": "w-9", "run_id": RUN_ID, "attempt": "2", **more}
 
 
-def test_a_cancel_deletes_the_runs_pod_and_cancels_that_attempt(launcher, fake, capsys, tmp_path):
+ONE_CANCEL = [
+    "GET /api/v1/workloads/w-9",
+    f"GET /actions/runs/{RUN_ID}",
+    f"GET /actions/runs/{RUN_ID}/attempts/2/jobs",
+    f"POST /actions/runs/{RUN_ID}/cancel",
+    f"GET /actions/runs/{RUN_ID}",
+    f"GET /actions/runs/{RUN_ID}/attempts/2/jobs",
+    "GET /api/v1/workloads/w-9",
+    "DELETE /api/v1/workloads/w-9",
+]
+
+
+def hours_ago(hours):
+    when = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)
+    return when.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def test_a_cancel_cancels_the_attempt_and_deletes_its_pod_once_the_run_has_ended(
+    launcher, fake, capsys, tmp_path
+):
     calls = [a_cancel(reason="Pending 7 hours"), {**a_cancel(), "type": "cancel-safe-workload"}]
-    code, said, _ = cancel(launcher, capsys, tmp_path, calls + [{"type": "noop"}])
+    code, said, _ = cancel(launcher, capsys, tmp_path, calls[:1] + [{"type": "noop"}])
     assert code == 0 and said["refused"] == []
-    assert (
-        fake.steps()
-        == [
-            "GET /api/v1/workloads/w-9",
-            f"GET /actions/runs/{RUN_ID}",
-            "DELETE /api/v1/workloads/w-9",
-            f"POST /actions/runs/{RUN_ID}/cancel",
-        ]
-        * 2
-    )
-    assert said["cancelled"][0] == {
-        "workload_id": "w-9",
-        "name": f"shepherd-{RUN_ID}-2",
-        "workspace": WORKSPACES[0],
-        "run_id": RUN_ID,
-        "attempt": 2,
-        "run": "cancelled",
-    }
+    assert fake.steps() == ONE_CANCEL
+    listed = fake.sent("GET", "/jobs")[0]
+    assert parse_qs(urlsplit(listed["url"]).query) == {"per_page": ["100"]}
+    assert said["cancelled"] == [
+        {
+            "workload_id": "w-9",
+            "name": f"shepherd-{RUN_ID}-2",
+            "workspace": WORKSPACES[0],
+            "run_id": RUN_ID,
+            "attempt": 2,
+            "run": "cancelled",
+        }
+    ]
+    fake.calls.clear()
+    code, said, _ = cancel(launcher, capsys, tmp_path, calls[1:])
+    assert code == 0 and said["cancelled"][0]["run"] == "had ended"
+    assert not fake.sent("POST", "/cancel") and len(fake.sent("DELETE")) == 1
 
 
 @pytest.mark.parametrize(
-    ("run", "answer", "said"),
+    "workload",
     [
-        ({"status": "completed"}, None, "had ended"),
-        ({"run_attempt": 3}, None, "a later attempt runs"),
-        ({}, (409, {"message": "Cannot cancel a workflow run that is completed."}), "had ended"),
+        {"phase": "Pending", "creationTime": hours_ago(6.1)},
+        {"phase": "Pending", "creationTime": "2020-01-01T00:00:00Z"},
+        {"phase": "Pending", "creationTime": hours_ago(6.1) + "+00:00"},
+        {"phase": "Failed", "creationTime": hours_ago(0.1), "startTime": hours_ago(0.05)},
+        {"phase": "Evicted", "startTime": hours_ago(1)},
     ],
-    ids=["completed", "later-attempt", "conflict"],
+    ids=["pending-6h-short", "pending-z", "pending-offset", "failed", "evicted"],
 )
-def test_a_cancel_cancels_no_attempt_but_the_pods(launcher, fake, capsys, tmp_path, run, answer, said):
+def test_a_pod_pending_6_hours_failed_or_evicted_may_be_cancelled(launcher, fake, capsys, tmp_path, workload):
+    fake.workload = {**fake.workload, **workload}
+    code, said, _ = cancel(launcher, capsys, tmp_path, [a_cancel()])
+    assert code == 0 and said["refused"] == []
+    assert fake.steps() == ONE_CANCEL
+
+
+@pytest.mark.parametrize(
+    ("workload", "why"),
+    [
+        ({"phase": "Pending", "creationTime": hours_ago(5.9)}, "Pending for less than 6 hours"),
+        ({"phase": "Pending", "creationTime": hours_ago(7) + "-02:00"}, "Pending for less than 6 hours"),
+        ({"phase": "Pending", "startTime": hours_ago(7)}, "started"),
+        ({"phase": "Pending", "creationTime": "yesterday"}, "no creationTime"),
+        ({"phase": "Pending", "creationTime": None}, "no creationTime"),
+        ({"phase": "Running"}, "is Running"),
+        ({"phase": "Running", "pods": [{"phase": "Failed", "failedMessage": "Evicted"}]}, "is Running"),
+        ({"phase": "NotReady"}, "is NotReady"),
+        ({"phase": "Succeeded"}, "is Succeeded"),
+        ({"phase": "Stopped"}, "is Stopped"),
+    ],
+    ids=lambda value: None,
+)
+def test_a_pod_that_is_not_stuck_or_failed_is_not_cancelled(launcher, fake, capsys, tmp_path, workload, why):
+    fake.workload = {**fake.workload, **workload}
+    code, said, _ = cancel(launcher, capsys, tmp_path, [a_cancel()])
+    assert code == 1 and said["cancelled"] == [] and why in said["refused"][0]["reason"]
+    assert not fake.sent("DELETE") and not fake.sent("POST")
+
+
+@pytest.mark.parametrize(
+    "jobs",
+    [
+        [{"name": "execute", "status": "in_progress", "conclusion": None, "runner_name": "shepherd-jit-x"}],
+        [{"name": "execute", "status": "completed", "conclusion": "failure", "runner_name": "x"}],
+        [{"name": "execute", "status": "queued", "conclusion": None, "runner_name": "shepherd-jit-x"}],
+        [{"name": "execute", "status": "queued", "conclusion": None, "runner_id": 5}],
+        [{"name": "execute", "status": "queued", "steps": [{"status": "in_progress"}]}],
+        [{"name": "provision", "status": "completed", "conclusion": "success", "runner_name": "r"}],
+        [{"name": "execute", "status": "queued"}, {"name": "execute", "status": "queued"}],
+    ],
+    ids=["running", "ran", "taken", "runner-id", "stepped", "missing", "twice"],
+)
+def test_an_attempt_whose_campaign_started_or_is_unknown_is_not_cancelled(
+    launcher, fake, capsys, tmp_path, jobs
+):
+    fake.jobs = jobs
+    code, said, _ = cancel(launcher, capsys, tmp_path, [a_cancel()])
+    assert code == 1 and said["cancelled"] == []
+    assert "execute" in said["refused"][0]["reason"]
+    assert not fake.sent("DELETE") and not fake.sent("POST")
+
+
+def test_a_list_of_jobs_that_is_not_whole_cancels_nothing(launcher, fake, capsys, tmp_path):
+    fake.answers[("GET", "/jobs")] = (200, {"total_count": 9, "jobs": fake.jobs})
+    code, said, _ = cancel(launcher, capsys, tmp_path, [a_cancel()])
+    assert code == 1 and "not a whole list of jobs" in said["refused"][0]["reason"]
+    assert not fake.sent("DELETE") and not fake.sent("POST")
+
+
+def test_an_unstarted_campaign_cancelled_before_it_ran_may_have_its_pod_deleted(
+    launcher, fake, capsys, tmp_path
+):
+    fake.run = {**fake.run, "status": "completed", "conclusion": "cancelled"}
+    fake.jobs = [{"name": "execute", "status": "completed", "conclusion": "cancelled", "runner_name": None}]
+    code, said, _ = cancel(launcher, capsys, tmp_path, [a_cancel()])
+    assert code == 0 and said["cancelled"][0]["run"] == "had ended"
+    assert not fake.sent("POST") and len(fake.sent("DELETE", "/api/v1/workloads/w-9")) == 1
+
+
+@pytest.mark.parametrize(
+    ("run", "reason"),
+    [
+        ({"run_attempt": 3}, f"run {RUN_ID} has attempt 3 as its latest, not 2"),
+        ({"status": "completed", "conclusion": "failure"}, f"run {RUN_ID} ended 'failure', not cancelled"),
+    ],
+    ids=["later-attempt", "ended-otherwise"],
+)
+def test_a_run_that_has_moved_on_or_ended_otherwise_keeps_its_pod(
+    launcher, fake, capsys, tmp_path, run, reason
+):
     fake.run = {**fake.run, **run}
-    if answer:
-        fake.answers[("POST", "/cancel")] = answer
-    code, done, _ = cancel(launcher, capsys, tmp_path, [a_cancel()])
-    assert code == 0 and done["cancelled"][0]["run"] == said
+    if run.get("status") == "completed":
+        fake.jobs[1] = {**fake.jobs[1], "status": "completed", "conclusion": "cancelled"}
+    code, said, _ = cancel(launcher, capsys, tmp_path, [a_cancel()])
+    assert code == 1 and said["refused"][0]["reason"] == reason
+    assert not fake.sent("POST") and not fake.sent("DELETE")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [(202, {}), (409, {"message": "Cannot cancel a workflow run that is completed."})],
+    ids=["accepted", "conflict"],
+)
+def test_a_run_not_yet_ended_after_its_cancel_keeps_its_pod_until_a_later_pass(
+    launcher, fake, capsys, tmp_path, answer
+):
+    fake.cancel_ends_run = False
+    fake.answers[("POST", "/cancel")] = answer
+    code, said, _ = cancel(launcher, capsys, tmp_path, [a_cancel()])
+    assert code == 1 and said["cancelled"] == []
+    assert "has not ended yet" in said["refused"][0]["reason"]
+    assert not fake.sent("DELETE")
+    del fake.answers[("POST", "/cancel")]
+    fake.run = {**fake.run, "status": "completed", "conclusion": "cancelled"}
+    fake.jobs[1] = {**fake.jobs[1], "status": "completed", "conclusion": "cancelled"}
+    fake.calls.clear()
+    code, said, _ = cancel(launcher, capsys, tmp_path, [a_cancel()])
+    assert code == 0 and said["cancelled"][0]["run"] == "had ended"
     assert len(fake.sent("DELETE", "/api/v1/workloads/w-9")) == 1
-    assert len(fake.sent("POST", "/cancel")) == (1 if answer else 0)
+
+
+@pytest.mark.parametrize(
+    ("after", "reason"),
+    [
+        ({"run": {"path": ".github/workflows/other.yml"}}, f"run {RUN_ID} is not a run of run-on-safe.yml"),
+        ({"run": {"run_attempt": 3}}, "has attempt 3 as its latest, not 2"),
+        ({"run": {"conclusion": "success"}}, "ended 'success', not cancelled"),
+        ({"jobs": {"runner_name": "shepherd-jit-x"}}, "its job execute has started"),
+        ({"workload": {"displayName": f"shepherd-{RUN_ID}-3"}}, "not shepherd-"),
+        ({"workload": {"workspaceId": WORKSPACES[1]}}, f"moved to '{WORKSPACES[1]}'"),
+        ({"workload": {"workspaceId": "elsewhere"}}, "not one of allowed_workspaces"),
+        ({"workload": {"phase": "Running", "startTime": hours_ago(0)}}, "is Running"),
+    ],
+    ids=["run", "new-attempt", "not-cancelled", "taken", "name", "moved", "workspace", "started"],
+)
+def test_what_changed_while_the_run_was_cancelled_deletes_nothing(
+    launcher, fake, capsys, tmp_path, after, reason
+):
+    original = fake.answer
+
+    def answer(method, path, query):
+        if fake.sent("POST", "/cancel") and method == "GET":
+            fake.run = {**fake.run, **after.get("run", {})}
+            fake.workload = {**fake.workload, **after.get("workload", {})}
+            fake.jobs[1] = {**fake.jobs[1], **after.get("jobs", {})}
+        return original(method, path, query)
+
+    fake.answer = answer
+    code, said, _ = cancel(launcher, capsys, tmp_path, [a_cancel()])
+    assert code == 1 and reason in said["refused"][0]["reason"]
+    assert len(fake.sent("POST", "/cancel")) == 1 and not fake.sent("DELETE")
+
+
+def test_one_refused_cancel_does_not_stop_the_others(launcher, fake, capsys, tmp_path):
+    code, said, _ = cancel(launcher, capsys, tmp_path, [a_cancel(attempt="x"), a_cancel()])
+    assert code == 1 and [entry["call"] for entry in said["refused"]] == [0]
+    assert len(said["cancelled"]) == 1 and len(fake.sent("DELETE")) == 1
 
 
 @pytest.mark.parametrize(
@@ -601,8 +836,8 @@ def test_a_cancel_cancels_no_attempt_but_the_pods(launcher, fake, capsys, tmp_pa
             f"run {RUN_ID} is not a run of run-on-safe.yml",
         ),
         ({}, None, {"id": 1}, f"run {RUN_ID} is not a run of run-on-safe.yml"),
-        ({}, None, {"run_attempt": 1}, f"run {RUN_ID} has no attempt 2"),
-        ({}, None, {"run_attempt": None}, f"run {RUN_ID} has no attempt 2"),
+        ({}, None, {"run_attempt": 1}, f"run {RUN_ID} has attempt 1 as its latest, not 2"),
+        ({}, None, {"run_attempt": None}, f"run {RUN_ID} has attempt None as its latest, not 2"),
     ],
     ids=lambda value: None,
 )
@@ -680,72 +915,6 @@ def test_the_resource_configuration_is_read_as_the_page_gives_it_with_safes_orig
         safe_config.read_resources(path)
 
 
-SERVER = "mcp-servers:\n  primus-safe:\n    type: http\n"
-
-
-@pytest.mark.parametrize(
-    "frontmatter",
-    [
-        "",
-        "# no frontmatter\n",
-        f"---\n{SERVER}    url: https://safe.example/mcp\n",
-        f"---\n{SERVER}    url: http://safe.example/mcp\n---\n",
-        f"---\n{SERVER}    url: https://user:pass@safe.example/mcp\n---\n",
-        f"---\n{SERVER}    url: https://safe.example:8443/mcp\n---\n",
-        f"---\n{SERVER}    url: https://safe.example/mcp?x=1\n---\n",
-        f"---\n{SERVER}    url: https://safe.example/mcp#x\n---\n",
-        f"---\n{SERVER}    url: https:///mcp\n---\n",
-        f"---\n{SERVER}    url: https://safe.example\\@evil.example/\n---\n",
-        f"---\n{SERVER}    url: 'https://safe.example/mcp\n---\n",
-        f"---\n{SERVER}    url: https://safe.example/mcp\n    url: https://evil.example/mcp\n---\n",
-        f"---\n{SERVER}    url: https://safe.example/mcp\n  other:\n    url: https://evil.example/\n---\n",
-        f"---\n{SERVER}    url: 'https://safe.example/mcp'\n---\n",
-        f"---\n{SERVER}    url: https://safe.example/mcp\n  primus-safe:\n    url: https://evil.example/\n---\n",
-        f"---\n{SERVER}    url: https://safe.example/mcp\nmcp-servers:\n  primus-safe:\n    url: https://e.x/\n---\n",
-        f"---\n{SERVER}    headers:\n      url: https://safe.example/mcp\n---\n",
-        f"---\n{SERVER}    url: >\n      https://safe.example/mcp\n---\n",
-        f"---\n{SERVER}    url: ${{{{ secrets.SAFE_URL }}}}\n---\n",
-        f"---\n{SERVER}\turl: https://safe.example/mcp\n---\n",
-        "---\nprimus-safe:\n  url: https://safe.example/mcp\n---\n",
-        "---\nmcp-servers: {primus-safe: {url: https://safe.example/mcp}}\n---\n",
-        "---\nmcp-servers:\n  primus-safe: {url: https://safe.example/mcp}\n---\n",
-        "---\nmcp-servers:\n  'primus-safe':\n    url: https://safe.example/mcp\n---\n",
-    ],
-    ids=[
-        "none",
-        "not-first",
-        "unclosed",
-        "http",
-        "userinfo",
-        "port",
-        "query",
-        "fragment",
-        "no-host",
-        "backslash",
-        "open-quote",
-        "two-urls",
-        "other-url",
-        "quoted",
-        "two-servers",
-        "two-maps",
-        "nested-url",
-        "folded",
-        "expression",
-        "tab",
-        "top-level",
-        "flow-map",
-        "flow-server",
-        "quoted-key",
-    ],
-)
-def test_a_frontmatter_that_does_not_name_one_https_origin_for_primus_safe_is_refused(
-    safe_config, tmp_path, frontmatter
-):
-    with pytest.raises(ValueError, match="primus-safe") as refused:
-        safe_config.read_resources(a_config(tmp_path, frontmatter))
-    assert "user:pass" not in str(refused.value)
-
-
 @pytest.mark.parametrize(
     ("change", "wrong"),
     [
@@ -786,11 +955,11 @@ def test_a_pod_runs_one_runner_as_the_image_has_it_and_asks_github_for_nothing_b
     assert "gh api" not in text and "api.github.com" not in text and "generate-jitconfig" not in text
     assert "docker" not in text and "env -i" not in text and "PATH=" not in text and "shared_nfs" not in text
     assert "sha256sum -c" in text and "tar --no-same-owner -xzf runner.tgz" in text
-    assert "RUNNER_ALLOW_RUNASROOT=1 ACTIONS_RUNNER_INPUT_JITCONFIG=${REGISTRATION:?} exec ./run.sh" in text
-    assert "--jitconfig" not in text and "safe_launcher.py" in text
+    assert "REGISTRATION" not in text and "--jitconfig" not in text and "safe_launcher.py" in text
 
 
-def test_one_runner_runs_with_the_registration_and_the_images_path(tmp_path):
+def a_runner_pack(tmp_path):
+    """A runner release whose run.sh writes what it was given, and the tools that fetch it."""
     pack = tmp_path / "pack"
     pack.mkdir()
     (pack / "run.sh").write_text(
@@ -806,10 +975,104 @@ def test_one_runner_runs_with_the_registration_and_the_images_path(tmp_path):
     (tools / "sha256sum").write_text("#!/bin/bash\ncat > /dev/null\n")
     for tool in tools.iterdir():
         tool.chmod(0o755)
+    return tools
+
+
+def a_mounted_secret(tmp_path, text="abc+/=\n"):
+    """A SaFE secret mounted as Kubernetes mounts one: every directory and file readable by anyone."""
+    secrets = tmp_path / "etc/secrets"
+    (secrets / "shepherd-jit-0123456789ab").mkdir(parents=True)
+    jit = secrets / "shepherd-jit-0123456789ab/jitconfig"
+    jit.write_text(text)
+    secrets.chmod(0o755)
+    return secrets, jit
+
+
+def run_runner(tmp_path, tools, jit):
     path = f"{tools}:/opt/venv/bin:{os.environ['PATH']}"
-    script = "REGISTRATION='abc+/='\n" + RUNNER_SCRIPT.read_text()
+    script = f"JIT_FILE='{jit}'\n" + RUNNER_SCRIPT.read_text()
     env = {**os.environ, "PATH": path, "TMPDIR": str(tmp_path)}
-    done = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True)
+    return subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True), path
+
+
+def test_one_runner_runs_with_the_registration_its_secret_holds_kept_to_root(tmp_path):
+    tools = a_runner_pack(tmp_path)
+    secrets, jit = a_mounted_secret(tmp_path)
+    done, _ = run_runner(tmp_path, tools, jit)
     assert done.returncode == 0, done.stderr
+    assert secrets.stat().st_mode & 0o777 == 0o700
     root, registration, seen = (tmp_path / "seen").read_text().split()
     assert (root, registration) == ("1", "abc+/=") and f"{tools}:/opt/venv/bin:" in seen
+
+
+@pytest.mark.parametrize("broken", ["unrestricted", "missing", "empty"])
+def test_a_runner_whose_secret_cannot_be_kept_to_root_or_read_does_not_start(tmp_path, monkeypatch, broken):
+    tools = a_runner_pack(tmp_path)
+    secrets, jit = a_mounted_secret(tmp_path, "" if broken == "empty" else "abc+/=\n")
+    if broken == "missing":
+        jit.unlink()
+    if broken == "unrestricted":
+        (tools / "chmod").write_text("#!/bin/sh\nexit 1\n")
+        (tools / "chmod").chmod(0o755)
+    done, _ = run_runner(tmp_path, tools, jit)
+    assert done.returncode != 0 and not (tmp_path / "seen").exists()
+    assert "abc+/=" not in done.stdout + done.stderr
+
+
+def cleanup(launcher, capsys, tmp_path, config=None, **env):
+    config = config or a_config(tmp_path)
+    environ = {"SAFE_API_KEY": KEY, "SECRET_ID": "shepherd-jit-0123456789ab", **env}
+    code = launcher.main(["cleanup", "--config", str(config)], environ)
+    printed = capsys.readouterr()
+    assert KEY not in printed.out + printed.err
+    return code, json.loads(printed.out) if printed.out.strip() else None, printed.err
+
+
+@pytest.mark.parametrize(
+    ("secret_id", "answer", "said"),
+    [
+        ("shepherd-jit-0123456789ab", None, "removed"),
+        ("shepherd-jit-0123456789ab-x7k2p", None, "removed"),
+        ("shepherd-jit-0123456789ab", (404, {"message": "not found"}), "absent"),
+    ],
+    ids=["removed", "suffixed", "gone"],
+)
+def test_a_cleanup_removes_the_runs_secret_with_safes_key_alone(
+    launcher, fake, capsys, tmp_path, secret_id, answer, said
+):
+    if answer:
+        fake.answers[("DELETE", "/api/v1/secrets/" + secret_id)] = answer
+    code, done, err = cleanup(launcher, capsys, tmp_path, SECRET_ID=secret_id)
+    assert code == 0, err
+    assert done == {"secret_id": secret_id, "secret": said}
+    (removed,) = fake.calls
+    assert removed["method"] == "DELETE" and removed["url"] == f"{SAFE}/secrets/{secret_id}"
+    assert removed["headers"]["Authorization"] == f"Bearer {KEY}"
+
+
+def test_a_cleanup_safe_refuses_says_only_its_status(launcher, fake, capsys, tmp_path):
+    fake.answers[("DELETE", "/api/v1/secrets/shepherd-jit-0123456789ab")] = (500, {"message": "echo"})
+    code, done, err = cleanup(launcher, capsys, tmp_path)
+    assert code == 1 and done is None and "500" in err and "echo" not in err
+
+
+@pytest.mark.parametrize(
+    "secret_id",
+    [
+        "",
+        "other",
+        "shepherd-jit-0123",
+        "shepherd-jit-0123456789ab/../x",
+        "shepherd-jit-0123456789AB",
+        "x" * 64,
+    ],
+    ids=["empty", "other", "short", "path", "upper", "long"],
+)
+def test_a_cleanup_removes_no_secret_but_a_runners(launcher, fake, capsys, tmp_path, secret_id):
+    code, done, err = cleanup(launcher, capsys, tmp_path, SECRET_ID=secret_id)
+    assert code == 2 and done is None and "SECRET_ID" in err and fake.calls == []
+
+
+def test_a_cleanup_needs_no_github_token(launcher, fake, capsys, tmp_path):
+    code, _, err = cleanup(launcher, capsys, tmp_path, SAFE_API_KEY="")
+    assert code == 2 and "needs SAFE_API_KEY" in err and fake.calls == []

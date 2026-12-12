@@ -80,6 +80,7 @@ jobs:
     outputs:
       runner_label: ${{ steps.launch.outputs.runner_label }}
       workload_id: ${{ steps.launch.outputs.workload_id }}
+      secret_id: ${{ steps.launch.outputs.secret_id }}
       attempt: ${{ github.run_attempt }}
     steps:
       - name: Start from an empty workspace
@@ -197,76 +198,54 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.SHEPHERD_LLM_API_KEY }}
           ANTHROPIC_BASE_URL: ${{ vars.SHEPHERD_LLM_BASE_URL }}
-          NAME: shepherd-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
+          # The runner's own pod is the campaign's container: one GPU, in the campaign's image. A campaign
+          # runs in it as a user without privileges, in a directory of its own: the runner's files and this
+          # job's token are root's and stay out of its reach.
           dir=$RUNNER_TEMP/campaign
-          left=$dir/left
-          mkdir -p "$dir/out" "$left"
-          lefts=("$left") keeps=("$dir/out")
+          mkdir -p "$dir/out"
           code=0
-          if command -v docker > /dev/null; then
-            [[ -f $dir/spec.json ]] || { echo "::error::a runner with Docker runs one campaign"; exit 1; }
-            image=$(sed -n 's/^SHEPHERD_IMAGE=//p' "$dir/container.env")
-            gids=()
-            for gid in $(stat -c %g /dev/kfd /dev/dri/renderD* /dev/dri/card* | sort -u); do
-              gids+=(--group-add "$gid")
-            done
-            docker create --name "$NAME" --label shepherd=campaign \
-              --security-opt no-new-privileges --cap-drop ALL \
-              --device /dev/kfd --device /dev/dri "${gids[@]}" --shm-size 16g \
-              --env-file "$dir/container.env" -e HIP_VISIBLE_DEVICES="${SHEPHERD_CARD:?}" \
-              -e ANTHROPIC_API_KEY -e ANTHROPIC_BASE_URL \
-              "$image" bash /campaign/entrypoint.sh > /dev/null
-            docker cp -q "$CAMPAIGN/campaign/." "$NAME:/campaign"
-            docker cp -q "$dir/spec.json" "$NAME:/campaign/spec.json"
-            docker start -a "$NAME" || code=$?
-            docker cp -q "$NAME:/out/." "$left" || echo "::warning::the container left no result"
-          else
-            # The runner's own pod is that container: one GPU, in the campaign's image. A campaign runs
-            # in it as a user without privileges, in a directory of its own: the runner's files and this
-            # job's token are root's and stay out of its reach.
-            gpus=$(find /dev/dri -name 'renderD*' | wc -l)
-            (( gpus == 1 )) || { echo "::error::the pod has $gpus GPUs, not one"; exit 1; }
-            work=$(mktemp -d /tmp/shepherd-campaign.XXXXXX)
-            specs=("$dir/spec.json") owns=("$work") keeps=("$dir/out")
-            if [[ ! -f $dir/spec.json ]]; then
-              # Several campaigns share the pod, each in a directory of its own, side by side. They share
-              # one runtime, which the first of them installs, and take turns on the GPU.
-              specs=("$dir"/[0-9]/spec.json) owns=() keeps=()
-              for place in "${!specs[@]}"; do
-                owns+=("$work/$place") keeps+=("$dir/out/$place")
-              done
-              export RUNTIME=$work/runtime SHEPHERD_GPU_LOCK=$work/gpu.lock
-              touch "$SHEPHERD_GPU_LOCK"
-            fi
-            lefts=("${owns[@]/%//out}")
+          gpus=$(find /dev/dri -name 'renderD*' | wc -l)
+          (( gpus == 1 )) || { echo "::error::the pod has $gpus GPUs, not one"; exit 1; }
+          work=$(mktemp -d /tmp/shepherd-campaign.XXXXXX)
+          specs=("$dir/spec.json") owns=("$work") keeps=("$dir/out")
+          if [[ ! -f $dir/spec.json ]]; then
+            # Several campaigns share the pod, each in a directory of its own, side by side. They share
+            # one runtime, which the first of them installs, and take turns on the GPU.
+            specs=("$dir"/[0-9]/spec.json) owns=() keeps=()
             for place in "${!specs[@]}"; do
-              mkdir -p "${owns[place]}/campaign" "${lefts[place]}"
-              cp -r "$CAMPAIGN/campaign/." "${owns[place]}/campaign/"
-              cp "${specs[place]}" "${owns[place]}/campaign/spec.json"
+              owns+=("$work/$place") keeps+=("$dir/out/$place")
             done
-            chown -R 65534:65534 "$work"
-            while IFS= read -r line; do
-              if [[ $line == *=* ]]; then export "$line"; fi
-            done < "$dir/container.env"
-            groups=65534$(find /dev/kfd /dev/dri -type c -printf '%G\n' | sort -u | awk '$1 != 0 { printf ",%s", $1 }')
-            export HIP_VISIBLE_DEVICES=${HIP_VISIBLE_DEVICES:-0}
-            # A line of one of several campaigns starts with its place.
-            mine() { if (( ${#specs[@]} > 1 )); then sed -u "s/^/$1 | /"; else cat; fi; }
-            pids=()
-            for place in "${!specs[@]}"; do
-              own=${owns[place]}
-              (
-                HOME=$own INPUT=$own/campaign OUTPUT=$own/out B=$own/b setpriv --reuid 65534 --regid 65534 \
-                  --groups "$groups" --bounding-set -all --inh-caps -all --no-new-privs \
-                  bash "$own/campaign/entrypoint.sh" 2>&1 | mine "$place"
-              ) &
-              pids+=($!)
-            done
-            for pid in "${pids[@]}"; do
-              wait "$pid" || code=$?
-            done
+            export RUNTIME=$work/runtime SHEPHERD_GPU_LOCK=$work/gpu.lock
+            touch "$SHEPHERD_GPU_LOCK"
           fi
+          lefts=("${owns[@]/%//out}")
+          for place in "${!specs[@]}"; do
+            mkdir -p "${owns[place]}/campaign" "${lefts[place]}"
+            cp -r "$CAMPAIGN/campaign/." "${owns[place]}/campaign/"
+            cp "${specs[place]}" "${owns[place]}/campaign/spec.json"
+          done
+          chown -R 65534:65534 "$work"
+          while IFS= read -r line; do
+            if [[ $line == *=* ]]; then export "$line"; fi
+          done < "$dir/container.env"
+          groups=65534$(find /dev/kfd /dev/dri -type c -printf '%G\n' | sort -u | awk '$1 != 0 { printf ",%s", $1 }')
+          export HIP_VISIBLE_DEVICES=${HIP_VISIBLE_DEVICES:-0}
+          # A line of one of several campaigns starts with its place.
+          mine() { if (( ${#specs[@]} > 1 )); then sed -u "s/^/$1 | /"; else cat; fi; }
+          pids=()
+          for place in "${!specs[@]}"; do
+            own=${owns[place]}
+            (
+              HOME=$own INPUT=$own/campaign OUTPUT=$own/out B=$own/b setpriv --reuid 65534 --regid 65534 \
+                --groups "$groups" --bounding-set -all --inh-caps -all --no-new-privs \
+                bash "$own/campaign/entrypoint.sh" 2>&1 | mine "$place"
+            ) &
+            pids+=($!)
+          done
+          for pid in "${pids[@]}"; do
+            wait "$pid" || code=$?
+          done
           for place in "${!lefts[@]}"; do
             mkdir -p "${keeps[place]}"
             for name in result.json changes.patch log_tail.txt; do
@@ -278,11 +257,6 @@ jobs:
           done
           rm -rf "${lefts[@]}"
           exit "$code"
-      - name: Remove the container
-        if: always()
-        env:
-          NAME: shepherd-${{ github.run_id }}-${{ github.run_attempt }}
-        run: docker rm -f "$NAME" > /dev/null 2>&1 || true
       - name: Keep what the campaign returned
         if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -291,6 +265,32 @@ jobs:
           path: ${{ runner.temp }}/campaign/out/
           if-no-files-found: ignore
           retention-days: 30
+  # The runner's registration lives in a SaFE secret that provision made for this pod alone: removed once
+  # the campaign ends, however it ended. Only the secret's identifier leaves provision.
+  cleanup:
+    needs: [provision, execute]
+    if: always() && github.ref == 'refs/heads/main' && needs.provision.outputs.secret_id != ''
+    runs-on: aklr-shepherd
+    environment:
+      name: shepherd
+      deployment: false
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Start from an empty workspace
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Remove the runner's secret
+        env:
+          SAFE_API_KEY: ${{ secrets.SAFE_API_KEY }}
+          SECRET_ID: ${{ needs.provision.outputs.secret_id }}
+        run: >-
+          python3 -I harness/automations/shepherd/scripts/safe_launcher.py cleanup
+          --config harness/automations/shepherd/workflows/shared/safe-mcp.md
   # And again when the campaign ends, or the run fails before it starts.
   wake:
     needs: [provision, execute]

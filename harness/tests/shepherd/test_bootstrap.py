@@ -85,7 +85,8 @@ def campaigns(tmp_path, number, **more):
     for place in range(number):
         own = tmp_path / str(place)
         (own / "campaign").mkdir(parents=True)
-        shutil.copy(RUNNER / "run_campaign.sh", own / "campaign")
+        for script in ("run_campaign.sh", "retry.sh"):
+            shutil.copy(RUNNER / script, own / "campaign")
         (own / "campaign/bootstrap.sh").write_text(FAKE_BOOTSTRAP)
         env = {
             **os.environ,
@@ -122,6 +123,52 @@ def test_a_campaign_alone_installs_its_runtime_in_its_own_folder(tmp_path):
     assert (own / "venv/bin/activate").is_file() and (own / "clone/.git").is_dir()
     assert not (own / "clone/.git/objects/info/alternates").exists()
     assert own.stat().st_mode & 0o200
+
+
+def a_fork(tmp_path):
+    """A repository the campaign fetches as https://github.com/someone/fork.git, and its tip."""
+    fork = tmp_path / "github/someone/fork.git"
+    git = ["git", "-C", str(fork), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q", str(fork)], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "the branch's tip"], check=True)
+    tip = subprocess.run(
+        [*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    return tip, {
+        "REPOSITORY": "someone/fork",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": f"url.{tmp_path / 'github'}/.insteadOf",
+        "GIT_CONFIG_VALUE_0": "https://github.com/",
+        "RETRY_PAUSE": "0",
+        "START_FROM": "shepherd/5-abc",
+    }
+
+
+def head(tmp_path):
+    clone = tmp_path / "0/b/clone"
+    return subprocess.run(
+        ["git", "-C", str(clone), "rev-parse", "HEAD"], capture_output=True, text=True
+    ).stdout
+
+
+def test_a_campaign_that_carries_a_branch_starts_from_its_tip(tmp_path):
+    tip, more = a_fork(tmp_path)
+    ((printed, code),) = campaigns(tmp_path, 1, START_SHA=tip, **more)
+    assert code == 0 and head(tmp_path).strip() == tip
+    assert "cannot start from" not in printed
+
+
+def test_a_campaign_whose_start_cannot_be_fetched_stops_after_three_tries_instead_of_starting_from_main(
+    tmp_path,
+):
+    _, more = a_fork(tmp_path)
+    gone = "c" * 40
+    own = tmp_path / "0"
+    ((printed, code),) = campaigns(tmp_path, 1, START_SHA=gone, **more)
+    assert code == 0 and f"cannot start from {gone}" in printed
+    log = (own / "b/run/carry.log").read_text()
+    assert log.count("try ") == 3 and len(log) < 2000
+    assert not (own / "b/run/stages.jsonl").exists()
 
 
 def test_what_measures_on_a_gpu_that_campaigns_share_holds_its_lock():

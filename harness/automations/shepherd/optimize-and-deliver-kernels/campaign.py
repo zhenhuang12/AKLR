@@ -5,8 +5,8 @@ GPU: check the campaigns a run was dispatched with, or fetch what the runs retur
     campaign.py results --playbook PLAYBOOK.md --out DIR
 
 The playbook's page has its limits and what a campaign runs with, as the json block of its section
-"Task configuration"; the image is stack.json's `aiter_image`, in the checkout of main that holds the
-playbook's page. The pod a run's campaigns share is the launcher's, not this script's.
+"Task configuration". The pod a run's campaigns share is the launcher's, not this script's; a pod's
+timeout_minutes given in the inputs must still cover the longest campaign's loop_hours and 90 minutes.
 
 check reads the run's inputs from SHEPHERD_INPUTS (JSON: task, issue, workspace, the pod's sizes, which are
 the launcher's and not a campaign's, and payload, a JSON object of the request's slug, the agents' model and
@@ -15,12 +15,14 @@ GitHub (GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN), and the tar
 of main that holds --playbook, or from GitHub at the tip of the branch the campaign starts from. It writes
 DIR/container.env and, for one target, its campaign's DIR/spec.json, or, for several, DIR/<n>/spec.json each;
 or it prints {"refused": [reasons]} and exits 1. results writes the artifact `campaign-<attempt>` of each
-run's latest attempt, never an earlier attempt's, into DIR/<run id>/ and DIR/index.json.
+run's latest attempt, never an earlier attempt's, into DIR/<run id>/ and DIR/index.json, whose `complete`
+is false, with the reason in `incomplete`, when GitHub listed fewer runs than it counts.
 """
 
 import argparse
 import io
 import json
+import math
 import os
 import re
 import subprocess
@@ -33,21 +35,22 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from safe_config import json_block  # noqa: E402
+from safe_config import SIZES, json_block  # noqa: E402
 
 WORKFLOW = "run-on-safe.yml"
 TASK = "optimize-and-deliver-kernels"
 RETURNED = ("result.json", "changes.patch", "log_tail.txt")
 RUNNING = "shepherd:running"
 TARGET = ("schema", "points", "mode", "backend", "loop_hours", "start_from")
-SIZES = ("cpu", "memory_gi", "shared_memory_gi", "ephemeral_storage_gi", "timeout_minutes")
 INPUTS = ("task", "issue", "workspace", *SIZES, "payload")
 PAYLOAD = ("model", "slug", "targets")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 MODES = {"new", "reoptimize"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 TITLE = re.compile(r"campaign #([1-9][0-9]{0,9}) (\S+)(?: x([1-9]))?")
-PAGES = 10
+PER_PAGE = 100
+FILTERED_PAGES = 10
+MARGIN_MINUTES = 90
 JOB = "execute"
 SECTION = "Task configuration"
 WAITS = ("queued", "waiting", "pending", "requested")
@@ -108,14 +111,6 @@ def available_cpus(cgroup="/sys/fs/cgroup", membership="/proc/self/cgroup"):
     return cpus
 
 
-def image_of(root):
-    """The image a campaign runs in: the one AKLR's GPU CI tests in, pinned by digest."""
-    image = json.loads((root / "stack.json").read_text(encoding="utf-8")).get("aiter_image")
-    if not isinstance(image, str) or "@sha256:" not in image:
-        raise ValueError("stack.json's aiter_image is not an image pinned by digest")
-    return image
-
-
 def github(path, accept="application/vnd.github+json"):
     """GET a path of this repository's API, whose answer is JSON."""
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
@@ -131,16 +126,36 @@ def github(path, accept="application/vnd.github+json"):
         raise Answered(f"GET {url.split('?')[0]}: {error.code} {said}", error.code) from None
 
 
-def runs(query):
-    """The runs of the campaign workflow that match the query, newest first."""
-    found = []
-    for page in range(1, PAGES + 1):
-        asked = urllib.parse.urlencode({**query, "per_page": 100, "page": page})
-        items = github(f"/actions/workflows/{WORKFLOW}/runs?{asked}")["workflow_runs"]
-        found += items
-        if len(items) < 100:
+def listed(path, key, query=None, pages=None):
+    """Every item of a paged listing, each once; the total_count GitHub gave with its last page; and
+    whether the listing ended, with a short page. It stops there, at as many items as that count, at a
+    page with no item not seen before, or after `pages` pages."""
+    found, seen, total, page = [], set(), None, 1
+    while pages is None or page <= pages:
+        asked = urllib.parse.urlencode({**(query or {}), "per_page": PER_PAGE, "page": page})
+        answer = github(f"{path}?{asked}")
+        items, total = answer[key], answer.get("total_count", total)
+        # An item created while paging pushes an earlier one onto the next page.
+        fresh = [item for item in items if item["id"] not in seen]
+        seen.update(item["id"] for item in fresh)
+        found += fresh
+        if len(items) < PER_PAGE:
+            return found, total, True
+        if not fresh or (isinstance(total, int) and len(found) >= total):
             break
-    return found
+        page += 1
+    return found, total, False
+
+
+def runs(query):
+    """The runs of the campaign workflow that match the query, newest first, and None when they are all
+    of them, else why not. GitHub pages a filtered listing through its first 1000 only, and answers 422
+    past them."""
+    pages = FILTERED_PAGES if query else None
+    found, total, ended = listed(f"/actions/workflows/{WORKFLOW}/runs", "workflow_runs", query, pages)
+    if isinstance(total, int):
+        return found, f"GitHub listed {len(found)} of the {total}" if len(found) < total else None
+    return found, None if ended else f"GitHub listed {len(found)} of an unknown number of"
 
 
 def issue_of(run):
@@ -190,6 +205,8 @@ def campaigns_in(inputs, per_gpu):
         if name in SIZES:
             if value is not None and (isinstance(value, bool) or not isinstance(value, (str, int, float))):
                 reasons.append(f"input {name!r} is neither a number nor a string")
+            elif name == "timeout_minutes" and value not in (None, "") and minutes_given(value) is None:
+                reasons.append(f"input {name!r} {value!r} is not a number")
         elif not isinstance(value, str):
             reasons.append(f"input {name!r} is not a string")
     if inputs.get("task") != TASK and isinstance(inputs.get("task"), str):
@@ -223,6 +240,15 @@ def campaigns_in(inputs, per_gpu):
     if len(set(targets)) != len(targets):
         reasons.append("targets names a target twice")
     return campaigns, reasons
+
+
+def minutes_given(value):
+    """A size given as a finite number or as its text; None for one left out or not a number."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def target_branch(issue):
@@ -333,10 +359,25 @@ def check(config, inputs, root, out):
     for place, (campaign, tip) in enumerate(zip(campaigns, tips)):
         found = campaign_refusals(campaign, limits, root, issue, tip)
         reasons += [f"targets[{place}] {reason}" for reason in found]
+    # A pod's timeout left out is the resources' default, which covers the longest loop the limits allow.
+    timeout = inputs.get("timeout_minutes")
+    minutes = None if isinstance(timeout, bool) else minutes_given(timeout)
+    hours = [
+        limits["loop_hours"]["default"] if campaign["loop_hours"] is None else campaign["loop_hours"]
+        for campaign in campaigns
+    ]
+    if minutes is not None and hours and minutes < max(hours) * 60 + MARGIN_MINUTES:
+        reasons.append(
+            f"timeout_minutes {timeout} is under the longest loop_hours, {max(hours):g},"
+            f" plus {MARGIN_MINUTES} minutes"
+        )
+    every, short = runs({})
     earlier = sum(
-        campaigns_of(found) for found in runs({}) if issue_of(found) == issue and str(found["id"]) != run
+        campaigns_of(found) for found in every if issue_of(found) == issue and str(found["id"]) != run
     )
-    if earlier + max(len(campaigns), 1) > limits["campaigns_per_request"]:
+    if short:
+        reasons.append(f"{short} runs of the workflow: issue #{issue}'s campaigns cannot be counted")
+    elif earlier + max(len(campaigns), 1) > limits["campaigns_per_request"]:
         reasons.append(
             f"issue #{issue} has {earlier} campaigns"
             + (f" and this run {len(campaigns)} more" if several else "")
@@ -362,7 +403,6 @@ def check(config, inputs, root, out):
         specs.append(spec)
     runtime = config["runtime"]
     env = {
-        "SHEPHERD_IMAGE": image_of(root),
         "MAIN_SHA": git(root, "rev-parse", "HEAD"),
         "REPOSITORY": os.environ["GITHUB_REPOSITORY"],
         "TIMEOUT_MINUTES": str(config["campaign"]["timeout_minutes"]),
@@ -428,7 +468,7 @@ def unpack(archive, out, most, per_gpu):
 
 def campaign_job(run):
     """The run's job that runs the campaign. The run has others, which start and end without a GPU."""
-    for job in github(f"/actions/runs/{run['id']}/jobs")["jobs"]:
+    for job in listed(f"/actions/runs/{run['id']}/jobs", "jobs")[0]:
         if job.get("name") == JOB:
             return job
     return None
@@ -451,17 +491,17 @@ def returned(run, out, most, per_gpu):
         "returned": [],
         "failed": None,
     }
-    try:
-        job = campaign_job(run)
-        # A campaign waits for its pod's runner while the run's provision job has already run.
-        if job and record["status"] != "completed" and job.get("status") in WAITS:
-            record["status"] = "queued"
-    except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
-        pass
     if run.get("status") != "completed":
+        try:
+            job = campaign_job(run)
+            # A campaign waits for its pod's runner while the run's provision job has already run.
+            if job and job.get("status") in WAITS:
+                record["status"] = "queued"
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
         return record
     try:
-        artifacts = github(f"/actions/runs/{run['id']}/artifacts")["artifacts"]
+        artifacts = listed(f"/actions/runs/{run['id']}/artifacts", "artifacts")[0]
         name = f"campaign-{attempt}"
         found = [item for item in artifacts if item["name"] == name and not item.get("expired")]
         if not found:
@@ -479,9 +519,14 @@ def returned(run, out, most, per_gpu):
 def results(config, out):
     kept = config["results"]
     since = datetime.now(timezone.utc) - timedelta(hours=kept["created_within_hours"])
-    index = {"campaigns": {}}
+    index = {"campaigns": {}, "complete": True}
     out.mkdir(parents=True, exist_ok=True)
-    for run in runs({"created": f">={since.strftime('%Y-%m-%dT%H:%M:%SZ')}"}):
+    found, short = runs({"created": f">={since.strftime('%Y-%m-%dT%H:%M:%SZ')}"})
+    if short:
+        index["complete"] = False
+        index["incomplete"] = f"{short} runs created in the last {kept['created_within_hours']} hours"
+        print(f"campaign.py: {index['incomplete']}", file=sys.stderr)
+    for run in found:
         name = str(run["id"])
         if name.isdigit():
             index["campaigns"][name] = returned(

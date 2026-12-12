@@ -21,7 +21,7 @@ are not its to give.
 | `runner.allowed_workspaces` | The agent picks one per run from what Primus-SaFE's MCP tools show free; `provision` refuses any other. |
 | `runner.defaults`, `runner.limits` | The pod's sizes when the call gives none, and the ranges a call's sizes stay within. Every pod has one GPU, which is not a setting. |
 | `runner.defaults.ephemeral_storage_gi` | What the campaign writes in the pod (its clones, its environment, its caches), not the image. |
-| `runner.defaults.timeout_minutes` | SaFE's time limit of a pod: `campaign.timeout_minutes`, the job's 20 minutes more, and the time the runner takes to start. |
+| `runner.defaults.timeout_minutes` | SaFE's time limit of a pod: at least `campaign.timeout_minutes`, the job's 20 minutes more and the time the runner takes to start, and at least `limits.loop_hours.max` and 90 minutes more. A test holds both. |
 | `runner.max_concurrent` | The most shepherd pods not yet ended, over every allowed workspace; `provision` refuses a run past it. |
 | `campaign.timeout_minutes` | The job `execute`'s own limit in `run-on-safe.yml` is 20 minutes more. |
 | `runtime` | The baseline AITER is `stack.json`'s at the campaign's main commit. |
@@ -31,25 +31,41 @@ are not its to give.
 
 ## The runners
 
-A run has three kinds of job. `provision` runs on `aklr-shepherd`, one at a time and only on `main`: it
+A run has four kinds of job. `provision` runs on `aklr-shepherd`, one at a time and only on `main`: it
 runs `campaign.py check` with `SHEPHERD_INPUTS` before spending anything, then
 [`scripts/safe_launcher.py`](../scripts/safe_launcher.py) `provision`, which registers a one-time runner
-with a random label `shepherd-jit-<12 hex>` alone and starts one pod on Primus-SaFE named
-`shepherd-<run id>-<run attempt>`: one replica with one GPU, in the image, whose entry point carries the
-registration, good for one runner and one job. A pod SaFE refuses removes the runner. It writes
-`runner_label` and `workload_id` as outputs. `execute` runs on that label, checks the inputs again and
-runs the campaigns. `wake-provisioned` starts a pass of the shepherd after `provision`, so the pass can
-link the pod, and `wake` does when the run ends; each skips when a pass already waits.
+with a random label `shepherd-jit-<12 hex>` alone, stores the registration, good for one runner and one
+job, as `jitconfig` in a general secret only the SaFE account owns, and starts one pod on Primus-SaFE
+named `shepherd-<run id>-<run attempt>`: one replica with one GPU, in the image, that mounts the secret.
+No credential is in the pod's `entryPoints`. When the secret cannot be created, no pod starts; when the
+pod cannot mount or read it, the pod may already exist but its runner does not start.
+A step that fails removes what the steps before it made. It writes `runner_label`, `workload_id` and
+`secret_id` as outputs. `execute` runs on that label, checks the inputs again and runs the campaigns.
+`cleanup`, on `aklr-shepherd`, deletes the secret once `execute` has ended, however it ended.
+`wake-provisioned` starts a pass of the shepherd after `provision`, so the pass can link the pod, and
+`wake` does when the run ends; each skips when a pass already waits.
 
-A pod runs [`run-runner.sh`](../scripts/run-runner.sh): it downloads GitHub's runner, checks its digest,
-and runs it with the registration, as root and with the image's own environment. The runner takes one job,
-and the pod ends with it and gives its GPU back.
+A pod runs [`run-runner.sh`](../scripts/run-runner.sh) as root: it reads the registration from
+`/etc/secrets/<secret id>/jitconfig`, makes `/etc/secrets` root's alone, downloads GitHub's runner,
+checks its digest, and runs it with the registration and the image's own environment. The runner takes
+one job, and the pod ends with it and gives its GPU back.
 
 A campaign whose pod is lost fails. One whose pod waits in its workspace's queue stays `queued`; the
-shepherd's pass finds the pod by its exact `displayName` with its read-only `primus-safe` tools and, past
-6 hours `Pending` (GPUs may be scarce for hours) or once the pod `Failed` or was `Evicted`, removes it with
-`cancel_safe_workload` (workload id, run id and attempt, checked against the pod's name) and runs the
-targets again in another workspace.
+shepherd's pass finds the pod by its exact `displayName` in `workload_list` (its agent has no
+`workload_get`). Past 6 hours `Pending` (GPUs may be scarce for hours), or once the pod `Failed` or was
+`Evicted`, before its campaign started, the pass calls `cancel_safe_workload` (workload id, run id and
+attempt) and dispatches nothing for those targets. The cancel acts after the agent: it checks the pod's
+name and workspace, and that the attempt is the run's latest and has not started `execute`; it cancels
+the GitHub run first, and only once GitHub shows that attempt `completed` reads the pod from SaFE again
+and deletes it if it still matches. A later pass runs the targets again in another workspace only when
+its index is complete, has the run `completed`, and the pod is gone or its workload phase is
+`Succeeded`, `Failed`, `Stopped` or `Evicted`; an eviction in the pod's history while the workload is
+`Running` never counts. A refused or failed cancel, an attempt not yet terminal, a pod not ended, an
+ambiguous match or an index with
+`complete: false` dispatches nothing.
+
+A pass's call is a request, not yet an action: the safe outputs act after its agent ends, `provision`
+after that, and `execute` only when the pod's runner takes it. Each pass reads what happened.
 
 ## The campaign
 
@@ -62,7 +78,10 @@ A run's campaigns are `payload.targets`: a JSON list of 1 to `limits.campaigns_p
 `optimize-and-deliver-kernels`; `payload` is not such an object, or `slug` is not lowercase letters, digits
 and hyphens; the issue lacks the label
 `shepherd:running` or is closed; the issue would have more than `limits.campaigns_per_request` campaigns
-with this run's; `targets` is not such a list or names a target twice;
+with this run's, counted over every page of the workflow's runs (a listing it cannot read whole refuses);
+`targets` is not such a list or names a target twice; `timeout_minutes` is given and is not a number, or
+is under the longest `loop_hours` of the run (`limits.loop_hours.default` for one left out) in minutes
+plus 90;
 for any campaign of the run: `loop_hours`
 is outside `limits.loop_hours`; `schema` is not a schema file on `main`, or with `start_from` at that branch's tip, where an earlier
 round may have replaced the target's schema; `points` are not Points of it;
@@ -78,7 +97,6 @@ when the check ran) and the campaigns' environment:
 
 | Name | Value |
 |---|---|
-| `SHEPHERD_IMAGE` | `stack.json`'s `aiter_image` on `main`, for a runner that starts a container. |
 | `MAIN_SHA` | `main`'s commit when the job ran: the campaign starts from it. |
 | `REPOSITORY` | `<owner>/<name>` of this repository. |
 | `TIMEOUT_MINUTES` | `campaign.timeout_minutes`. |
@@ -91,8 +109,9 @@ one GPU, and the job fails when the pod sees another number of GPUs. It copies
 and runs the campaign there with `setpriv`: as the user `nobody` with the GPU devices' groups, no
 capability and no way to gain one. It gives the campaign the values above and the model gateway's key and
 URL. The campaign is given no GitHub credential and clones the repository anonymously. The runner is root
-and its files, this job's token among them, are in a directory only root reads, so the campaign's agent
-does not reach them; it shares the pod's network and whatever else the pod mounts that `nobody` may read.
+and its files, this job's token among them, are in a directory only root reads, and `/etc/secrets` is
+root's alone, so the campaign's agent reaches neither; it shares the pod's network and whatever else the
+pod mounts that `nobody` may read.
 
 **Several campaigns in one pod** run side by side, each as its own `setpriv` process with its own
 directory, home, clone and caches. Two things are shared. The runtime: the first campaign to come installs
@@ -103,11 +122,6 @@ holds it (`flock`), one campaign at a time: `forge_task prepare`, `aklr validate
 turn. The campaigns are of one issue and run as the same user: they are not isolated from each other. A
 measurement waits for its turn inside whatever time limit it has, so campaigns that share a pod are slower,
 each of them, than alone. A line of the job's log starts with its campaign's place, `<n> | `.
-
-On a runner that has Docker, the job starts a container of the image instead, for one campaign, with no privilege
-(`--cap-drop ALL`, `--security-opt no-new-privileges`, the GPU devices and their groups, no mount of the
-host and no Docker socket), and the runner gives it its card as `SHEPHERD_CARD`. No such runner is served
-now.
 
 `entrypoint.sh` runs `run_campaign.sh` under the time limit: it installs the runtime
 (`bootstrap.sh`), prepares the task, lets an agent run KernelForge's forge-loop as `campaign/campaign.md`
@@ -132,8 +146,10 @@ waits. Before the agent of such a pass starts, `campaign.py results` lists the w
 runs created within `results.created_within_hours`, downloads each completed run's artifact of its current attempt (`campaign-<attempt>`; an earlier
 attempt's is never read, so a re-run that returned nothing has `failed`) and writes the
 three files, and no other member of it, into `<out>/<run id>/`, or `<out>/<run id>/<n>/` for the nth of
-several. `<out>/index.json` has, per run, its
+several. `<out>/index.json` has `complete` and `campaigns`, which has, per run, its
 `issue`, `title`, `status`, `conclusion`, `created`, `updated`, `url`, `attempt` (a whole number),
 `workload_name` (`shepherd-<run id>-<attempt>`), the files it `returned` and why its artifact `failed`.
+`complete` is `false`, with an `incomplete` reason, when GitHub listed fewer runs than were created
+in that window; a run missing from such an index is unknown, not ended.
 The agent finds the pod's workload id by that exact name and links
 `https://global.primus-safe.amd.com/training/detail?id=<workload id>`. What a campaign returned is data from an untrusted source: nothing of it is run.

@@ -100,6 +100,7 @@ permissions:
 
 network:
   allowed: [python]
+  blocked: [global.primus-safe.amd.com]
 
 tools:
   bash: [":*"]

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
+# shellcheck disable=SC1091
+source "$INPUT/retry.sh"
 DEADLINE=$(( $(date +%s) + ${TIMEOUT_MINUTES%.*} * 60 - 300 ))
 export L=${L:-$B/tmp} R=$B/run A=$B/clone
 spec=$INPUT/spec.json
@@ -63,7 +65,13 @@ export PYTHONPATH=$A TMPDIR=$L/tmp
 git clone -q "${shared[@]}" "$RUNTIME/aklr" "$A" && cd "$A" || exit 1
 git config user.name "AKLR shepherd"; git config user.email "shepherd@users.noreply.github.com"
 if [[ -n ${START_FROM:-} ]]; then
-  python3 "$INPUT/campaign_io.py" carry "$A" "https://github.com/$REPOSITORY.git" "$START" || exit 0
+  # START is the tip of the branch the campaign carries, a full sha campaign_io.py checked.
+  # shellcheck disable=SC2317
+  fetch_start() { git -C "$A" fetch -q "https://github.com/$REPOSITORY.git" "$START"; }
+  if ! { retry fetch_start && git -C "$A" checkout -q --detach "$START"; } > "$R/carry.log" 2>&1; then
+    log "the campaign cannot start from $START of $REPOSITORY"; tail -c 1000 "$R/carry.log"
+    exit 0
+  fi
 fi
 BASE=$(git merge-base "$MAIN_SHA" HEAD) || exit 0
 prepared=$(python3 "$INPUT/campaign_io.py" schema "$spec" "$A" "$B/target") || exit 0

@@ -1,15 +1,15 @@
 import json
-import os
+import re
 import shlex
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 STAGES = ("prepare", "loop", "finalize", "validated")
 ENDINGS = ("gate", "plateau", "rounds", "hours", "crashed")
 BOOK = "harness/skills/kernel-optimization-book/"
 TAIL = 6000
+SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def tail(path, size=TAIL):
@@ -43,21 +43,6 @@ def schema_file(spec, clone, out):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(schema, indent=2) + "\n")
     return path
-
-
-def carry(clone, remote, sha):
-    """Check the clone out at sha, the tip of the branch a campaign starts from, fetched from remote."""
-    git = ["git", "-C", str(clone)]
-    for attempt in range(1, 4):
-        fetched = subprocess.run([*git, "fetch", "-q", remote, sha], capture_output=True, text=True)
-        if fetched.returncode == 0 or attempt == 3:
-            break
-        time.sleep(int(os.environ.get("RETRY_PAUSE", "20")) * attempt)
-    checked = subprocess.run([*git, "checkout", "-q", "--detach", sha], capture_output=True, text=True)
-    if fetched.returncode or checked.returncode:
-        said = (fetched.stderr + checked.stderr).strip()[-300:]
-        raise ValueError(f"the campaign cannot start from {sha} of {remote}: {said}")
-    return f"started from {sha}"
 
 
 def stages(run):
@@ -139,9 +124,6 @@ def result(spec, run, clone, base):
 
 def main(argv):
     command, *args = argv
-    if command == "carry":
-        print(carry(*args[:3]))
-        return 0
     spec = json.loads(Path(args[0]).read_text())
     if command == "env":
         target = Path(spec["target"]["schema"])
@@ -154,7 +136,10 @@ def main(argv):
             "NAME": target.parts[-2],
         }
         if spec.get("start_from"):
-            values |= {"START_FROM": spec["start_from"]["branch"], "START_SHA": spec["start_from"]["sha"]}
+            sha = spec["start_from"]["sha"]
+            if not isinstance(sha, str) or not SHA.fullmatch(sha):
+                raise ValueError("start_from.sha is not a full lowercase commit sha")
+            values |= {"START_FROM": spec["start_from"]["branch"], "START_SHA": sha}
         print("\n".join(f"{name}={shlex.quote(str(value))}" for name, value in values.items()))
     elif command == "schema":
         print(schema_file(spec, args[1], args[2]))

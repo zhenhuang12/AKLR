@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = (
     Path(__file__).resolve().parents[2]
     / "automations/shepherd/optimize-and-deliver-kernels/campaign/campaign_io.py"
@@ -178,15 +180,12 @@ def test_a_loop_that_ended_without_saying_why_used_its_hours(tmp_path):
     assert json.loads(run("result", spec(tmp_path), run_dir, root, base))["ended"] == "hours"
 
 
-def test_a_campaign_whose_start_cannot_be_fetched_fails_instead_of_starting_from_main(tmp_path):
-    root, _ = clone(tmp_path)
-    done = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), "carry", root, tmp_path / "gone", "c" * 40],
-        capture_output=True,
-        text=True,
-        env={**os.environ, "RETRY_PAUSE": "0"},
-    )
-    assert done.returncode == 2 and "cannot start from" in done.stderr
+@pytest.mark.parametrize(
+    "sha", ["--upload-pack=touch pwned", "C" * 40, "c" * 39, "main", "", None], ids=lambda sha: repr(sha)[:12]
+)
+def test_a_start_that_is_not_one_full_commit_sha_is_refused_before_git_sees_it(tmp_path, sha):
+    carried = spec(tmp_path, start_from={"branch": "shepherd/5-abc", "sha": sha})
+    assert run("env", carried, code=2) == ""
 
 
 ENTRY = SCRIPT.parent / "entrypoint.sh"

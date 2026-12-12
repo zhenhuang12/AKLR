@@ -15,7 +15,7 @@ AITER_SHA=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["ai
 export AITER_USE_SYSTEM_TRITON=1 AITER_JIT_DIR=$RUNTIME/aiter-jit GPU_ARCHS=gfx950
 export PATH=$HOME/.local/bin:$PATH
 
-echo "install claude $CLAUDE_VERSION hyperloom $HYPERLOOM_SHA aiter $AITER_SHA image ${SHEPHERD_IMAGE:-}"
+echo "install claude $CLAUDE_VERSION hyperloom $HYPERLOOM_SHA aiter $AITER_SHA"
 echo "== Claude Code $CLAUDE_VERSION"
 install_claude() { curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_VERSION"; }
 retry install_claude

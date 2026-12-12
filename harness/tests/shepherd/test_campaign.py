@@ -15,7 +15,6 @@ import pytest
 SHEPHERD = Path(__file__).resolve().parents[2] / "automations/shepherd"
 SCRIPT = SHEPHERD / "optimize-and-deliver-kernels/campaign.py"
 SCHEMA = "aklr/plugins/aiter/provider/gemm/impls/flydsl/name/abc.json"
-IMAGE = "registry.example/aiter@sha256:" + "a" * 64
 TOKEN = "github-token"
 CONFIG = {
     "campaign": {"timeout_minutes": 480},
@@ -71,6 +70,11 @@ class Fake(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def page(self, key, items, query, total=None):
+        size, number = int(query.get("per_page", ["30"])[0]), int(query.get("page", ["1"])[0])
+        shown = items[(number - 1) * size : number * size]
+        return self.answer(200, {"total_count": len(items) if total is None else total, key: shown})
+
     def do_GET(self):
         state, url = self.server.state, urlsplit(self.path)
         path, query = unquote(url.path), parse_qs(url.query)
@@ -93,22 +97,32 @@ class Fake(BaseHTTPRequestHandler):
         if path.startswith("/git/ref/heads/"):
             sha = state["branches"].get(path.removeprefix("/git/ref/heads/"))
             return self.answer(200, {"object": {"sha": sha}}) if sha else self.answer(404, {})
+        if path == "/actions/workflows/run-on-safe.yml/runs" and "repeat" in state:
+            counted = {} if state.get("uncounted") else {"total_count": 10**6}
+            return self.answer(200, {**counted, "workflow_runs": state["repeat"]})
         if path == "/actions/workflows/run-on-safe.yml/runs":
-            return self.answer(200, {"workflow_runs": state["runs"]})
+            # Like GitHub, a filtered listing pages through no more than its first 1000 runs.
+            if "created" in query and int(query["page"][0]) > 10:
+                return self.answer(422, {"message": "Only the first 1000 results are available."})
+            return self.page("workflow_runs", state["runs"], query, state.get("total", len(state["runs"])))
         if path.startswith("/actions/runs/") and path.endswith("/jobs"):
             run = path.split("/")[3]
             jobs = [{"name": "provision", "status": state.get("provisions", {}).get(run, "completed")}]
+            jobs += [
+                {"name": f"other-{place}", "status": "completed"} for place in range(state.get("others", 0))
+            ]
             if run not in state.get("unprovisioned", ()):
                 jobs.append({"name": "execute", "status": state.get("waits", {}).get(run, "in_progress")})
-            return self.answer(200, {"jobs": jobs})
+            jobs = [{"id": place, **job} for place, job in enumerate(jobs)]
+            return self.page("jobs", jobs, query)
         if path.startswith("/actions/runs/") and path.endswith("/artifacts"):
             run = path.split("/")[3]
-            found = [{"id": int(run), "name": name, "size_in_bytes": len(state["zips"].get(run, b""))}
-                     for name in state["artifacts"].get(run, [])]  # fmt: skip
-            return self.answer(200, {"artifacts": found})
+            found = [{"id": int(run) * 1000 + place, "name": name, "size_in_bytes": len(state["zips"].get(run, b""))}
+                     for place, name in enumerate(state["artifacts"].get(run, []))]  # fmt: skip
+            return self.page("artifacts", found, query)
         if path.startswith("/actions/artifacts/") and path.endswith("/zip"):
             host = f"http://127.0.0.1:{self.server.server_port}"
-            return self.answer(302, b"", [("Location", f"{host}/blob/{path.split('/')[3]}")])
+            return self.answer(302, b"", [("Location", f"{host}/blob/{int(path.split('/')[3]) // 1000}")])
         return self.answer(404, {"message": path})
 
 
@@ -135,7 +149,6 @@ def repo(tmp_path):
     (root / SCHEMA).parent.mkdir(parents=True)
     (root / SCHEMA).write_text(schema_text(1, 2, 512))
     configure(root, CONFIG)
-    (root / "stack.json").write_text(json.dumps({"aiter_image": IMAGE, "aiter": "a" * 40}))
     git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t"]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "add", "."], check=True)
@@ -256,7 +269,6 @@ def test_check_writes_the_spec_and_the_containers_environment_from_the_configura
     )
     head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
     assert (tmp_path / "out/container.env").read_text().splitlines() == [
-        f"SHEPHERD_IMAGE={IMAGE}",
         f"MAIN_SHA={head.strip()}",
         "REPOSITORY=r/r",
         "TIMEOUT_MINUTES=480",
@@ -353,10 +365,71 @@ def test_a_page_without_its_json_block_is_not_a_configuration(fake, repo, tmp_pa
     assert done.returncode == 2 and "has no json block in 'Task configuration'" in done.stderr
 
 
-def test_the_image_is_the_one_the_stack_pins_and_nothing_else(fake, repo, tmp_path):
-    (repo / "stack.json").write_text(json.dumps({"aiter_image": "registry.example/aiter:latest"}))
+@pytest.mark.parametrize(
+    ("targets", "timeout", "reason"),
+    [
+        ([a_target(loop_hours=6)], "449", "timeout_minutes 449 is under the longest loop_hours, 6, plus 90 minutes"),
+        ([a_target()], 209, "timeout_minutes 209 is under the longest loop_hours, 2, plus 90 minutes"),
+        ([a_target(points=[{"m": 1}], loop_hours=1.5), a_target(points=[{"m": 2}], loop_hours=5)], 389.5,
+         "timeout_minutes 389.5 is under the longest loop_hours, 5, plus 90 minutes"),
+        ([a_target()], "soon", "input 'timeout_minutes' 'soon' is not a number"),
+        ([a_target()], float("nan"), "input 'timeout_minutes' nan is not a number"),
+    ],
+    ids=["text", "default-hours", "longest-of-several", "not-a-number", "nan"],
+)  # fmt: skip
+def test_a_pod_timeout_given_that_does_not_cover_the_longest_loop_and_90_minutes_is_refused(
+    fake, repo, tmp_path, targets, timeout, reason
+):
+    assert reason in refused(fake, repo, tmp_path, *targets, timeout_minutes=timeout)
+
+
+@pytest.mark.parametrize(
+    "timeout", ["450", 450, 600, "", None], ids=["text", "number", "more", "empty", "null"]
+)
+def test_a_pod_timeout_that_covers_the_longest_loop_or_is_left_to_its_default_is_accepted(
+    fake, repo, tmp_path, timeout
+):
+    given = inputs(a_target(loop_hours=6), timeout_minutes=timeout)
+    done = run(fake, repo, "check", tmp_path / "out", given)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_check_neither_reads_nor_names_an_image(fake, repo, tmp_path):
+    assert not (repo / "stack.json").exists()
     done = run(fake, repo, "check", tmp_path / "out")
-    assert done.returncode == 2 and "aiter_image is not an image pinned by digest" in done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "IMAGE" not in (tmp_path / "out/container.env").read_text()
+
+
+def test_an_issues_campaigns_are_counted_from_every_page_of_the_workflows_runs(fake, repo, tmp_path):
+    fake.state["runs"] = [a_run(1000 + number, issue="6") for number in range(10050)]
+    fake.state["runs"] += [a_run(70), a_run(71)]
+    assert refused(fake, repo, tmp_path) == ["issue #5 has 2 campaigns, limits.campaigns_per_request is 2"]
+
+
+def test_a_listing_that_repeats_a_full_page_ends_and_says_it_is_short(fake, repo, tmp_path):
+    fake.state["repeat"] = [a_run(1000 + number, issue="6") for number in range(100)]
+    assert refused(fake, repo, tmp_path) == [
+        "GitHub listed 100 of the 1000000 runs of the workflow: issue #5's campaigns cannot be counted"
+    ]
+    assert len([path for path, _, _ in fake.state["calls"] if path.endswith("/runs")]) == 2
+
+
+def test_a_listing_without_a_count_that_does_not_end_is_short(fake, repo, tmp_path):
+    fake.state["repeat"], fake.state["uncounted"] = (
+        [a_run(1000 + number, issue="6") for number in range(100)],
+        1,
+    )
+    assert refused(fake, repo, tmp_path) == [
+        "GitHub listed 100 of an unknown number of runs of the workflow: issue #5's campaigns cannot be counted"
+    ]
+
+
+def test_a_check_that_cannot_list_every_run_is_refused_rather_than_undercounting(fake, repo, tmp_path):
+    fake.state["runs"], fake.state["total"] = [a_run(70)], 3
+    assert refused(fake, repo, tmp_path) == [
+        "GitHub listed 1 of the 3 runs of the workflow: issue #5's campaigns cannot be counted"
+    ]
 
 
 @pytest.mark.parametrize("branch", ["shepherd/6-abc", "main", "shepherd/5-Abc", "shepherd/5-abc;id"])
@@ -616,6 +689,46 @@ def test_results_write_what_each_completed_campaign_returned_and_index_every_run
     assert "not a zip" in index["73"]["failed"]
     (query,) = [query for path, query, _ in fake.state["calls"] if path.endswith("/runs")]
     assert query["created"][0].startswith(">=20")
+    assert json.loads((out / "index.json").read_text())["complete"] is True
+
+
+def test_results_read_every_page_of_jobs_and_artifacts_and_no_jobs_of_a_completed_run(fake, repo, tmp_path):
+    fake.state["runs"] = [a_run(70), a_run(71, status="in_progress")]
+    fake.state["others"], fake.state["waits"] = 120, {"71": "queued"}
+    fake.state["artifacts"] = {"70": [f"other-{place}" for place in range(120)] + ["campaign-1"]}
+    fake.state["zips"] = {"70": zipped({"result.json": "{}"})}
+    assert run(fake, repo, "results", tmp_path / "out").returncode == 0
+    index = json.loads((tmp_path / "out/index.json").read_text())
+    assert index["complete"] is True and "incomplete" not in index
+    assert index["campaigns"]["70"]["returned"] == ["result.json"]
+    assert index["campaigns"]["71"]["status"] == "queued"
+    assert not [path for path, _, _ in fake.state["calls"] if path.endswith("/runs/70/jobs")]
+
+
+def test_results_of_exactly_as_many_runs_as_github_counts_are_complete(fake, repo, tmp_path):
+    fake.state["runs"] = [a_run(1000 + number, status="in_progress") for number in range(1000)]
+    fake.state["unprovisioned"] = {str(1000 + number) for number in range(1000)}
+    assert run(fake, repo, "results", tmp_path / "out").returncode == 0
+    index = json.loads((tmp_path / "out/index.json").read_text())
+    assert index["complete"] is True and len(index["campaigns"]) == 1000
+    assert len([path for path, _, _ in fake.state["calls"] if path.endswith("/runs")]) == 10
+
+
+def test_results_stop_at_the_first_1000_runs_and_say_how_many_more_were_created(fake, repo, tmp_path):
+    fake.state["runs"] = [a_run(1000 + number) for number in range(1050)]
+    done = run(fake, repo, "results", tmp_path / "out")
+    assert done.returncode == 0, done.stderr
+    index = json.loads((tmp_path / "out/index.json").read_text())
+    assert (index["complete"], len(index["campaigns"])) == (False, 1000)
+    assert index["incomplete"] == "GitHub listed 1000 of the 1050 runs created in the last 72 hours"
+
+
+def test_results_say_so_when_github_lists_fewer_runs_than_were_created(fake, repo, tmp_path):
+    fake.state["runs"], fake.state["total"] = [a_run(70, status="in_progress")], 1500
+    assert run(fake, repo, "results", tmp_path / "out").returncode == 0
+    index = json.loads((tmp_path / "out/index.json").read_text())
+    assert index["complete"] is False and sorted(index["campaigns"]) == ["70"]
+    assert index["incomplete"] == "GitHub listed 1 of the 1500 runs created in the last 72 hours"
 
 
 def test_an_artifact_larger_than_the_limit_is_not_written(fake, repo, tmp_path):
@@ -646,5 +759,5 @@ def test_the_shepherds_configuration_has_every_key_the_scripts_read():
     section = RESOURCES.read_text().split("\n## Resource configuration\n", 1)[1].split("\n## ", 1)[0]
     pod = json.loads(section.split("```json\n", 1)[1].split("\n```", 1)[0])
     assert config["campaign"]["timeout_minutes"] + 20 + 40 <= pod["defaults"]["timeout_minutes"]
-    stack = json.loads((SHEPHERD.parents[2] / "stack.json").read_text())
-    assert "@sha256:" in stack["aiter_image"]
+    # A pod left to its default timeout covers the longest loop a campaign may ask for and 90 minutes more.
+    assert config["limits"]["loop_hours"]["max"] * 60 + 90 <= pod["defaults"]["timeout_minutes"]

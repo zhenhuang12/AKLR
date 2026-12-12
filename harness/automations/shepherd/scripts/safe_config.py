@@ -2,10 +2,9 @@
 API, from the url its frontmatter gives the primus-safe MCP server, and the pods' resources, the json
 block of its section "Resource configuration".
 
-Standard library only, so a script run with python -I can import it from this directory.
+The resources are read with the standard library alone; safe_origin imports PyYAML when it is called.
 """
 
-import itertools
 import json
 import re
 import urllib.parse
@@ -13,6 +12,7 @@ from pathlib import Path
 
 CONFIG = re.compile(r"^```json\n(.*?)\n```$", re.M | re.S)
 SECTION = "Resource configuration"
+SIZES = ("cpu", "memory_gi", "shared_memory_gi", "ephemeral_storage_gi", "timeout_minutes")
 HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 URL = re.compile(r"[A-Za-z0-9._~:/%-]+")
 
@@ -28,21 +28,41 @@ def json_block(path, section=None):
     return json.loads(found.group(1))
 
 
-def safe_origin(path):
-    """The https origin of mcp-servers.primus-safe.url, in the frontmatter laid out as safe-mcp.md has it."""
+def frontmatter(path):
+    """The page's frontmatter, between its first line `---` and the next."""
     lines = Path(path).read_text(encoding="utf-8").split("\n")
-    head = lines[1 : lines.index("---", 1)] if lines[0] == "---" and "---" in lines[1:] else []
+    if lines[0] != "---" or "---" not in lines[1:]:
+        return None
+    return "\n".join(lines[1 : lines.index("---", 1)])
+
+
+def safe_origin(path):
+    """The https origin of mcp-servers.primus-safe.url in the page's frontmatter."""
+    import yaml
+
+    class Strict(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            seen = set()
+            for key, _ in node.value:
+                name = self.construct_object(key, deep=True)
+                if key.tag == "tag:yaml.org,2002:merge" or not isinstance(name, str) or name in seen:
+                    raise ValueError(f"the key {name!r} is a merge, not a string or given twice")
+                seen.add(name)
+            return super().construct_mapping(node, deep)
+
     where = f"{path}: the frontmatter's mcp-servers.primus-safe.url"
-    if head.count("mcp-servers:") != 1 or head.count("  primus-safe:") != 1:
-        raise ValueError(f"{where}: no single 'mcp-servers:' and '  primus-safe:' lines")
-    start = head.index("  primus-safe:")
-    if start == 0 or head[start - 1] != "mcp-servers:":
-        raise ValueError(f"{where}: '  primus-safe:' is not the line after 'mcp-servers:'")
-    server = itertools.takewhile(lambda line: line.startswith("    "), head[start + 1 :])
-    rows = [line for line in server if line.startswith("    url: ")]
-    if len(rows) != 1 or [line for line in head if line.lstrip().startswith("url:")] != rows:
-        raise ValueError(f"{where}: not the one url row of the frontmatter, '    url: <url>'")
-    url = rows[0].removeprefix("    url: ")
+    head = frontmatter(path)
+    if head is None:
+        raise ValueError(f"{where}: the page has no frontmatter")
+    try:
+        data = yaml.load(head, Loader=Strict)  # noqa: S506 - Strict is a SafeLoader
+    except (yaml.YAMLError, ValueError) as exc:
+        raise ValueError(f"{where}: the frontmatter is not plain YAML: {type(exc).__name__}") from None
+    servers = data.get("mcp-servers") if isinstance(data, dict) else None
+    server = servers.get("primus-safe") if isinstance(servers, dict) else None
+    url = server.get("url") if isinstance(server, dict) else None
+    if not isinstance(url, str):
+        raise ValueError(f"{where}: no such string")
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
     plain = URL.fullmatch(url) and HOST.fullmatch(host)

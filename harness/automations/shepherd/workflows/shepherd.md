@@ -77,6 +77,7 @@ checkout:
 
 network:
   allowed: [python]
+  blocked: [global.primus-safe.amd.com]
 
 tools:
   bash: [":*"]
@@ -222,7 +223,7 @@ requests that still need it for the next pass, and say in your report which they
 A playbook that starts GPU runs says how to choose and clean them up. `run_on_safe` dispatches the
 workflow `run-on-safe` on `main` after your run ends; that run checks the call again before it starts a
 pod. `cancel_safe_workload` also acts after your run, and deletes only the exact pod of the run and
-attempt you name.
+attempt you name: what it cancelled runs again only on a later pass, never in the pass that cancels it.
 
 ## The request
 

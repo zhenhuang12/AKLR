@@ -30,7 +30,8 @@ A pass a label started has no such folder. A new request needs none. For a reque
 has campaigns you cannot tell which still run: harvest and launch nothing, leave it `shepherd:running`,
 and the next pass, within the hour, goes on.
 
-- `index.json`: `{"campaigns": {<run id>: {...}}}`. Per run: `issue`, `title` (`campaign #<issue> <slug>
+- `index.json`: `{"campaigns": {<run id>: {...}}, "complete": true}`; `complete` (`false` when GitHub listed fewer runs
+  than it counts, with the reason in `incomplete`) says whether every recent run is there. Per run: `issue`, `title` (`campaign #<issue> <slug>
   x<count>`, `x1` for one campaign), `status` (`queued`, `in_progress`, `completed`), `conclusion`,
   `created`, `updated`, `url`, `attempt` (a whole number), `workload_name` (`shepherd-<run id>-<attempt>`),
   `returned` (the files of its artifact `campaign-<attempt>`, of the current attempt only) and `failed`
@@ -60,6 +61,9 @@ What is not there says something too. Record why; "Go on or stop" says what foll
 
 - No `index.json` on a pass a campaign or the hour started: the step failed (its log is in this run).
   Harvest nothing this pass and say so.
+- When `complete` is `false`, a run the index lacks may exist all the same: a dispatched line with no
+  match, and a matched run missing from the index, are ambiguous. Dispatch none of their targets again,
+  cancel nothing of them, and look again next pass; record `incomplete` in `## Log`.
 - A dispatched line with no match, an ambiguous match, or a missing or partial index does not mean the
   dispatch failed. Before you dispatch those targets again, read this request's earlier shepherd runs'
   `safe_outputs` job logs with the `agentic-workflows` tools and list the runs of `run-on-safe` with your
@@ -75,11 +79,37 @@ What is not there says something too. Record why; "Go on or stop" says what foll
 ### Stuck pods
 
 A run's job `provision` registers a one-time runner and starts the pod `shepherd-<run id>-<attempt>` in
-the workspace you chose; its job `execute` takes that runner. Read each matched pod's phase and events.
-Leave a pod `Pending` for up to 6 hours. A pod `Pending` for more than 6 hours, or `Failed` or `Evicted`
-before its campaign started: call `cancel_safe_workload` with its workload id, its run id, its `attempt`
-and a short `reason`, then dispatch the same targets again to another workspace in the same pass. That
-counts as the "did not run" row of "Go on or stop". Cancel only a pod you matched exactly.
+the workspace you chose; its job `execute` takes that runner. Read each matched pod's phase, from
+`workload_list`, and its events. Leave a pod `Pending` for up to 6 hours. Cancel and run again are two
+passes:
+
+1. **Cancel.** A pod `Pending` for more than 6 hours, or `Failed` or `Evicted`,
+   before its campaign started (the run's job `execute` has not started a step): call `cancel_safe_workload` with
+   its workload id, its run id, its `attempt` and a short `reason`; record it under `## Campaigns`. The
+   cancel acts after the pass and may refuse or fail, so no target of that run is dispatched in this
+   pass; other targets of the request launch as usual.
+2. **Check**, on a later pass. Read what the cancel did in the log of the job `cancel_safe_workload` of
+   the shepherd run that made the call, with the `agentic-workflows` tools: it prints
+   `{"cancelled": [...], "refused": [...]}`. Then read the run in the index, its jobs with your GitHub
+   tools, and the pod in its workspace. A pod has ended when its workload's phase is `Succeeded`,
+   `Failed`, `Stopped` or `Evicted`; a workload still `Running`, after an eviction of its pod too, has not.
+   - The index is `complete`, the run `completed` with `conclusion` `cancelled`, at the same `attempt`
+     you cancelled, no step of its job `execute` started, and its pod no longer listed or listed as
+     ended: run again (3).
+   - The run `completed` with `conclusion` `cancelled` at the same `attempt`, no step of `execute`
+     started, and its pod still `Pending`: call `cancel_safe_workload` again with the same workload id,
+     run id and `attempt`, whether or not the earlier cancel was done (it refuses while GitHub still
+     cancels the run, and deleting a pod takes a while), and check again on the next pass.
+   - Its job `execute` started a step, or the run ended other than `cancelled`: the cancel lost a race
+     and the campaign ran. Never run it again from here: harvest it as any completed run.
+   - The run is not `completed`, its `attempt` is higher, the index is not `complete`, or the match is
+     ambiguous: dispatch nothing for that run and look again next pass. After three passes without the
+     run ended and its pod gone, or a third cancel of the same pod, you cannot go on
+     (`shepherd:needs-diagnose`).
+3. **Run again**: dispatch the cancelled run's targets to another workspace.
+
+A pod run again counts as the "did not run" row of "Go on or stop". Cancel only a pod you matched exactly,
+for the attempt the index has now.
 
 ## A pass over a request
 
