@@ -967,6 +967,86 @@ def test_a_run_on_safe_wakes_the_shepherd_once_its_pod_is_started_and_again_when
     assert "updateComment" not in text and "track" not in jobs
 
 
+WAKE_HARNESS = """
+const fs = require('fs');
+const given = JSON.parse(fs.readFileSync(0, 'utf8'));
+const dispatched = [];
+const github = {rest: {actions: {
+  listWorkflowRuns: async () => ({data: {workflow_runs: given.runs}}),
+  listJobsForWorkflowRun: async ({run_id}) => {
+    const jobs = given.jobs[String(run_id)];
+    if (jobs === undefined) throw new Error('not found');
+    return {data: {jobs}};
+  },
+  createWorkflowDispatch: async request => { dispatched.push(request); },
+}}};
+const context = {repo: {owner: 'o', repo: 'r'}};
+const core = {info: () => {}};
+const script = fs.readFileSync(process.argv[1], 'utf8');
+new Function('github', 'context', 'core', `return (async () => {${script}})();`)(github, context, core)
+  .then(() => console.log(JSON.stringify(dispatched)));
+"""
+
+
+def waiting(run_id, title="shepherd", status="queued"):
+    return {"id": run_id, "status": status, "display_title": title}
+
+
+def job(name, status):
+    return {"name": name, "status": status}
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node runs the wake's script")
+@pytest.mark.parametrize(
+    ("runs", "jobs", "starts"),
+    [
+        ([waiting(1)], {"1": []}, False),
+        ([waiting(1, status="waiting")], {"1": [job("pre_activation", "queued")]}, False),
+        # Run 48993109809: its first job, pre_activation, read `waiting`.
+        ([waiting(1, status="waiting")], {"1": [job("pre_activation", "waiting")]}, False),
+        # Run 48992290717: its agent had ended and its next job not begun, so the run read `queued`.
+        ([waiting(1)], {"1": [job("pre_activation", "completed"), job("agent", "completed")]}, True),
+        ([waiting(1)], {"1": [job("pre_activation", "in_progress")]}, True),
+        ([waiting(1)], {"1": [job("activation", "queued")]}, True),
+        ([waiting(1)], {}, True),
+        ([waiting(1, title="shepherd #12")], {"1": []}, True),
+        ([{**waiting(1), "status": "in_progress"}], {"1": []}, True),
+        ([waiting(1), waiting(2)], {"1": [job("pre_activation", "completed")], "2": []}, False),
+        ([], {}, True),
+    ],
+    ids=[
+        "no-jobs-yet",
+        "pre-activation-queued",
+        "pre-activation-waiting",
+        "between-jobs",
+        "pre-activation-running",
+        "other-first-job",
+        "jobs-unreadable",
+        "one-request",
+        "running",
+        "second-waits",
+        "none",
+    ],
+)
+def test_a_wake_leaves_the_shepherd_to_a_whole_pass_only_while_that_pass_has_not_begun(
+    tmp_path, runs, jobs, starts
+):
+    _, workflow = run_on_safe()
+    script = tmp_path / "wake.js"
+    script.write_text(workflow["jobs"]["wake"]["steps"][1]["with"]["script"])
+    done = subprocess.run(
+        ["node", "-e", WAKE_HARNESS, str(script)],
+        input=json.dumps({"runs": runs, "jobs": jobs}),
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    dispatched = json.loads(done.stdout)
+    assert dispatched == (
+        [{"owner": "o", "repo": "r", "workflow_id": "shepherd.lock.yml", "ref": "main"}] if starts else []
+    )
+
+
 def test_the_workflows_are_compiled_beside_the_worker_the_shepherd_dispatches():
     script = (SHEPHERD / "compile_workflows.sh").read_text()
     assert f'cp "$src"/*.md "$dst"/{CAMPAIGN}.yml "$seen/workflows/"' in script

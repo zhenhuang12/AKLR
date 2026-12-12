@@ -156,9 +156,23 @@ jobs:
             const runs = await github.rest.actions.listWorkflowRuns({ ...workflow, per_page: 30 });
             const waits = ['queued', 'pending', 'requested', 'waiting'];
             const every = run => (run.display_title || '').trim() === 'shepherd';
-            if (runs.data.workflow_runs.some(run => waits.includes(run.status) && every(run))) {
-              core.info('a pass over every request already waits; it reads this campaign too');
-              return;
+            // GitHub can report queued between jobs, after the agent has already read the campaign index.
+            const unstarted = async run => {
+              try {
+                const { data } = await github.rest.actions.listJobsForWorkflowRun({
+                  ...context.repo, run_id: run.id, filter: 'latest', per_page: 100,
+                });
+                return data.jobs.every(job => job.name === 'pre_activation' && waits.includes(job.status));
+              } catch (error) {
+                core.info(`jobs of run ${run.id} unread: ${error.message}`);
+                return false;
+              }
+            };
+            for (const run of runs.data.workflow_runs) {
+              if (waits.includes(run.status) && every(run) && await unstarted(run)) {
+                core.info(`pass ${run.id} over every request has not begun; it reads this campaign too`);
+                return;
+              }
             }
             await github.rest.actions.createWorkflowDispatch({ ...workflow, ref: 'main' });
   # The campaign runs on the one runner its attempt's provision registered. A rerun of it alone has the
