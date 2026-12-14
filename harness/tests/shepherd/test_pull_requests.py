@@ -7,7 +7,8 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2] / "automations/shepherd"
-WORKFLOWS = ROOT.parents[2] / ".github/workflows"
+WORKFLOWS = ROOT / "workflows"
+PUBLISHED = ROOT.parents[2] / ".github/workflows"
 REPOSITORY = "AMD-AGI/AKLR"
 BOT, BOUND_SHA, LATER_SHA = "aklr-shepherd[bot]", "fc967b24ee6f565b7f1f6cb147f2e242df1bbbad", "e" * 40
 ISSUE_URL = f"https://api.github.com/repos/{REPOSITORY}/issues/644"
@@ -232,7 +233,7 @@ def test_the_shepherd_is_the_one_entry_and_takes_a_pull_request_by_mention_or_by
     assert on["issues"] == {"types": ["labeled"], "names": ["shepherd"]}
     assert on["issue_comment"] == {"types": ["created"]}
     inputs = on["workflow_dispatch"]["inputs"]
-    assert set(inputs) == {"item_number", "pr"} and not any(
+    assert set(inputs) == {"item_number", "running_issue", "pr"} and not any(
         given.get("required") for given in inputs.values()
     )
     # No periodic scan starts a pass: a wake calls the shepherd for one request. A call takes the wake's resume
@@ -241,8 +242,8 @@ def test_the_shepherd_is_the_one_entry_and_takes_a_pull_request_by_mention_or_by
     called = on["workflow_call"]["inputs"]
     assert set(called) == {"resume_issue", "resume_run_id", "resume_attempt", "resume_reason"}
     assert not any(given.get("required") for given in called.values())
-    assert "pr" not in called and "item_number" not in called
-    assert not (WORKFLOWS / "shepherd-scheduled-check.yml").exists()
+    assert "pr" not in called and "item_number" not in called and "running_issue" not in called
+    assert not any((folder / "shepherd-scheduled-check.yml").exists() for folder in (WORKFLOWS, PUBLISHED))
     assert "schedule" not in yaml.safe_load((WORKFLOWS / "shepherd-wake.yml").read_text())[True]
 
 
@@ -255,7 +256,9 @@ def test_no_pull_request_event_starts_the_issue_agent_or_its_campaign_fetch():
     for expected_clause in (
         "github.event_name == 'issues'",
         "github.event.inputs.item_number != ''",
-        "has_running == 'true'",
+        "inputs.running_issue != ''",
+        "inputs.resume_issue != ''",
+        "needs.check_request.outputs.stale != 'true'",
     ):
         assert expected_clause in agent_if, expected_clause
     fetch = next(step for step in front["steps"] if step["name"] == "Download campaign artifacts")
@@ -269,8 +272,11 @@ def test_a_pull_request_run_is_titled_by_its_pull_request_and_never_queues_with_
     assert "format('pr {0}', github.event.issue.number || github.event.inputs.pr)" in name
     assert "github.event.issue.pull_request || github.event.inputs.pr" in name
     group = front["concurrency"]["group"]
-    assert "format('shepherd-pr-{0}', github.run_id)" in group and "|| 'shepherd'" in group
-    assert "github.event_name == 'issue_comment' || github.event.inputs.pr" in group
+    assert group.startswith(
+        "${{ (github.event_name == 'issue_comment' || github.event.inputs.pr) && "
+        "format('shepherd-pr-{0}', github.run_id) ||"
+    )
+    assert "|| 'shepherd'" not in group
 
 
 def test_the_pull_request_job_admits_only_a_member_on_main_and_never_beside_an_issue():
@@ -285,6 +291,8 @@ def test_the_pull_request_job_admits_only_a_member_on_main_and_never_beside_an_i
     assert "github.ref == 'refs/heads/main'" in route["if"] and "github.event.inputs.pr" in route["if"]
     enter = next(step for step in job["steps"] if step.get("id") == "enter")
     assert enter["env"]["ITEM_NUMBER"] == "${{ inputs.item_number }}" and "not both" in enter["run"]
+    assert enter["env"]["RUNNING_ISSUE"] == "${{ inputs.running_issue }}"
+    assert '[[ -z "$ITEM_NUMBER$RUNNING_ISSUE" ]]' in enter["run"]
     assert "--config" not in enter["run"]
 
 

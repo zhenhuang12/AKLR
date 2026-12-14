@@ -7,10 +7,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = (
-    Path(__file__).resolve().parents[2]
-    / "automations/shepherd/optimize-and-deliver-kernels/campaign/campaign_io.py"
-)
+SCRIPT = Path(__file__).resolve().parents[2] / "automations/shepherd/scripts/campaign/runtime/campaign_io.py"
 SCHEMA = "aklr/plugins/aiter/provider/gemm/impls/flydsl/name/abc.json"
 
 

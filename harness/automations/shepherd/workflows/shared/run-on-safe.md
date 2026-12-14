@@ -41,6 +41,6 @@ safe-outputs:
             SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
             SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
           run: >-
-            python3 -I harness/automations/shepherd/scripts/safe_launcher.py cancel
-            --config .github/workflows/shared/safe-mcp.md
+            python3 -I harness/automations/shepherd/scripts/safe/launcher.py cancel
+            --config harness/automations/shepherd/workflows/shared/safe-mcp.md
 ---

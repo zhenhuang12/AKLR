@@ -15,7 +15,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[3]
 SHEPHERD = REPO / "harness/automations/shepherd"
-SCRIPT = SHEPHERD / "optimize-and-deliver-kernels/campaign.py"
+SCRIPT = SHEPHERD / "scripts/campaign/manager.py"
 SCHEMA = "aklr/plugins/aiter/provider/gemm/impls/flydsl/name/abc.json"
 TOKEN = "github-token"
 CONFIG = {
@@ -33,7 +33,7 @@ CONFIG = {
     },
     "results": {"created_within_hours": 72, "artifact_max_mb": 1},
 }
-RESOURCES = REPO / ".github/workflows/shared/safe-mcp.md"
+RESOURCES = SHEPHERD / "workflows/shared/safe-mcp.md"
 PLAYBOOK = SHEPHERD / "playbooks/optimize-and-deliver-kernels.md"
 BRANCH_TIP_SHA = "c" * 40
 TASK = "optimize-and-deliver-kernels"
@@ -110,7 +110,8 @@ class FakeGitHubHandler(BaseHTTPRequestHandler):
                 {"name": f"other-{index}", "status": "completed"} for index in range(state.get("others", 0))
             ]
             if run_id not in state.get("unprovisioned", ()):
-                jobs.append({"name": "execute", "status": state.get("waits", {}).get(run_id, "in_progress")})
+                wait = state.get("waits", {}).get(run_id, "in_progress")
+                jobs.append({"name": "execute", **({"status": wait} if isinstance(wait, str) else wait)})
             jobs = [{"id": index, **job} for index, job in enumerate(jobs)]
             return self.page("jobs", jobs, query)
         if path.startswith("/actions/runs/") and path.endswith("/artifacts"):
@@ -576,7 +577,7 @@ def test_available_cpus_are_affinity_capped_by_cgroup_quota(tmp_path, membership
         (tmp_path / "membership").write_text(membership)
     load = (
         "import importlib.util, sys\n"
-        f"spec = importlib.util.spec_from_file_location('campaign', {str(SCRIPT)!r})\n"
+        f"spec = importlib.util.spec_from_file_location('manager', {str(SCRIPT)!r})\n"
         "module = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(module)\n"
         f"print(module.available_cpus({str(cgroup)!r}, {str(tmp_path / 'membership')!r}))\n"
@@ -740,7 +741,49 @@ def test_collect_results_pages_jobs_and_artifacts_but_skips_completed_jobs(fake,
     assert index["complete"] is True and "incomplete" not in index
     assert index["campaigns"]["70"]["returned"] == ["result.json"]
     assert index["campaigns"]["71"]["status"] == "queued"
-    assert not [path for path, _, _ in fake.state["calls"] if path.endswith("/runs/70/jobs")]
+    assert not [path for path, _, _ in fake.state["calls"] if "/runs/70/" in path and path.endswith("/jobs")]
+
+
+def test_collect_results_reads_the_campaign_job_of_each_runs_own_attempt_as_publish_track_does(
+    fake, repo, tmp_path
+):
+    legacy = a_run(77, status="in_progress")
+    del legacy["run_attempt"]
+    fake.state["runs"] = [
+        a_run(71, status="in_progress", attempt=2),
+        a_run(72, status="in_progress"),
+        a_run(73, status="in_progress"),
+        a_run(74, status="in_progress"),
+        legacy,
+    ]
+    fake.state["waits"] = {
+        "71": "queued",
+        "72": {"status": "queued", "runner_name": "shepherd-jit-0123456789ab"},
+        "73": {"status": "queued", "steps": [{"name": "Set up job", "status": "in_progress"}]},
+        "74": "unknown",
+        "77": "waiting",
+    }
+    assert run(fake, repo, "collect-results", tmp_path / "out").returncode == 0
+    index = json.loads((tmp_path / "out/index.json").read_text())["campaigns"]
+    statuses = {run_id: index[run_id]["status"] for run_id in ("71", "72", "73", "74", "77")}
+    # A runner that took the job, or a step it started, is a campaign that runs, as publish-track writes it;
+    # a status GitHub does not document leaves the run's own.
+    assert statuses == {
+        "71": "queued",
+        "72": "in_progress",
+        "73": "in_progress",
+        "74": "in_progress",
+        "77": "queued",
+    }
+    assert (index["77"]["attempt"], index["77"]["workload_name"]) == (1, "shepherd-77-1")
+    jobs = sorted(path for path, _, _ in fake.state["calls"] if path.endswith("/jobs"))
+    assert jobs == [
+        "/repos/r/r/actions/runs/71/attempts/2/jobs",
+        "/repos/r/r/actions/runs/72/attempts/1/jobs",
+        "/repos/r/r/actions/runs/73/attempts/1/jobs",
+        "/repos/r/r/actions/runs/74/attempts/1/jobs",
+        "/repos/r/r/actions/runs/77/attempts/1/jobs",
+    ]
 
 
 def test_collect_results_of_every_counted_run_are_complete(fake, repo, tmp_path):

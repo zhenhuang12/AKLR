@@ -4,11 +4,11 @@ The shepherd's playbook `example`: say here in the third person what it does for
 delivers. The shepherd's agent reads this page when a request is routed here, and follows it for that
 request. Then say, in a few sentences, what a pass does and when the shepherd comes back to the request.
 
-An issue playbook is this page and a row of the table in "Route a request" of `.github/workflows/shepherd.md`: its name
+An issue playbook is this page and a row of the table in "Route a request" of `harness/automations/shepherd/workflows/shepherd.md`: its name
 (this file's), what a request that fits asks, in the words requests use, what does not fit, and this
 page's path. It has no front matter and is not compiled. What it needs of gh-aw (a safe output, a tool, a
-step that runs before the agent) is declared in `.github/workflows/shepherd.md`, which issue playbooks share, as
-are the engine, the request's file, the output style and the GPU (`.github/workflows/shared/`). This page itself
+step that runs before the agent) is declared in `harness/automations/shepherd/workflows/shepherd.md`, which issue playbooks share, as
+are the engine, the request's file, the output style and the GPU (`harness/automations/shepherd/workflows/shared/`). This page itself
 is a template, never a route.
 
 ## Task configuration

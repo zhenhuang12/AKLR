@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-RUNNER = Path(__file__).resolve().parents[2] / "automations/shepherd/optimize-and-deliver-kernels/campaign"
+RUNNER = Path(__file__).resolve().parents[2] / "automations/shepherd/scripts/campaign/runtime"
 
 
 def retried(tmp_path, script):

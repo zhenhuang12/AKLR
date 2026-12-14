@@ -12,7 +12,7 @@ RESOURCES = {"max_concurrent": 1}
 
 @pytest.fixture
 def safe_config():
-    spec = importlib.util.spec_from_file_location("safe_config_yaml_under_test", SCRIPTS / "safe_config.py")
+    spec = importlib.util.spec_from_file_location("safe_config_yaml_under_test", SCRIPTS / "safe/config.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -106,11 +106,11 @@ def test_frontmatter_without_one_plain_https_url_is_refused(safe_config, tmp_pat
 def test_the_resources_are_read_without_pyyaml(tmp_path):
     path = a_page(tmp_path, "")
     code = (
-        "import sys; sys.modules['yaml'] = None; sys.path.insert(0, sys.argv[1]); import safe_config; "
+        "import sys; sys.modules['yaml'] = None; sys.path.insert(0, sys.argv[1]); import config as safe_config; "
         "print(safe_config.json_block(sys.argv[2], safe_config.SECTION))"
     )
     process_result = subprocess.run(
-        [sys.executable, "-I", "-c", code, str(SCRIPTS), str(path)], capture_output=True, text=True
+        [sys.executable, "-I", "-c", code, str(SCRIPTS / "safe"), str(path)], capture_output=True, text=True
     )
     assert process_result.returncode == 0, process_result.stderr
     assert process_result.stdout.strip() == str(RESOURCES)

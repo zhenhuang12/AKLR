@@ -13,14 +13,15 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
+from replayed_jobs import running_execute, waiting_execute
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 SHEPHERD = REPOSITORY / "harness/automations/shepherd"
-SCRIPT = SHEPHERD / "scripts/safe_launcher.py"
-SAFE_CONFIG = SHEPHERD / "scripts/safe_config.py"
-RUNNER_SCRIPT = SHEPHERD / "scripts/start_jit_runner.sh"
-CONFIG = REPOSITORY / ".github/workflows/shared/safe-mcp.md"
-RUN_ON_SAFE = REPOSITORY / ".github/workflows/shared/run-on-safe.md"
+SCRIPT = SHEPHERD / "scripts/safe/launcher.py"
+SAFE_CONFIG = SHEPHERD / "scripts/safe/config.py"
+RUNNER_SCRIPT = SHEPHERD / "scripts/safe/start_jit_runner.sh"
+CONFIG = SHEPHERD / "workflows/shared/safe-mcp.md"
+RUN_ON_SAFE = SHEPHERD / "workflows/shared/run-on-safe.md"
 IMAGE = "registry.example/aiter@sha256:" + "a" * 64
 TOKEN, KEY = "ghs_github-token-value", "safe-api-key-value"
 REGISTRATION = "ZW5jb2RlZC1qaXQtY29uZmln+/=="
@@ -105,10 +106,31 @@ class FakeLauncherApi:
             "startTime": "",
             "pods": [],
         }
-        self.run = {"id": int(RUN_ID), "path": WORKFLOW, "run_attempt": 2, "status": "in_progress"}
+        self.run = {
+            "id": int(RUN_ID),
+            "path": WORKFLOW,
+            "run_attempt": 2,
+            "status": "in_progress",
+            "event": "workflow_dispatch",
+            "head_branch": "main",
+            "head_repository": {"full_name": "r/r"},
+            "display_title": "campaign #5 gemm x1",
+        }
         self.jobs = [
-            {"name": "provision", "status": "completed", "conclusion": "success", "runner_name": "r"},
-            {"name": "execute", "status": "queued", "conclusion": None, "runner_name": None},
+            {
+                "name": "provision",
+                "status": "completed",
+                "conclusion": "success",
+                "runner_name": "r",
+                "run_attempt": 2,
+            },
+            {
+                "name": "execute",
+                "status": "queued",
+                "conclusion": None,
+                "runner_name": None,
+                "run_attempt": 2,
+            },
         ]
         self.cancel_ends_run = True
         self.answers = {}
@@ -390,7 +412,7 @@ def test_the_track_links_go_into_the_targets_cell_of_the_shepherds_own_progress_
     ]
     code, response_json, err = publish_track(launcher, capsys, tmp_path)
     assert code == 0, err
-    assert response_json == {"issue": 5, "comment_id": 5, "track": "added"}
+    assert response_json == {"issue": 5, "comment_id": 5, "track": "added", "execute": "queued"}
     (edited,) = fake.sent("PATCH")
     assert edited["url"] == f"{GITHUB}/repos/r/r/issues/comments/5"
     assert edited["body"] == {"body": a_body(a_row(status="queued", track=LINKS))}
@@ -488,7 +510,12 @@ def test_the_links_go_into_each_row_of_the_campaigns_targets_alone(
 def test_track_links_already_in_their_cell_are_not_written_again(launcher, fake, capsys, tmp_path):
     fake.comments = [a_comment(1, body=a_body(a_row(status="running", track=LINKS)))]
     code, response_json, err = publish_track(launcher, capsys, tmp_path)
-    assert code == 0 and response_json == {"issue": 5, "comment_id": 1, "track": "present"}, err
+    assert code == 0 and response_json == {
+        "issue": 5,
+        "comment_id": 1,
+        "track": "present",
+        "execute": "queued",
+    }, err
     assert not fake.sent("PATCH")
 
 
@@ -533,7 +560,7 @@ def test_a_target_whose_cell_is_not_certain_writes_nothing(
     fake.comments = [a_comment(1, body=a_body(*rows, after=f"\n\n{TRACK_BLOCK}"))]
     code, response_json, err = publish_track(launcher, capsys, tmp_path, CAMPAIGN_PAYLOAD=payload)
     assert code == 1 and response_json is None
-    assert err.startswith("safe_launcher.py: refused: ") and reason in err
+    assert err.startswith("launcher.py: refused: ") and reason in err
     assert not fake.sent("PATCH")
 
 
@@ -549,7 +576,7 @@ def test_without_a_progress_comment_nothing_is_written_and_the_job_fails(launche
     fake.comments = [a_comment(1, login="someone", kind="User"), a_comment(2, login="other[bot]")]
     code, response_json, err = publish_track(launcher, capsys, tmp_path)
     assert code == 1 and response_json is None
-    assert err.strip() == "safe_launcher.py: refused: issue 5 has no progress comment of aklr-shepherd[bot]"
+    assert err.strip() == "launcher.py: refused: issue 5 has no progress comment of aklr-shepherd[bot]"
     assert not fake.sent("PATCH") and not fake.sent("POST")
 
 
@@ -558,6 +585,203 @@ def test_a_track_edit_github_refuses_is_said(launcher, fake, capsys, tmp_path):
     fake.answers[("PATCH", "/issues/comments/1")] = (403, {"message": "forbidden"})
     code, response_json, err = publish_track(launcher, capsys, tmp_path)
     assert code == 1 and response_json is None and "PATCH /repos/r/r/issues/comments/1: 403" in err
+
+
+def an_execute(status="queued", runner=None, steps=(), conclusion=None, **more):
+    return {
+        "name": "execute",
+        "status": status,
+        "conclusion": conclusion,
+        "runner_name": runner,
+        "steps": [{"name": name, "status": state} for name, state in steps],
+        "run_attempt": 2,
+        **more,
+    }
+
+
+STARTED = an_execute("in_progress", "shepherd-jit-0123456789ab", [("Set up job", "completed")])
+
+
+@pytest.mark.parametrize(
+    ("execute", "status", "expected"),
+    [
+        (an_execute(), "planned", "queued"),
+        (STARTED, "planned", "running"),
+        (an_execute("queued", "shepherd-jit-0123456789ab"), "planned", "running"),
+        (an_execute("in_progress"), "planned", "running"),
+        (STARTED, "queued", "running"),
+        (an_execute(), "running", "running"),
+        (STARTED, "reworking", "reworking"),
+        (an_execute(), "passed", "passed"),
+    ],
+    ids=[
+        "waiting",
+        "started",
+        "runner-took-it",
+        "in-progress",
+        "queued-to-running",
+        "no-rollback",
+        "reworking-kept",
+        "ended-kept",
+    ],
+)
+def test_the_status_is_the_live_state_of_the_attempts_execute_job_and_never_goes_back(
+    launcher, fake, capsys, tmp_path, execute, status, expected
+):
+    fake.jobs = [
+        {"name": "provision", "status": "completed", "conclusion": "success", "run_attempt": 2},
+        execute,
+    ]
+    fake.comments = [
+        a_comment(1, body=a_body(a_row(status=status, track=LINKS if status == "passed" else "—")))
+    ]
+    code, response_json, err = publish_track(launcher, capsys, tmp_path)
+    assert code == 0, err
+    assert fake.comments[0]["body"] == a_body(a_row(status=expected, track=LINKS))
+    assert response_json["execute"] == ("queued" if execute == an_execute() else "running")
+    (jobs,) = fake.sent("GET", "/jobs")
+    assert jobs["path"] == f"/repos/r/r/actions/runs/{RUN_ID}/attempts/2/jobs"
+
+
+@pytest.mark.parametrize(
+    ("run", "execute", "reason"),
+    [
+        ({"run_attempt": 3}, an_execute(), f"run {RUN_ID} is at attempt 3, not 2"),
+        ({}, an_execute("completed", "r", [("Set up job", "completed")], "success"), "execute has ended"),
+        ({}, an_execute("completed", conclusion="cancelled"), "execute has ended"),
+        ({"status": "completed", "conclusion": "failure"}, an_execute(), f"run {RUN_ID} has completed"),
+    ],
+    ids=["later-attempt", "ended", "cancelled", "run-completed"],
+)
+def test_a_stale_attempt_or_an_ended_campaign_writes_nothing(
+    launcher, fake, capsys, tmp_path, run, execute, reason
+):
+    fake.run = {**fake.run, **run}
+    fake.jobs = [execute]
+    fake.comments = [a_comment(1)]
+    code, response_json, err = publish_track(launcher, capsys, tmp_path)
+    assert code == 0, err
+    assert response_json == {"issue": 5, "comment_id": 1, "track": "skipped", "reason": reason}
+    assert not fake.sent("PATCH") and fake.comments[0]["body"] == a_body()
+
+
+@pytest.mark.parametrize(
+    ("run", "jobs", "reason"),
+    [
+        ({"path": ".github/workflows/other.yml"}, [an_execute()], "is not a run of run-on-safe.yml"),
+        ({"event": "push"}, [an_execute()], "is not a dispatched run of main in r/r"),
+        ({"head_branch": "feature"}, [an_execute()], "is not a dispatched run of main in r/r"),
+        (
+            {"head_repository": {"full_name": "fork/r"}},
+            [an_execute()],
+            "is not a dispatched run of main in r/r",
+        ),
+        ({"head_repository": None}, [an_execute()], "is not a dispatched run of main in r/r"),
+        ({"display_title": "campaign #6 gemm x1"}, [an_execute()], "is not a campaign of issue 5"),
+        ({"display_title": None}, [an_execute()], "is not a campaign of issue 5"),
+        ({"status": None}, [an_execute()], "is None"),
+        ({}, [], "has 0 jobs execute, not one"),
+        ({}, [an_execute(), an_execute()], "has 2 jobs execute, not one"),
+        ({}, [an_execute(run_attempt=1)], "execute of attempt 1, not 2"),
+        ({}, [an_execute(run_attempt=None)], "execute of attempt None, not 2"),
+        ({}, [an_execute("unknown")], "execute is 'unknown'"),
+        ({}, [an_execute(None)], "execute is None"),
+        ({}, [an_execute(steps=[("Set up job", None)])], "execute is 'queued'"),
+        ({}, [{**an_execute(), "steps": "x"}], "execute is 'queued'"),
+    ],
+    ids=[
+        "other-workflow",
+        "pushed",
+        "other-branch",
+        "fork",
+        "no-head-repository",
+        "other-issue",
+        "untitled",
+        "run-status-missing",
+        "no-execute",
+        "two-executes",
+        "other-attempts-job",
+        "job-attempt-missing",
+        "unknown-status",
+        "missing-status",
+        "unknown-step",
+        "steps-not-a-list",
+    ],
+)
+def test_a_run_whose_campaign_job_is_not_certain_writes_nothing(
+    launcher, fake, capsys, tmp_path, run, jobs, reason
+):
+    fake.run = {**fake.run, **run}
+    fake.jobs = jobs
+    fake.comments = [a_comment(1)]
+    code, response_json, err = publish_track(launcher, capsys, tmp_path)
+    assert code == 1 and response_json is None
+    assert err.startswith("launcher.py: refused: ") and reason in err
+    assert not fake.sent("PATCH")
+
+
+@pytest.mark.parametrize(
+    ("execute", "expected"),
+    [(running_execute(2), "running"), (waiting_execute(2), "queued")],
+    ids=["replayed-running", "pending-steps-waiting"],
+)
+def test_the_status_of_a_job_as_github_lists_it_with_pending_steps(
+    launcher, fake, capsys, tmp_path, execute, expected
+):
+    fake.jobs = [execute]
+    fake.comments = [a_comment(1)]
+    code, response_json, err = publish_track(launcher, capsys, tmp_path)
+    assert code == 0 and response_json["execute"] == expected, err
+    assert fake.comments[0]["body"] == a_body(a_row(status=expected, track=LINKS))
+
+
+def test_the_track_is_published_without_primus_safes_key(launcher, fake, capsys, tmp_path):
+    fake.comments = [a_comment(1)]
+    code, response_json, err = publish_track(launcher, capsys, tmp_path, SAFE_API_KEY="")
+    assert code == 0 and response_json["track"] == "added", err
+    assert not [call for call in fake.calls if "/api/v1" in call["path"]]
+    assert all(KEY not in json.dumps(call["headers"]) for call in fake.calls)
+
+
+def test_the_live_state_is_read_after_the_comment_and_just_before_the_write(
+    launcher, fake, capsys, tmp_path, monkeypatch
+):
+    fake.comments = [a_comment(1)]
+    answer = fake.answer
+
+    def execute_starts_while_the_comment_is_read(method, path, query):
+        if path.endswith("/comments"):
+            fake.jobs = [STARTED]
+        return answer(method, path, query)
+
+    monkeypatch.setattr(fake, "answer", execute_starts_while_the_comment_is_read)
+    code, response_json, err = publish_track(launcher, capsys, tmp_path)
+    assert code == 0 and response_json["execute"] == "running", err
+    assert fake.steps() == [
+        "GET /issues/5/comments",
+        f"GET /actions/runs/{RUN_ID}",
+        f"GET /actions/runs/{RUN_ID}/attempts/2/jobs",
+        "PATCH /issues/comments/1",
+    ]
+    assert fake.comments[0]["body"] == a_body(a_row(status="running", track=LINKS))
+
+
+def test_two_runs_of_one_request_each_keep_the_others_row(launcher, fake, capsys, tmp_path):
+    tagged = (f"`{SCHEMA}` `run:gemm` (m=6)", f"`{SCHEMA}` `run:gemm-large` (m=4096)")
+    fake.comments = [a_comment(1, body=a_body(a_row(tagged[0]), a_row(tagged[1])))]
+    fake.jobs = [STARTED]
+    code, _, err = publish_track(launcher, capsys, tmp_path, CAMPAIGN_PAYLOAD=a_payload(slug="gemm-large"))
+    assert code == 0, err
+    other_links = LINKS.replace(RUN_ID, "987654321").replace("id=w-1", "id=w-2")
+    fake.run, fake.jobs = {**fake.run, "id": 987654321}, [an_execute()]
+    code, _, err = publish_track(
+        launcher, capsys, tmp_path, GITHUB_RUN_ID="987654321", WORKLOAD_ID="w-2", CAMPAIGN_PAYLOAD=a_payload()
+    )
+    assert code == 0, err
+    assert fake.comments[0]["body"] == a_body(
+        a_row(tagged[0], status="queued", track=other_links),
+        a_row(tagged[1], status="running", track=LINKS),
+    )
 
 
 @pytest.mark.parametrize(
@@ -646,7 +870,7 @@ def test_pod_sizes_come_from_inputs_or_defaults(launcher, fake, capsys, tmp_path
 def test_inputs_outside_the_config_start_nothing(launcher, fake, capsys, tmp_path, stack, given, reason):
     code, response_json, err, output = provision(launcher, capsys, tmp_path, stack, inputs(**given))
     assert code == 1 and response_json is None and output == ""
-    assert err.strip() == f"safe_launcher.py: refused: {reason}"
+    assert err.strip() == f"launcher.py: refused: {reason}"
     assert {call["method"] for call in fake.calls} <= {"GET"}
 
 
@@ -709,7 +933,7 @@ def test_active_pods_are_counted_across_workspaces(launcher, fake, capsys, tmp_p
         launcher, capsys, tmp_path, stack, config=a_config(tmp_path, max_concurrent=3)
     )
     assert code == 1 and output == ""
-    assert err.strip() == "safe_launcher.py: refused: 3 pods run, and max_concurrent is 3"
+    assert err.strip() == "launcher.py: refused: 3 pods run, and max_concurrent is 3"
     listed = [parse_qs(urlsplit(call["url"]).query) for call in fake.sent("GET", "/api/v1/workloads")]
     assert listed == [
         {"limit": ["1000"], "offset": ["0"], "workspaceId": [workspace]} for workspace in WORKSPACES
@@ -723,7 +947,7 @@ def test_the_pods_that_run_are_counted_on_every_page_of_a_workspace(launcher, fa
     code, _, err, _ = provision(
         launcher, capsys, tmp_path, stack, config=a_config(tmp_path, max_concurrent=1)
     )
-    assert code == 1 and err.strip() == "safe_launcher.py: refused: 1 pods run, and max_concurrent is 1"
+    assert code == 1 and err.strip() == "launcher.py: refused: 1 pods run, and max_concurrent is 1"
     offsets = [
         parse_qs(urlsplit(call["url"]).query)["offset"] for call in fake.sent("GET", "/api/v1/workloads")
     ]
@@ -804,7 +1028,7 @@ def test_a_pod_safe_does_not_start_removes_its_runner(launcher, fake, capsys, tm
     fake.answers[("POST", "/api/v1/workloads")] = (500, echoed)
     code, _, err, output = provision(launcher, capsys, tmp_path, stack)
     assert code == 1 and output == ""
-    assert err.startswith("safe_launcher.py: refused: POST /api/v1/workloads: 500 ")
+    assert err.startswith("launcher.py: refused: POST /api/v1/workloads: 500 ")
     assert err.strip().endswith("; removed runner 7") and "***" in err
     label = fake.sent("POST", "generate-jitconfig")[0]["body"]["name"]
     assert fake.steps()[-3:] == [
@@ -931,7 +1155,7 @@ def test_no_key_or_registration_is_printed_whatever_fails(launcher, fake, capsys
     fake.answers[("POST", "generate-jitconfig")] = OSError(f"connection reset for {TOKEN}")
     code, _, err, _ = provision(launcher, capsys, tmp_path, stack)
     assert code == 1 and err.strip() == (
-        "safe_launcher.py: refused: POST /repos/r/r/actions/runners/generate-jitconfig: connection reset for ***"
+        "launcher.py: refused: POST /repos/r/r/actions/runners/generate-jitconfig: connection reset for ***"
     )
 
 
@@ -1028,10 +1252,22 @@ def test_a_pod_that_is_not_stuck_or_failed_is_not_cancelled(launcher, fake, caps
         [{"name": "execute", "status": "queued", "conclusion": None, "runner_name": "shepherd-jit-x"}],
         [{"name": "execute", "status": "queued", "conclusion": None, "runner_id": 5}],
         [{"name": "execute", "status": "queued", "steps": [{"status": "in_progress"}]}],
+        [running_execute(2)],
+        [{"name": "execute", "status": "queued", "steps": [{"status": "unknown"}]}],
         [{"name": "provision", "status": "completed", "conclusion": "success", "runner_name": "r"}],
         [{"name": "execute", "status": "queued"}, {"name": "execute", "status": "queued"}],
     ],
-    ids=["running", "ran", "taken", "runner-id", "stepped", "missing", "twice"],
+    ids=[
+        "running",
+        "ran",
+        "taken",
+        "runner-id",
+        "stepped",
+        "replayed-running",
+        "unknown-step",
+        "missing",
+        "twice",
+    ],
 )
 def test_an_attempt_whose_campaign_started_or_is_unknown_is_not_cancelled(
     launcher, fake, capsys, tmp_path, jobs
@@ -1041,6 +1277,15 @@ def test_an_attempt_whose_campaign_started_or_is_unknown_is_not_cancelled(
     assert code == 1 and response_json["cancelled"] == []
     assert "execute" in response_json["refused"][0]["reason"]
     assert not fake.sent("DELETE") and not fake.sent("POST")
+
+
+def test_a_campaign_whose_steps_are_all_pending_is_unstarted_and_may_be_cancelled(
+    launcher, fake, capsys, tmp_path
+):
+    fake.jobs = [waiting_execute(2)]
+    code, response_json, _ = cancel(launcher, capsys, tmp_path, [a_cancel()])
+    assert code == 0 and response_json["refused"] == []
+    assert fake.steps() == ONE_CANCEL
 
 
 def test_a_list_of_jobs_that_is_not_whole_cancels_nothing(launcher, fake, capsys, tmp_path):
@@ -1346,7 +1591,7 @@ def test_runner_script_runs_one_runner_without_github_api_calls():
     assert "gh api" not in text and "api.github.com" not in text and "generate-jitconfig" not in text
     assert "docker" not in text and "env -i" not in text and "PATH=" not in text and "shared_nfs" not in text
     assert "sha256sum -c" in text and "tar --no-same-owner -xzf runner.tgz" in text
-    assert "REGISTRATION" not in text and "--jitconfig" not in text and "safe_launcher.py" in text
+    assert "REGISTRATION" not in text and "--jitconfig" not in text and "launcher.py provision" in text
 
 
 def a_runner_pack(tmp_path):

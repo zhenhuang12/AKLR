@@ -24,7 +24,7 @@ TRUSTED_BOTS = [
 
 
 def load_workflow():
-    source = (REPOSITORY / ".github/workflows/maintain-pull-requests.md").read_text().removeprefix("---\n")
+    source = (ROOT / "workflows/maintain-pull-requests.md").read_text().removeprefix("---\n")
     front, prompt = source.split("\n---\n", 1)
     lock = (REPOSITORY / ".github/workflows/maintain-pull-requests.lock.yml").read_text()
     return yaml.safe_load(front), " ".join(prompt.split()), yaml.safe_load(lock), lock

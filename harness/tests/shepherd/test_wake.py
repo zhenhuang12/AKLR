@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
+from replayed_jobs import running_execute, waiting_execute
 
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "harness/automations/shepherd/scripts/wake.py"
@@ -148,7 +149,7 @@ def waiting_for_its_runner(state, execute="queued", **more):
     ]
 
 
-def preflight(tmp_path, github, event_name, event, actor=APP, attempt="1", pickup="0"):
+def preflight(tmp_path, github, event_name, event, actor=APP, attempt="1", pickup="0", script=SCRIPT):
     """Run `wake.py preflight` as the workflow's step does and return its outputs and its result."""
     event_path, output = tmp_path / "event.json", tmp_path / "output"
     event_path.write_text(json.dumps(event))
@@ -166,7 +167,7 @@ def preflight(tmp_path, github, event_name, event, actor=APP, attempt="1", picku
         "GH_TOKEN": TOKEN,
     }
     done = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), "preflight", "--allowed-bot", APP, "--pickup-seconds", pickup],
+        [sys.executable, "-I", str(script), "preflight", "--allowed-bot", APP, "--pickup-seconds", pickup],
         env=env,
         capture_output=True,
         text=True,
@@ -186,6 +187,16 @@ def test_a_completed_campaign_run_resumes_its_running_issue(tmp_path, github):
         "attempt": "2",
         "reason": "completed",
     }
+
+
+def test_the_wake_needs_only_the_shared_github_modules_beside_it(tmp_path, github):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("wake.py", "github_api.py", "run_on_safe.py"):
+        (scripts / name).write_bytes((SCRIPT.parent / name).read_bytes())
+    outputs, done = preflight(tmp_path, github, "workflow_run", completed_event(), script=scripts / "wake.py")
+    assert done.returncode == 0, done.stderr
+    assert outputs["resume"] == "true" and outputs["issue"] == "42"
 
 
 def rerun(state):
@@ -281,6 +292,19 @@ def test_a_due_queue_timeout_resumes_the_issue_while_its_campaign_still_waits_fo
     assert len(github.state["job_reads"]) == 1
 
 
+def test_a_queue_timeout_resumes_a_campaign_whose_steps_github_lists_pending(tmp_path, github):
+    waiting_for_its_runner(github.state)
+    github.state["jobs"][("123", "2")][-1] = {"id": 3, **waiting_execute(2)}
+    outputs, done = preflight(tmp_path, github, "workflow_dispatch", dispatch_event())
+    assert done.returncode == 0, done.stderr
+    assert outputs["resume"] == "true" and outputs["reason"] == "queue_timeout"
+
+
+def replayed_running(state):
+    waiting_for_its_runner(state)
+    state["jobs"][("123", "2")][-1] = {"id": 3, **running_execute(2)}
+
+
 def started(state):
     waiting_for_its_runner(state, execute="in_progress", runner_id=7, runner_name="shepherd-jit-0123456789ab",
                            steps=[{"name": "Set up job", "status": "in_progress"}])  # fmt: skip
@@ -295,8 +319,17 @@ def started(state):
         lambda state: state["jobs"][("123", "2")].append(dict(state["jobs"][("123", "2")][-1], id=4)),
         lambda state: state["runs"]["123"].update(status="completed"),
         rerun,
+        replayed_running,
     ],
-    ids=["runner-took-it", "campaign-ended", "step-started", "two-executes", "run-ended", "rerun"],
+    ids=[
+        "runner-took-it",
+        "campaign-ended",
+        "step-started",
+        "two-executes",
+        "run-ended",
+        "rerun",
+        "replayed",
+    ],
 )
 def test_a_queue_timeout_whose_deadline_no_longer_holds_does_not_resume(tmp_path, github, change):
     waiting_for_its_runner(github.state)

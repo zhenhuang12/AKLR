@@ -1,3 +1,6 @@
+# Source: harness/automations/shepherd/workflows/shepherd-wake.yml, which
+# harness/automations/shepherd/compile_workflows.sh publishes to .github/workflows/ unchanged: edit
+# the source and run that script, never this copy.
 name: shepherd-wake
 
 # The shepherd comes back to a request on events alone, with no periodic scans: when a run of run-on-safe
@@ -14,7 +17,7 @@ name: shepherd-wake
 # A run's title is its wake's key, `shepherd-wake <run id>-<attempt> <reason>`, and so is its concurrency
 # group: a duplicate of a wake waits until the first has ended, then preflight finds the first's agent by
 # its title and stops. Wakes of other runs, attempts or reasons never wait for or replace each other here;
-# the shepherd's own group then runs one pass at a time, and keeps every one that waits.
+# the request's group in the shepherd then runs its passes one at a time, and keeps every one that waits.
 run-name: >-
   shepherd-wake ${{ github.event_name == 'workflow_run' && format('{0}-{1} completed',
   github.event.workflow_run.id, github.event.workflow_run.run_attempt) ||
@@ -88,7 +91,6 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             harness/automations/shepherd/scripts
-            harness/automations/shepherd/optimize-and-deliver-kernels
       # The wake is read from the event's file, never written into this script; the bot is the one the
       # shepherd's activation admits, and a person needs write access, as there.
       - id: preflight

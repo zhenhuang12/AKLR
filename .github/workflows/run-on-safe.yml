@@ -1,3 +1,6 @@
+# Source: harness/automations/shepherd/workflows/run-on-safe.yml, which
+# harness/automations/shepherd/compile_workflows.sh publishes to .github/workflows/ unchanged: edit
+# the source and run that script, never this copy.
 name: run-on-safe
 
 # The shepherd finds a run by its title, and the limit counts a run's campaigns from it.
@@ -57,7 +60,7 @@ defaults:
     shell: bash
 
 env:
-  KERNEL_TASK_DIR: harness/automations/shepherd/optimize-and-deliver-kernels
+  CAMPAIGN_DIR: harness/automations/shepherd/scripts/campaign
 
 jobs:
   # Starts the run's one pod and its one-time runner, after the check the campaign makes: a run that
@@ -106,7 +109,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHEPHERD_INPUTS_JSON: ${{ toJSON(inputs) }}
         run: >-
-          python3 -I "$KERNEL_TASK_DIR/campaign.py" check
+          python3 -I "$CAMPAIGN_DIR/manager.py" check
           --playbook harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md
           --out "$RUNNER_TEMP/check"
       - id: app
@@ -126,16 +129,17 @@ jobs:
           SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
           SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
         run: >-
-          python3 -I harness/automations/shepherd/scripts/safe_launcher.py provision
-          --config .github/workflows/shared/safe-mcp.md --stack stack.json
-          --runner-script harness/automations/shepherd/scripts/start_jit_runner.sh
+          python3 -I harness/automations/shepherd/scripts/safe/launcher.py provision
+          --config harness/automations/shepherd/workflows/shared/safe-mcp.md --stack stack.json
+          --runner-script harness/automations/shepherd/scripts/safe/start_jit_runner.sh
       - name: Clean up campaign validation files
         if: always()
         run: rm -rf "$RUNNER_TEMP/check"
   # No pass comes when a pod starts: this job puts the run's and the pod's links in the rows of the run's
   # targets in the shepherd's own progress comment, the one gh-aw's add-comment rewrites. It takes the
-  # shepherd's concurrency group, so
-  # it never edits the comment while a pass may rewrite it; no job waits for it.
+  # request's concurrency group, which every run of the shepherd and of the doctor for that request holds
+  # whole, so it never edits the comment while a pass of that request may rewrite it, and waits for no
+  # other request; no job waits for it. It reads the run's jobs to tell where the campaign is.
   publish-track:
     needs: [provision]
     if: needs.provision.result == 'success'
@@ -147,7 +151,7 @@ jobs:
     permissions:
       contents: read
     concurrency:
-      group: shepherd
+      group: shepherd-issue-${{ inputs.issue }}
       cancel-in-progress: false
       queue: max
     steps:
@@ -165,6 +169,7 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-issues: write
+          permission-actions: read
       - name: Add the Track links to the progress comment
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -174,8 +179,8 @@ jobs:
           WORKLOAD_ID: ${{ needs.provision.outputs.workload_id }}
           PROVISION_ATTEMPT: ${{ needs.provision.outputs.attempt }}
         run: >-
-          python3 -I harness/automations/shepherd/scripts/safe_launcher.py publish-track
-          --config .github/workflows/shared/safe-mcp.md
+          python3 -I harness/automations/shepherd/scripts/safe/launcher.py publish-track
+          --config harness/automations/shepherd/workflows/shared/safe-mcp.md
   # The campaign runs on the one runner its attempt's provision registered. A rerun of it alone has the
   # last attempt's runner, which is gone, and a provision that gave no label has none: either fails at
   # once, on a hosted runner, and says what to do.
@@ -206,7 +211,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHEPHERD_INPUTS_JSON: ${{ toJSON(inputs) }}
         run: >-
-          python3 -I "$KERNEL_TASK_DIR/campaign.py" check
+          python3 -I "$CAMPAIGN_DIR/manager.py" check
           --playbook harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md
           --out "$RUNNER_TEMP/campaign"
           | tee -a "$GITHUB_STEP_SUMMARY"
@@ -238,7 +243,7 @@ jobs:
           campaign_output_dirs=("${campaign_dirs[@]/%//out}")
           for campaign_index in "${!specs[@]}"; do
             mkdir -p "${campaign_dirs[campaign_index]}/campaign" "${campaign_output_dirs[campaign_index]}"
-            cp -r "$KERNEL_TASK_DIR/campaign/." "${campaign_dirs[campaign_index]}/campaign/"
+            cp -r "$CAMPAIGN_DIR/runtime/." "${campaign_dirs[campaign_index]}/campaign/"
             cp "${specs[campaign_index]}" "${campaign_dirs[campaign_index]}/campaign/spec.json"
           done
           chown -R 65534:65534 "$pod_work_dir"
@@ -307,5 +312,5 @@ jobs:
           SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
           SECRET_ID: ${{ needs.provision.outputs.secret_id }}
         run: >-
-          python3 -I harness/automations/shepherd/scripts/safe_launcher.py cleanup
-          --config .github/workflows/shared/safe-mcp.md
+          python3 -I harness/automations/shepherd/scripts/safe/launcher.py cleanup
+          --config harness/automations/shepherd/workflows/shared/safe-mcp.md

@@ -1,8 +1,8 @@
 """A request's campaigns, each run of the workflow run-on-safe one of them or the few that share its
 GPU: check the campaigns a run was dispatched with, or fetch what the runs returned.
 
-    campaign.py check           --playbook PLAYBOOK.md --out DIR
-    campaign.py collect-results --playbook PLAYBOOK.md --out DIR
+    manager.py check           --playbook PLAYBOOK.md --out DIR
+    manager.py collect-results --playbook PLAYBOOK.md --out DIR
 
 The playbook's page has its limits and what a campaign runs with, as the json block of its section
 "Task configuration". The pod a run's campaigns share is the launcher's, not this script's; a pod's
@@ -29,17 +29,21 @@ import os
 import re
 import subprocess
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from safe_config import RESOURCE_FIELDS, json_block  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import run_on_safe  # noqa: E402
+from github_api import FILTERED_PAGES, GitHubApiError, fetch_paginated_items, get_github_json  # noqa: E402
+from run_on_safe import (  # noqa: E402
+    WORKFLOW,
+    campaign_count_from_title,
+    issue_number_from_title,
+)
+from safe.config import RESOURCE_FIELDS, json_block  # noqa: E402
 
-WORKFLOW = "run-on-safe.yml"
 TASK = "optimize-and-deliver-kernels"
 CAMPAIGN_ARTIFACT_FILES = ("result.json", "changes.patch", "log_tail.txt")
 RUNNING = "shepherd:running"
@@ -49,25 +53,12 @@ PAYLOAD = ("model", "slug", "targets")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 MODES = {"new", "reoptimize"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-CAMPAIGN_TITLE_PATTERN = re.compile(r"campaign #([1-9][0-9]{0,9}) (\S+)(?: x([1-9]))?")
-PER_PAGE = 100
-FILTERED_PAGES = 10
 MARGIN_MINUTES = 90
-EXECUTE_JOB_NAME = "execute"
 SECTION = "Task configuration"
-WAITING_JOB_STATUSES = ("queued", "waiting", "pending", "requested")
 
 
 class CampaignValidationError(Exception):
     pass
-
-
-class GitHubApiError(RuntimeError):
-    """An HTTP call that was answered with an error code."""
-
-    def __init__(self, message, code):
-        super().__init__(message)
-        self.code = code
 
 
 def available_cpus(cgroup="/sys/fs/cgroup", membership="/proc/self/cgroup"):
@@ -108,42 +99,6 @@ def available_cpus(cgroup="/sys/fs/cgroup", membership="/proc/self/cgroup"):
     return cpus
 
 
-def get_github_json(path, accept="application/vnd.github+json"):
-    """GET a path of this repository's API, whose response is JSON."""
-    api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
-    url = f"{api}/repos/{os.environ['GITHUB_REPOSITORY']}{path}"
-    request = urllib.request.Request(url)
-    request.add_header("Authorization", f"Bearer {os.environ['GH_TOKEN']}")
-    request.add_header("Accept", accept)
-    try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            return json.loads(response.read().decode())
-    except urllib.error.HTTPError as error:
-        error_preview = error.read().decode(errors="replace")[:500]
-        raise GitHubApiError(f"GET {url.split('?')[0]}: {error.code} {error_preview}", error.code) from None
-
-
-def fetch_paginated_items(path, key, query=None, pages=None):
-    """Every item of a paged listing, each once; the total_count GitHub gave with its last page; and
-    whether the listing ended, with a short page. It stops there, at as many items as that count, at a
-    page with no item not seen before, or after `pages` pages."""
-    found, seen, total, page = [], set(), None, 1
-    while pages is None or page <= pages:
-        query_string = urllib.parse.urlencode({**(query or {}), "per_page": PER_PAGE, "page": page})
-        response = get_github_json(f"{path}?{query_string}")
-        items, total = response[key], response.get("total_count", total)
-        # An item created while paging pushes an earlier one onto the next page.
-        fresh = [item for item in items if item["id"] not in seen]
-        seen.update(item["id"] for item in fresh)
-        found += fresh
-        if len(items) < PER_PAGE:
-            return found, total, True
-        if not fresh or (isinstance(total, int) and len(found) >= total):
-            break
-        page += 1
-    return found, total, False
-
-
 def list_campaign_runs(query):
     """The runs of the campaign workflow that match the query, newest first, and None when they are all
     of them, else why not. GitHub pages a filtered listing through its first 1000 only, and responds 422
@@ -155,17 +110,6 @@ def list_campaign_runs(query):
     if isinstance(total, int):
         return found, f"GitHub listed {len(found)} of the {total}" if len(found) < total else None
     return found, None if ended else f"GitHub listed {len(found)} of an unknown number of"
-
-
-def issue_number_from_title(run):
-    found = CAMPAIGN_TITLE_PATTERN.match(run.get("display_title") or "")
-    return found.group(1) if found else None
-
-
-def campaign_count_from_title(run):
-    """How many campaigns the run has: its title says so when they are several."""
-    found = CAMPAIGN_TITLE_PATTERN.match(run.get("display_title") or "")
-    return int(found.group(3) or 1) if found else 0
 
 
 def parse_campaign_target(item, model):
@@ -473,12 +417,11 @@ def extract_campaign_artifacts(archive, out, max_bytes_per_campaign, per_gpu):
     return extracted_files
 
 
-def campaign_job(run):
-    """The run's job that runs the campaign. The run has others, which start and end without a GPU."""
-    for job in fetch_paginated_items(f"/actions/runs/{run['id']}/jobs", "jobs")[0]:
-        if job.get("name") == EXECUTE_JOB_NAME:
-            return job
-    return None
+def campaign_job(run, attempt):
+    """The job of the run's attempt that runs the campaign. The run has others, which start and end without
+    a GPU."""
+    jobs = fetch_paginated_items(f"/actions/runs/{run['id']}/attempts/{attempt}/jobs", "jobs")[0]
+    return next(iter(run_on_safe.execute_jobs(jobs)), None)
 
 
 def collect_run_record(run, out, max_bytes_per_campaign, per_gpu):
@@ -500,9 +443,10 @@ def collect_run_record(run, out, max_bytes_per_campaign, per_gpu):
     }
     if run.get("status") != "completed":
         try:
-            job = campaign_job(run)
-            # A campaign waits for its pod's runner while the run's provision job has already run.
-            if job and job.get("status") in WAITING_JOB_STATUSES:
+            job = campaign_job(run, attempt)
+            # A campaign waits for its pod's runner while the run's provision job has already run: what
+            # publish-track writes `queued`. A state GitHub does not list leaves the run's own status.
+            if job and run_on_safe.execute_state(job) == "waiting":
                 record["status"] = "queued"
         except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
@@ -537,7 +481,7 @@ def build_campaign_index(config, out):
         index["incomplete"] = (
             f"{incomplete_reason} runs created in the last {result_policy['created_within_hours']} hours"
         )
-        print(f"campaign.py: {index['incomplete']}", file=sys.stderr)
+        print(f"manager.py: {index['incomplete']}", file=sys.stderr)
     for run in workflow_runs:
         run_id = str(run["id"])
         if run_id.isdigit():
@@ -581,5 +525,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as exc:
-        print(f"campaign.py: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"manager.py: {type(exc).__name__}: {exc}", file=sys.stderr)
         sys.exit(2)

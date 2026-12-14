@@ -3,8 +3,9 @@ name: diagnose-stops
 description: >-
   Finds why shepherd workflow runs failed or a shepherd request stopped (the label shepherd:needs-diagnose),
   from the failed runs' logs, the request's file and its campaigns' runs, and reports the cause; it alone
-  asks a request's owner (shepherd:needs-owner). When the cause is in the shepherd's
-  own files (harness/automations/shepherd and its tests), opens one draft pull request that fixes it. Use
+  asks a request's owner (shepherd:needs-owner). When the cause is in a file of the shepherd's it may change
+  (its playbooks, campaign runtime, README and tests), opens one draft pull request that fixes it. A request's
+  run holds the request's concurrency group and keeps only its file. Use
   when shepherd workflow runs failed, or when a request asks why a shepherd request stopped or failed.
 
 on:
@@ -39,6 +40,12 @@ on:
       with:
         script: |
           const { owner, repo } = context.repo;
+          // The request given by hand names its concurrency group and its file: one canonical number only.
+          const requested = (context.payload.inputs || {}).issue;
+          if (context.eventName === 'workflow_dispatch' && requested && !/^[1-9][0-9]{0,9}$/.test(requested)) {
+            core.setFailed(`issue is ${JSON.stringify(requested)}, not an issue number`);
+            return;
+          }
           const diagnosisWorkflowPath = '.github/workflows/diagnose-stops.lock.yml';
           const gpuWorkflowPath = '.github/workflows/run-on-safe.yml';
           const wakePath = '.github/workflows/shepherd-wake.yml';
@@ -99,6 +106,14 @@ on:
           core.setOutput('failed_runs', failed.slice(0, 10).join(', '));
 
 concurrency:
+  # A request's run holds the request's group, which the shepherd's runs of it and run-on-safe's publish-track
+  # share; a run for failed runs, or for another label, takes a group of its own.
+  group: >-
+    ${{ (github.event_name == 'issues' && github.event.label.name == 'shepherd:needs-diagnose' || inputs.issue) &&
+    format('shepherd-issue-{0}', github.event.issue.number || inputs.issue) ||
+    format('diagnose-stops-{0}', github.run_id) }}
+  cancel-in-progress: false
+  queue: max
   job-discriminator: ${{ github.run_id }}
 
 if: >-
@@ -139,7 +154,8 @@ tools:
   edit:
   repo-memory:
     branch-name: memory/shepherd
-    file-glob: ["*.md"]
+    # A request's run keeps only that request's file; a run for failed runs keeps none.
+    file-glob: ["${{ github.event.issue.number || inputs.issue }}.md"]
     max-patch-size: 262144
     description: One file per shepherd request, <issue>.md, shared by the shepherd and the doctor.
   agentic-workflows:
@@ -152,10 +168,10 @@ safe-outputs:
   add-comment:
     footer: false
     max: 1
-    target: "*"
+    target: "${{ github.event.issue.number || inputs.issue || '*' }}"
   replace-label:
     max: 1
-    target: "*"
+    target: "${{ github.event.issue.number || inputs.issue || '*' }}"
     allowed-transitions:
       - {from: "shepherd:needs-diagnose", to: "shepherd:needs-owner"}
       - {from: "shepherd:needs-diagnose", to: "shepherd:running"}
@@ -170,7 +186,9 @@ safe-outputs:
     base-branch: main
     auto-close-issue: false
     allowed-files:
-      - "harness/automations/shepherd/**"
+      - "harness/automations/shepherd/README.md"
+      - "harness/automations/shepherd/playbooks/**"
+      - "harness/automations/shepherd/scripts/campaign/runtime/**"
       - "harness/tests/shepherd/**"
 
 jobs:
@@ -210,7 +228,9 @@ Each request has one file, `/tmp/gh-aw/repo-memory/default/<issue>.md`, on the b
 which the shepherd writes and you share: the playbook that has the request (`Playbook: <name>`), the
 issue's text as it was labeled, the playbook's own sections, and `## Log`, one dated line per pass. Read
 it before you decide anything about the request. Of it you only add a dated line under `## Log`, which
-names this run and what you found or settled; the rest stays as it was.
+names this run and what you found or settled; the rest stays as it was. Only a run for one request, the
+issue labeled `shepherd:needs-diagnose` or given as `issue`, keeps that request's file: a run for failed
+runs reads the files and keeps none, so it writes what it found in its comment or issue instead.
 
 A request's status is one label, changed only through `replace_label`, which takes `item_number` (the
 issue), `label_to_remove` and `label_to_add`: `shepherd:running` (a playbook's work goes on),
@@ -255,7 +275,7 @@ is read as `harness/skills/read-validation/SKILL.md` says.
 | The request itself: a question to its owner, a goal out of reach, its own limit reached | one-off | report what its owner decides |
 | The moment: a pod lost, a queue, a quota, an outage, a flake | one-off | report, unless a check in the shepherd's files would have caught it before it cost a campaign: then that check is the fix |
 | A file of the shepherd's, which you may change (below) | durable | fix it (3) |
-| A workflow source or lock under `.github/workflows/` | durable | report the change for its owner (5) |
+| A workflow's source under `harness/automations/shepherd/workflows/`, `compile_workflows.sh`, a file under `.github/`, or a script outside `scripts/campaign/runtime/` | durable | report the change for its owner (5) |
 | Anything else in the repository, or upstream, or Primus-SaFE | durable | report the change it needs (5) |
 
 Give the diagnosis a confidence: high, medium or low. Low is a report that says what evidence would settle
@@ -263,12 +283,15 @@ it, never a fix.
 
 ## 3. Fix a durable cause
 
-You may change anything under `harness/automations/shepherd/` and `harness/tests/shepherd/`, and nothing
-else: a pull request that holds another path is refused whole. A change that loosens a check or a limit
-(a playbook's `limits`, `campaign.py`) says so in the pull request's first line. A playbook's page under
-`playbooks/` is read as it is and needs no compiling. Workflow sources, shared imports and locks are under
-`.github/workflows/`, outside your pull request's paths: report the change for its owner, including any new
-path, and that it must be compiled; do not edit them.
+You may change the shepherd's playbooks (`harness/automations/shepherd/playbooks/`), the campaign's
+runtime in its pod (`harness/automations/shepherd/scripts/campaign/runtime/`), its `README.md`, and
+`harness/tests/shepherd/`, and nothing else: a pull request that holds another path is refused whole. A
+change that loosens a check or a limit (a playbook's `limits`) says so in the pull request's first line. A
+playbook's page is read as it is and needs no compiling. The rest is its owner's: the workflow sources and
+shared imports under `harness/automations/shepherd/workflows/`, `compile_workflows.sh`, which publishes
+them, the files under `.github/`, and every other script under `harness/automations/shepherd/scripts/`,
+which runs in a job that holds a token or a key. Report the change one of them needs for its owner,
+including any new path, and that a workflow's change must be compiled; do not edit them.
 
 1. Search pull requests whose body has `gh-aw-workflow-id: diagnose-stops`, and issues titled
    `[shepherd-doctor]`, for the same cause. An open one exists: add one comment there with the new stop and
@@ -300,8 +323,8 @@ unless it cannot go on without its owner: then `shepherd:needs-owner`, from the 
 
 One comment on the request's issue; for failed runs with no request, or of more than one request, one
 issue that names every run and its cause, and one pull request for the cause that will stop the most runs
-again. Write it as "Output format" says. Add a dated line to the request's file's `## Log` that names this run and
-the cause.
+again. Write it as "Output format" says. In a run for one request, add a dated line to the request's file's
+`## Log` that names this run and the cause.
 
 ## Task configuration
 

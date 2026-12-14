@@ -7,7 +7,7 @@ agent read this page from the starting `main` checkout before it switches branch
 
 This page has no front matter, is not compiled and fills nothing in: what the run needs of gh-aw (its gate, the
 check of the bound head before any write, the safe outputs and their limits) is declared in
-`.github/workflows/maintain-pull-requests.md`. A pull request is never routed here by an issue's agent.
+`harness/automations/shepherd/workflows/maintain-pull-requests.md`. A pull request is never routed here by an issue's agent.
 
 ## The run
 

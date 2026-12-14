@@ -19,7 +19,6 @@ more after --pickup-seconds (default 120). Taken then, it is not resumed; otherw
 """
 
 import argparse
-import importlib.util
 import json
 import os
 import re
@@ -28,8 +27,10 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-SHEPHERD = Path(__file__).resolve().parents[1]
-CAMPAIGN_WORKFLOW_PATH = ".github/workflows/run-on-safe.yml"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import github_api  # noqa: E402
+import run_on_safe  # noqa: E402
+
 RUNNING = "shepherd:running"
 QUEUE_TIMEOUT, COMPLETED = "queue_timeout", "completed"
 DISPATCH_INPUTS = {"run_id", "run_attempt"}
@@ -46,18 +47,6 @@ WAKE_WORKFLOW = "shepherd-wake.yml"
 # The shepherd's agent job as the run of shepherd-wake lists it: its job `resume` calls the shepherd.
 RESUMED_JOB = "resume / agent"
 DEDUP_WINDOW = timedelta(days=7)
-
-
-def load_campaign():
-    spec = importlib.util.spec_from_file_location(
-        "campaign", SHEPHERD / "optimize-and-deliver-kernels/campaign.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-campaign = load_campaign()
 
 
 class Stale(Exception):
@@ -117,8 +106,8 @@ def authorize(actor, allowed_bots):
     if is_bot and actor not in allowed_bots:
         raise Refused(f"the bot {actor} may not wake the shepherd")
     try:
-        found = campaign.get_github_json(f"/collaborators/{actor}/permission")
-    except campaign.GitHubApiError as error:
+        found = github_api.get_github_json(f"/collaborators/{actor}/permission")
+    except github_api.GitHubApiError as error:
         if error.code == 404:
             raise Refused(f"{actor} is not installed on or a collaborator of the repository") from None
         raise
@@ -130,11 +119,11 @@ def check(wake, pickup_seconds):
     """The issue the wake resumes, once GitHub shows its run is still this repository's campaign on main at
     the wake's attempt, for a request that runs."""
     run = check_run(wake)
-    issue = campaign.issue_number_from_title(run)
+    issue = run_on_safe.issue_number_from_title(run)
     if issue is None:
         raise Stale(f"run {wake['run_id']}'s title names no issue")
     # As the shepherd's own pass, a request that runs is an issue labeled so, closed or not.
-    request = campaign.get_github_json(f"/issues/{issue}")
+    request = github_api.get_github_json(f"/issues/{issue}")
     if request.get("pull_request"):
         raise Stale(f"#{issue} is a pull request")
     if RUNNING not in [label.get("name") for label in request.get("labels", [])]:
@@ -151,11 +140,11 @@ def check(wake, pickup_seconds):
 def check_run(wake):
     """The wake's run, once it is still this repository's dispatched campaign on main at the wake's attempt."""
     repository = os.environ["GITHUB_REPOSITORY"]
-    run = campaign.get_github_json(f"/actions/runs/{wake['run_id']}")
+    run = github_api.get_github_json(f"/actions/runs/{wake['run_id']}")
     if (run.get("head_repository") or {}).get("full_name") != repository:
         raise Stale(f"run {wake['run_id']} is not of {repository}'s own code")
-    if run.get("path") != CAMPAIGN_WORKFLOW_PATH or run.get("event") != "workflow_dispatch":
-        raise Stale(f"run {wake['run_id']} is not a dispatched run of {CAMPAIGN_WORKFLOW_PATH}")
+    if run.get("path") != run_on_safe.WORKFLOW_PATH or run.get("event") != "workflow_dispatch":
+        raise Stale(f"run {wake['run_id']} is not a dispatched run of {run_on_safe.WORKFLOW_PATH}")
     if run.get("head_branch") != "main":
         raise Stale(f"run {wake['run_id']} is on {run.get('head_branch')}, not main")
     if run.get("run_attempt") != wake["attempt"]:
@@ -167,7 +156,7 @@ def check_due():
     """A queue timeout is due 6 hours after provision dispatched this run of shepherd-wake, the wait its
     environment holds it for. A run let through early for a request that still runs is refused, loudly:
     the environment's wait timer is missing or too short."""
-    this = campaign.get_github_json(f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+    this = github_api.get_github_json(f"/actions/runs/{os.environ['GITHUB_RUN_ID']}")
     due = parse_utc(this.get("created_at"), "this run's created_at") + PENDING_TIMEOUT
     if due > datetime.now(timezone.utc) + CLOCK_SKEW:
         raise Refused(
@@ -186,11 +175,11 @@ def check_not_resumed(wake):
     included, ran the shepherd's agent and then ended in success, its safe outputs and memory written. Runs of
     one wake share a concurrency group, so every other has ended before this one asks."""
     since = (datetime.now(timezone.utc) - DEDUP_WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ")
-    runs, total, ended = campaign.fetch_paginated_items(
+    runs, total, ended = github_api.fetch_paginated_items(
         f"/actions/workflows/{WAKE_WORKFLOW}/runs",
         "workflow_runs",
         {"created": f">={since}"},
-        campaign.FILTERED_PAGES,
+        github_api.FILTERED_PAGES,
     )
     if (len(runs) < total) if isinstance(total, int) else not ended:
         raise RuntimeError(f"GitHub listed {len(runs)} of the runs of {WAKE_WORKFLOW} since {since}")
@@ -199,14 +188,14 @@ def check_not_resumed(wake):
         if earlier.get("display_title") != wake_title(wake):
             continue
         run_id = str(earlier["id"])
-        jobs = campaign.fetch_paginated_items(f"/actions/runs/{run_id}/jobs", "jobs", {"filter": "all"})[0]
+        jobs = github_api.fetch_paginated_items(f"/actions/runs/{run_id}/jobs", "jobs", {"filter": "all"})[0]
         resumed = {
             job.get("run_attempt")
             for job in jobs
             if job.get("name") == RESUMED_JOB and job.get("conclusion") == "success"
         }
         for attempt in sorted(number for number in resumed if (run_id, number) != this):
-            found = campaign.get_github_json(f"/actions/runs/{run_id}/attempts/{int(attempt)}")
+            found = github_api.get_github_json(f"/actions/runs/{run_id}/attempts/{int(attempt)}")
             if found.get("conclusion") == "success":
                 raise Stale(f"run {run_id} attempt {attempt} of {WAKE_WORKFLOW} already resumed the shepherd")
 
@@ -218,23 +207,24 @@ def check_execute_waits(wake, run, settled=False):
     takes as waiting too."""
     if run.get("status") == "completed":
         raise Stale(f"run {wake['run_id']} has completed")
-    jobs = campaign.fetch_paginated_items(
+    jobs = github_api.fetch_paginated_items(
         f"/actions/runs/{wake['run_id']}/attempts/{wake['attempt']}/jobs", "jobs"
     )[0]
-    executes = [job for job in jobs if job.get("name") == campaign.EXECUTE_JOB_NAME]
+    executes = run_on_safe.execute_jobs(jobs)
+    job_name = run_on_safe.EXECUTE_JOB_NAME
     if len(executes) != 1:
-        raise Stale(
-            f"run {wake['run_id']} attempt {wake['attempt']} has {len(executes)} {campaign.EXECUTE_JOB_NAME} jobs"
-        )
+        raise Stale(f"run {wake['run_id']} attempt {wake['attempt']} has {len(executes)} {job_name} jobs")
     (execute,) = executes
     status, runner = execute.get("status"), execute.get("runner_name") or execute.get("runner_id")
-    started = [step.get("name") for step in execute.get("steps") or [] if step.get("status") != "queued"]
-    if started or status not in (*campaign.WAITING_JOB_STATUSES, "in_progress"):
-        raise Stale(f"its {campaign.EXECUTE_JOB_NAME} job is {status} on runner"
+    started = run_on_safe.started_steps(execute)
+    if started is None:
+        raise RuntimeError(f"its {job_name} job's steps are not steps of a status GitHub lists")
+    if started or status not in (*run_on_safe.WAITING_JOB_STATUSES, "in_progress"):
+        raise Stale(f"its {job_name} job is {status} on runner"
                     f" {execute.get('runner_name')!r}, steps started {started}: its runner took it")  # fmt: skip
-    if status in campaign.WAITING_JOB_STATUSES and not runner:
+    if status in run_on_safe.WAITING_JOB_STATUSES and not runner:
         return True
-    print(f"its {campaign.EXECUTE_JOB_NAME} job is {status} on runner {execute.get('runner_name')!r} with no step"
+    print(f"its {job_name} job is {status} on runner {execute.get('runner_name')!r} with no step"
           f" started{', still' if settled else ''}")  # fmt: skip
     return settled
 

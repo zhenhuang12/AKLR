@@ -14,6 +14,8 @@ There are no periodic scans: only the end of one of the request's runs of `run-o
 or its queue deadline wakes the request. The deadline is a run of `shepherd-wake` that `provision`
 dispatches once SaFE has taken the pod; GitHub holds it 6 hours, and it resumes the request only while
 that run's `execute` still waits for its runner. "Next pass" on this page is the pass a later wake starts.
+A member's run by hand without an issue resumes each `shepherd:running` request in a pass of its own, and
+the start of `execute` wakes nothing. Every pass is over this one request, and keeps only its file.
 A pass a wake started reads the wake in `/tmp/gh-aw/agent/shepherd-wake.json`'s `resume`. So:
 
 - A pass that leaves the request `shepherd:running` must leave a run of it `queued` or `in_progress`, or
@@ -79,7 +81,7 @@ dispatch, and match its pod again there by the new `workload_name`. Never cancel
 
 What is not there says something too. Record why; "Go on or stop" says what follows.
 
-- No `index.json` on a pass a wake started, or on a pass over the running requests: the step failed (its log is in this run).
+- No `index.json` on any pass but one a label started on a new request: the step failed (its log is in this run).
   Harvest nothing this pass and say so.
 - When `complete` is `false`, a run the index lacks may exist all the same: a dispatched line with no
   match, and a matched run missing from the index, are ambiguous. Dispatch none of their targets again,
@@ -90,7 +92,7 @@ What is not there says something too. Record why; "Go on or stop" says what foll
   GitHub tools. Dispatch again only when the log shows the dispatch failed, or no run of that issue, slug
   and count exists after it; otherwise wait for a later pass.
 - A completed run whose job `provision` failed started no pod: read its log with your GitHub tools. It
-  refuses the same inputs `campaign.py check` refuses, and a workspace or pod size outside "Resource
+  refuses the same inputs `manager.py check` refuses, and a workspace or pod size outside "Resource
   configuration".
 - A `queued` campaign waits for its pod: see "Stuck pods".
 - A `completed` campaign with nothing `returned` did not run: read its job `execute`'s log with your
@@ -140,7 +142,7 @@ for the attempt the index has now.
 
 1. Read the issue with your GitHub tools and the request's file, when you have not in this run.
 2. Match the request's runs and pods, as "Match runs and pods" says.
-3. **Closed issue.** Set `shepherd:done`, record it, and go to the next request. A campaign of it that still
+3. **Closed issue.** Set `shepherd:done`, record it, and end the pass. A campaign of it that still
    runs ends by itself and is not harvested. Its open pull requests stay.
 4. Do the sections the request calls for, in this order: Gate (no `## Gate` in the file yet, or a new
    text), Stuck pods (a matched campaign that is `queued`), Harvest (a completed campaign of the request that the file has not judged), Pull requests (one
@@ -153,7 +155,7 @@ for the attempt the index has now.
 **A request you cannot go on with** goes to the doctor at once, never to its owner: a target you cannot
 resolve, a limit the request does not fit, a failure that repeats, a request that is not kernel work at
 all. Write what stopped you, and what you would need to go on, as a dated line under `## Log`, then set
-`shepherd:needs-diagnose` and go to the next request. No question on the issue: the doctor starts on the
+`shepherd:needs-diagnose` and end the pass. No question on the issue: the doctor starts on the
 label, reads the file, and either settles it and returns the request to `shepherd:running`, or asks the
 owner. `shepherd:needs-owner` is the doctor's alone.
 
@@ -426,11 +428,16 @@ pass that matches a run or pod whose links are missing rewrites the
 comment with them, even when nothing else changed. Never invent a run id, workload id or URL, and
 never write a placeholder.
 
-No pass comes when a pod starts: `run-on-safe` updates your table itself. In each row of one of its run's
-targets that is still `planned`, it sets `queued` and writes `[<run id>](<url>) · [pod](<url>)` in
-`Track`; it changes no other row and adds no line. The links are data: match runs and pods as "Match
-runs and pods" says. When you rewrite the comment, keep each row's `Track` links as they are unless that
-target starts another run, so a sibling campaign's links are never lost.
+No pass comes when a pod starts: `run-on-safe` updates your table itself, between passes over the request,
+never during one. It first reads its run's current attempt and that attempt's job `execute`. In each row
+of one of its run's targets that is still `planned`, it writes `[<run id>](<url>) · [pod](<url>)` in
+`Track` and sets `running` when a runner has taken `execute`, or `queued` while `execute` still waits
+for one. For an attempt that is no longer the run's current one, or an `execute` that has already ended,
+it writes nothing, and the run's completion wakes you. It changes no other row, never moves a status
+back, and adds no line. Nothing wakes you when `execute` starts later: a `queued` row stays `queued`
+until you rewrite the comment, so read the run's jobs, not the row. The links are data: match runs and
+pods as "Match runs and pods" says. When you rewrite the comment, keep each row's `Track` links as they
+are unless that target starts another run, so a sibling campaign's links are never lost.
 
 **Gate and launch**, before any campaign has returned. The sentence: that `optimize-and-deliver-kernels`
 started, and how many campaigns. The table, one row per target:
