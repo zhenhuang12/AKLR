@@ -233,6 +233,11 @@ both highest at m 64 *(field, E12, E13)*; all at or above 1.03 in a separate run
 | 18–32; 34–48; 51–64; 67–96 | two waves, 241 workgroups × 13 tiles | 1.603–1.7; 2.007–2.197; 1.283–1.363; 1.62–1.727 | 19.9–27.2 |
 | 102–128 | two waves, 447 workgroups × 7 tiles | 1.439–1.509 | 28.3–30.8 |
 
+## Unverified records
+
+- A port of `kernel_4.py` adds what it lacks: `fx.Pointer` arguments preloaded (+5.6–6.3%), a K start per N tile
+  (+1.2–1.9%), no row-0 clamp of A rows past m (+0.7–1.5%; the descriptor reads them as zero) *(field, E22)*.
+
 ## Evidence
 
 "One-run ratio bound" is a lower bound of the CUDA-graph time ratio aiter / kernel per size, from one run on
@@ -260,3 +265,4 @@ MI355X.
 - E19 [2026-11, gfx950 (MI355X), torch 2.11.0+rocm10.0.0, FlyDSL 0.3.2, aiter dbd8bf5, N=8 rounds, medians; the profiled per-kernel timer of CUDA-graph replays (L2 flushed per call) and back-to-back calls in one CUDA graph rotating 96 operand copies (704 MB of B)] N 7168 × K 512 back to back 3.625 µs at m 2 to 4.341 at m 64, 4.330–4.398 under the profiled timer; same-grid spin kernels of 1.82–4.40 µs back to back read 4.52–4.57 µs under the profiled timer; aiter `gemm_a16w16` 0.81–0.89 µs slower than the kernel back to back at m 2–16; every output within tolerance
 - E20 [2026-11, gfx950, FlyDSL 0.3.2, N=?, a separate run; ruler not stated in the record] N 7168 × K 512: 1.082, 1.089, 1.101, 1.120, 1.223, 1.349 at m 2, 4, 8, 16, 32, 64, all 6 sizes at or above 1.03; N 3584 × K 512: 1.139, 1.263, 1.237 at m 32, 64, 128, all 3 at or above 1.03; accuracy passed at each
 - E21 [2026-12, gfx950 (MI355X), FlyDSL 0.3.2 or later as the kernel requires (the version of the run is not recorded), N=1, the speedup over aiter's tuned bf16 GEMM and the kernel time stored with the kernel as of this month, one run; the ruler's settings are not stored with the values] N 200064 × K 256, 67 stored sizes at m 1–128: 1.001–2.197; below 1.05 only at m 14, 15, 16 (1.001, 1.004, 1.002), which run `torch.matmul`; per row of the kernel's table as in § N 200064 × K 256; the accuracy check stored with every size reads passed
+- E22 [2026-12, gfx950 (MI355X), FlyDSL 0.5.0, N=2–4 runs per arm, each the median of 20 readings of the per-kernel CUDA-graph timer with L2 and MALL flushed before each call; steps timed one after another in one session, not interleaved; an unchanged kernel's score spread 0.09%; no test case] a port of `kernel_4.py` to N 3072 × K 512 at m 120 (32×64 tiles, 2×2 waves, 192 workgroups): `fx.Tensor` arguments, no preload 3.896–3.904 µs → `fx.Pointer` arguments with `amdgpu-kernarg-preload-count` 6 3.674–3.688; K start 0 3.676 → `bn mod 8` chunks (chunk offset in `soffset`) 3.608–3.634; then A rows past m clamped to row 0 → unclamped 3.580–3.584 (outputs bitwise the same across runs, max error 0.25 against fp32)
