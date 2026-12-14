@@ -3,6 +3,7 @@ safe-outputs:
   dispatch-workflow:
     workflows: [run-on-safe]
     target-ref: shepherd-dev
+    allowed-refs: [refs/heads/shepherd-dev]
     max: 32
   jobs:
     cancel-safe-workload:
