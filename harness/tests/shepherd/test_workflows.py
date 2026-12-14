@@ -361,6 +361,7 @@ def test_the_shepherds_own_code_is_the_campaign_and_its_safe_launcher():
         "scripts/pr_maintenance.py",
         "scripts/release.py",
         "scripts/run_on_safe.py",
+        "scripts/safe/__init__.py",
         "scripts/safe/config.py",
         "scripts/safe/launcher.py",
         "scripts/safe/start_jit_runner.sh",
