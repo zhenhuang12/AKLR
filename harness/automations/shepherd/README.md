@@ -6,8 +6,9 @@ maintains selected shepherd pull requests on request, and upgrades AKLR's stack 
 weeks. It runs on
 [GitHub Agentic Workflows](https://github.github.com/gh-aw/) (gh-aw).
 
-The canonical workflows are in [`.github/workflows/`](../../../.github/workflows); scheduled checks start in
-[`shepherd-scheduled-check.yml`](../../../.github/workflows/shepherd-scheduled-check.yml).
+The canonical workflows are in [`.github/workflows/`](../../../.github/workflows). There are no periodic
+scans: [`shepherd-wake.yml`](../../../.github/workflows/shepherd-wake.yml) brings the shepherd back to a
+request on events (see [On events](#on-events)).
 
 ## Ask for something
 
@@ -69,13 +70,12 @@ workflow.
 ## What happens to an issue request
 
 1. **Entry.** A member with write access labels an issue to start `shepherd` for that issue.
-   Scans over every request labeled `shepherd:running` start in the separate trigger file
-   [`.github/workflows/shepherd-scheduled-check.yml`](../../../.github/workflows/shepherd-scheduled-check.yml):
-   every five minutes (`3-58/5 * * * *`), by hand, after `run-on-safe` starts a pod, and after any
-   `run-on-safe` run on `main` completes. It calls `shepherd.lock.yml` (`workflow_call`). Its
-   `queue: single` group replaces a waiting scan, merging wake bursts, so at most one sync waits; in Actions,
-   the called shepherd can then show as queued in the shepherd's `queue: max` group behind targeted runs. A step of its `pre_activation` job finds a running
-   issue first, without an agent: with none, a scan ends there. One shepherd run at a time writes the requests' files.
+   After that, a pass over one request is started by [`shepherd-wake.yml`](../../../.github/workflows/shepherd-wake.yml)
+   when one of its campaigns' runs ends or reaches its queue deadline (see [On events](#on-events)); it calls
+   `shepherd.lock.yml` (`workflow_call`) with that request. A run by hand without `item_number` is a pass over
+   every request labeled `shepherd:running`: a step of its `pre_activation` job finds a running issue first,
+   without an agent, and with none the run ends there. Every pass waits in the shepherd's `queue: max` group,
+   so one shepherd run at a time writes the requests' files.
 2. **Route.** The agent records `Playbook: <name>` in the issue's file. It reads the
    [kernel playbook](playbooks/optimize-and-deliver-kernels.md) or the
    [ordinary task playbook](playbooks/ordinary-task.md) and follows it in the same run. A request asking
@@ -108,14 +108,13 @@ workflow.
    launch, `provision` adds the pod's SaFE link to its Actions step summary; that best-effort write never fails
    the job, and `provision` writes nothing to the issue.
    Its job `execute` runs on that label alone, and its job `cleanup` deletes the secret however the run
-   ends. The next pass matches the run and its pod exactly and puts both links into the request's comment.
+   ends. `run-on-safe`'s job `publish-track` appends the run's and the pod's links to the request's comment;
+   the next pass matches the run and its pod exactly and moves both links into the comment's table.
    A pod `Pending` for more than 6 hours, or `Failed` or `Evicted` before its campaign started, is
    cancelled by one pass and its targets run again only on a later pass that sees the run cancelled before its campaign began and the pod gone or ended.
    [`optimize-and-deliver-kernels/README.md`](optimize-and-deliver-kernels/README.md) says how.
-6. **Judge.** `shepherd-scheduled-check` starts a scan after `provision`, for the links, another when the run
-   completes on `main`, and one every five minutes while an
-   issue is labeled `shepherd:running`. Before the agent of such a pass starts (not of one a label
-   started, which has nothing to harvest), a step runs `campaign.py collect-results`, which downloads the artifacts of the campaigns of the last days to
+6. **Judge.** `shepherd-wake` starts a pass when the run completes on `main`, however it ended. Before the
+   agent of such a pass starts (not of one a label started on a new request, which has nothing to harvest), a step runs `campaign.py collect-results`, which downloads the artifacts of the campaigns of the last days to
    `/tmp/gh-aw/agent/shepherd-campaigns/` with an `index.json`. The agent reads that as data, judges each
    campaign against the gate and keeps **one branch and one draft pull request per target**,
    `shepherd/<issue>-<slug>`: the first round with a verified gain applies its patch and opens the pull
@@ -139,12 +138,43 @@ reads the file and makes `/etc/secrets` root's alone before it takes the job. Th
 `nobody` without capabilities, in a directory of its own: it is given the model gateway's key and nothing
 of GitHub, and the registration, the runner's files and the job's token are out of its reach.
 
+## On events
+
+The shepherd comes back to a request on events alone, with no periodic scans and no service of its own:
+GitHub holds the one queue deadline a run has.
+
+1. Once SaFE has taken a run's pod, `provision`'s launcher dispatches `shepherd-wake.yml` on `main` with the
+   inputs `run_id` and `run_attempt` (strings), with the token that registered the runner, which also has
+   `Actions` write. `publish-track` then adds the run's and the pod's links to the request's comment.
+2. A dispatched wake's job `queue_timeout` is in the environment `shepherd-queue-timeout`, whose 360-minute
+   wait timer holds it before any runner takes it (`deployment: false`, so it leaves no deployment record).
+   No runner, service or agent waits meanwhile. The run's end (`workflow_run` completed) starts another
+   wake at once, which skips that job.
+3. `preflight` runs `scripts/wake.py preflight` with no agent: only after a completion, or after a wait that
+   succeeded, never past a skipped, failed or cancelled one. It drops stale attempts, requests that have
+   lost the `shepherd:running` label, wakes already handled and anything dispatched by a bot other than
+   `aklr-shepherd[bot]` or a person without write access. A queue deadline also needs the run's
+   `execute` still waiting for its runner, and the wake 6 hours old. The `resume` job then calls
+   `shepherd.lock.yml` with `resume_issue`, `resume_run_id`, `resume_attempt` and `resume_reason`
+   (`completed` or `queue_timeout`).
+4. That pass works on that one request alone. The agent logs the wake's run, attempt and reason, and a
+   repeated or late wake changes nothing. A queue deadline whose pod is `Pending`, `Failed` or `Evicted` is
+   cancelled; one whose pod is `Running` without its runner is diagnosed (`shepherd:needs-diagnose`). A
+   cancelled run's targets run again only once the cancel and the pod's end are confirmed.
+5. A pass leaves a request `shepherd:running` only with a run queued, in progress or just dispatched,
+   since nothing else brings it back. For the same reason the doctor returns a request to
+   `shepherd:running` only while one of its runs is queued or in progress; otherwise it sets
+   `shepherd:needs-owner`, and the owner labels the issue `shepherd` again to go on.
+
+A wake's title, `shepherd-wake <run id>-<attempt> <reason>`, is its key and its concurrency group: a
+duplicate waits for the first and then drops at `preflight`; wakes of other runs never wait for each other.
+
 ## When it stops
 
 The shepherd never asks you: a request it cannot go on with (a target they cannot resolve,
 a limit it does not fit, a failure that repeats) gets the label `shepherd:needs-diagnose`, with what stopped it
 in the request's file. The **doctor** (`.github/workflows/diagnose-stops.md`) is started by that label, at once,
-and by a `main` run of `shepherd`, `shepherd-scheduled-check`, `maintain-pull-requests`, `fortnightly-release`,
+and by a `main` run of `shepherd`, `shepherd-wake`, `maintain-pull-requests`, `fortnightly-release`,
 `fortnightly-stack-upgrade` or `run-on-safe` that ends `failure` or `timed_out`. It settles a labeled request and returns it to `shepherd:running`, or asks you with
 `shepherd:needs-owner`, which only it sets. A run-triggered pass first filters the run in its `pre_activation` job,
 without an agent: a campaign counts once it has failed a second time. A release whose only
@@ -212,12 +242,12 @@ times out on `main` starts the doctor.
 | | |
 |---|---|
 | [`.github/workflows/`](../../../.github/workflows) | Sources and locks of `shepherd` (issues and PR routing), `maintain-pull-requests` (one PR), `diagnose-stops` (failures), and the scheduled and CI-driven `fortnightly-stack-upgrade` and `fortnightly-release`. |
-| [`.github/workflows/shepherd-scheduled-check.yml`](../../../.github/workflows/shepherd-scheduled-check.yml) | Hand-written scheduled check: every five minutes, manual and campaign wakeups call `shepherd.lock.yml`; waiting scans merge. |
+| [`.github/workflows/shepherd-wake.yml`](../../../.github/workflows/shepherd-wake.yml), [`scripts/wake.py`](scripts/wake.py) | Hand-written: a `run-on-safe` run's end, or its queue deadline after the `shepherd-queue-timeout` environment's wait timer, checked by `wake.py preflight` and resumed as one request's pass of `shepherd.lock.yml`. |
 | [`.github/workflows/shared/safe-mcp.md`](../../../.github/workflows/shared/safe-mcp.md) | Primus-SaFE's read-only MCP server, how agents read it, and its `## Resource configuration`: `allowed_workspaces`, `defaults` and `limits` for `cpu`, `memory_gi`, `shared_memory_gi`, `ephemeral_storage_gi` and `timeout_minutes`, and `max_concurrent`. Every pod is a `PyTorchJob` with one MI355X GPU, fixed in code; its image is `stack.json`'s `aiter_image`, and the launcher's API origin comes from the MCP URL. The shepherd and the doctor have it in their prompts; `safe_config.py` reads its resources for `safe_launcher.py`. |
 | [`scripts/safe_config.py`](scripts/safe_config.py), [`scripts/safe_launcher.py`](scripts/safe_launcher.py), [`scripts/start_jit_runner.sh`](scripts/start_jit_runner.sh) | `safe_config.py` names the pod sizes (`RESOURCE_FIELDS`) and reads the resource configuration; only its `safe_origin` parses the frontmatter, with PyYAML imported there, so `campaign.py` and the pods need no PyYAML. `run-on-safe`'s job `provision` runs the launcher to check the call, register a one-time runner, store its secret and start its pod, undoing each step when a later one fails; its job `cleanup` runs it to delete the secret; the safe-output job `cancel-safe-workload` runs it to delete the exact pod of a run attempt; `start_jit_runner.sh` is what the pod runs. |
 | [`playbooks/`](playbooks) | Each agent reads its task instructions from `main`. The kernel playbook also defines campaign limits under `## Task configuration`. [`example.md`](playbooks/example.md) is a template for issue playbooks. |
 | [`optimize-and-deliver-kernels/`](optimize-and-deliver-kernels) | The kernel playbook's own code, and its `README.md` on how a campaign runs and what it returns: `campaign.py` (checks a campaign, fetches what campaigns returned) and `campaign/` (what a campaign runs, with its agent's prompt `campaign.md`). |
-| [`.github/workflows/run-on-safe.yml`](../../../.github/workflows/run-on-safe.yml) | The campaign's workflow, written by hand: it has no agent of gh-aw's. `provision` checks the call and starts the pod, `execute` runs the campaigns on its one-time runner, `cleanup` deletes the runner's secret, and `notify-provisioned` starts `shepherd-scheduled-check` after `provision`. `shepherd-scheduled-check` also handles completion. `provision` links a started pod in its step summary. |
+| [`.github/workflows/run-on-safe.yml`](../../../.github/workflows/run-on-safe.yml) | The campaign's workflow, written by hand: it has no agent of gh-aw's. `provision` checks the call and starts the pod, `execute` runs the campaigns on its one-time runner, `cleanup` deletes the runner's secret, and `publish-track` adds the run's and the pod's links to the request's comment. `provision` dispatches the run's queue deadline to `shepherd-wake` and links a started pod in its step summary; `shepherd-wake` also handles completion. |
 | [`.github/workflows/shared/run-on-safe.md`](../../../.github/workflows/shared/run-on-safe.md) | Grants the issue agent the `run_on_safe` and `cancel_safe_workload` tools, each at most 32 calls a pass. The kernel playbook decides when to use them and how to choose a workspace. |
 | [`scripts/pr_maintenance.py`](scripts/pr_maintenance.py) | Checks the requester and the pull request for `shepherd` and `maintain-pull-requests`. Maintenance and stack upgrades share the checks in `.github/workflows/shared/code-lint.md`. |
 | [`scripts/release.py`](scripts/release.py) | What the two fortnightly workflows run without a model: which phase a run is in, the build, the draft, the report, the publishing. |
@@ -236,11 +266,17 @@ Then:
   record). Repository secrets with the same names also work; an environment secret overrides one. Limit its
   deployment branches to `main`. Give it no required reviewers and no wait timer: one run has several jobs
   in the environment, and each would wait.
+- **The environment `shepherd-queue-timeout`** holds a run's queue deadline: give it a 360-minute wait
+  timer, deployment branches limited to `main`, no required reviewers, and no secrets or variables. Only
+  `shepherd-wake`'s job `queue_timeout` names it, with `deployment: false`. Create it before the first
+  campaign: GitHub makes a missing environment anew, without the timer, on first use, and `preflight` then
+  refuses the early wake. On GitHub Free, Pro and Team a wait timer needs a public repository; a private
+  one needs GitHub Enterprise.
   - Secrets, in the environment or the repository: `SHEPHERD_LLM_API_KEY` (the model gateway's subscription key, for the workflows' agents and
     the campaigns), `SHEPHERD_APP_PRIVATE_KEY`, and `SHEPHERD_SAFE_API_KEY` (a Primus-SaFE API key of an
     account that may read, start and delete workloads in `allowed_workspaces`, and create and delete its own
     general secrets; the pods and secrets are that account's).
-    `shepherd-scheduled-check` passes exactly these three named secrets to `shepherd.lock.yml`, not `secrets: inherit`.
+    `shepherd-wake` passes exactly these three named secrets to `shepherd.lock.yml`, not `secrets: inherit`.
   - Variables: `SHEPHERD_ALLOWED_USERS` (a JSON list of logins for PR maintenance),
     `SHEPHERD_APP_ID`, `SHEPHERD_LLM_MODEL` and `SHEPHERD_LLM_BASE_URL` (the model gateway's
     URL for a campaign). `SHEPHERD_SAFE_CA`, optional: the PEM chain of the CA that signs SaFE's certificate,
@@ -249,8 +285,9 @@ Then:
     `provision`, `cleanup` and `cancel-safe-workload`, adds it to the system's trust for SaFE's calls alone,
     never GitHub's.
 - **The App's tokens.** `run-on-safe`'s `provision` job mints a token with only repository
-  `Administration` write, to register runners. The safe-output job `cancel-safe-workload` and
-  `notify-provisioned` mint separate tokens with `Actions` write. Install both permissions on the App. See
+  `Administration` write, to register runners, and `Actions` write, to dispatch the run's queue deadline to
+  `shepherd-wake`. The safe-output job `cancel-safe-workload` mints a separate token with `Actions` write,
+  and `publish-track` one with `Issues` write. Install these permissions on the App. See
   [The GPU pods](#the-gpu-pods).
 - **Primus-SaFE.** A pod must reach GitHub and the model gateway, and mount the account's general secret
   at `/etc/secrets/<secret id>/jitconfig`. If the secret cannot be created, `provision` starts no pod.

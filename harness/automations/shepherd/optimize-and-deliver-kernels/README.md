@@ -43,8 +43,10 @@ A step that fails removes what the steps before it made. It writes `runner_label
 `secret_id` as outputs, then adds the pod's SaFE link to the step summary; a summary write failure is
 only a warning. `execute` runs on that label, checks the inputs again and runs the campaigns.
 `cleanup`, on `aklr-shepherd`, deletes the secret once `execute` has ended, however it ended.
-`notify-provisioned` starts `shepherd-scheduled-check` after `provision`, so the scan can link the pod. A completed
-run on `main`, whatever its conclusion, starts another through `shepherd-scheduled-check`'s `workflow_run`.
+`publish-track` adds the run's and the pod's links to the request's comment after `provision`. Once SaFE has
+taken the pod, `provision` also dispatches `shepherd-wake` with the run's id and attempt, its queue deadline,
+which waits 6 hours on the environment `shepherd-queue-timeout`. A completed run on `main`, whatever its
+conclusion, starts a wake at once through `shepherd-wake`'s `workflow_run`.
 
 A pod runs [`start_jit_runner.sh`](../scripts/start_jit_runner.sh) as root: it reads the registration from
 `/etc/secrets/<secret id>/jitconfig`, makes `/etc/secrets` root's alone, downloads GitHub's runner,
@@ -142,7 +144,7 @@ The job takes three files the campaign left and keeps them as the artifact `camp
 applies to), `start_from`, `head`, `changed_files`, `checks`, `validate_tail`, `stress_tail`,
 `knowledge_commit` and `report`.
 
-When a run on `main` completes, however it ends, `shepherd-scheduled-check` starts a scan. Before the
+When a run on `main` completes, however it ends, `shepherd-wake` starts a pass over its request. Before the
 agent of such a pass starts, `campaign.py collect-results` uses the REST API to list the workflow's
 runs created within `results.created_within_hours`, which may include many older runs. It downloads each completed run's artifact of its current attempt
 with `timeout --kill-after=10 600 gh api` (`campaign-<attempt>`; an earlier

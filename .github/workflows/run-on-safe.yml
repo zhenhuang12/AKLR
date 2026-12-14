@@ -62,6 +62,9 @@ env:
 jobs:
   # Starts the run's one pod and its one-time runner, after the check the campaign makes: a run that
   # fails it spends nothing. One run at a time, so the pods counted are the pods there are.
+  # Once SaFE has taken the pod, the launcher dispatches shepherd-wake on main with this run's id and
+  # attempt, its queue deadline, with the same token: Administration registers the runner, Actions
+  # dispatches the wake.
   provision:
     if: github.ref == 'refs/heads/main'
     runs-on: aklr-shepherd
@@ -114,6 +117,7 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-administration: write
+          permission-actions: write
       - id: launch
         name: Start the pod
         env:
@@ -128,9 +132,10 @@ jobs:
       - name: Clean up campaign validation files
         if: always()
         run: rm -rf "$RUNNER_TEMP/check"
-  # The shepherd learns the run's pod as soon as it is started, to link it on the request; shepherd-scheduled-check
-  # starts the pass again once this run ends, however it ended.
-  notify-provisioned:
+  # No pass comes when a pod starts: this job adds the run's and the pod's links to the shepherd's own
+  # progress comment, the one gh-aw's add-comment rewrites. It takes the shepherd's concurrency group, so
+  # it never edits the comment while a pass may rewrite it; no job waits for it.
+  publish-track:
     needs: [provision]
     if: needs.provision.result == 'success'
     runs-on: aklr-shepherd
@@ -138,8 +143,19 @@ jobs:
       name: shepherd
       deployment: false
     timeout-minutes: 10
-    permissions: {}
+    permissions:
+      contents: read
+    concurrency:
+      group: shepherd
+      cancel-in-progress: false
+      queue: max
     steps:
+      - name: Start from an empty workspace
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
       - id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
@@ -147,11 +163,17 @@ jobs:
           private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          permission-actions: write
-      - name: Trigger Shepherd after SaFE submission
+          permission-issues: write
+      - name: Add the Track links to the progress comment
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: gh workflow run shepherd-scheduled-check.yml --repo "$GITHUB_REPOSITORY" --ref main
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          ISSUE: ${{ inputs.issue }}
+          WORKLOAD_ID: ${{ needs.provision.outputs.workload_id }}
+          PROVISION_ATTEMPT: ${{ needs.provision.outputs.attempt }}
+        run: >-
+          python3 -I harness/automations/shepherd/scripts/safe_launcher.py publish-track
+          --config .github/workflows/shared/safe-mcp.md
   # The campaign runs on the one runner its attempt's provision registered. A rerun of it alone has the
   # last attempt's runner, which is gone, and a provision that gave no label has none: either fails at
   # once, on a hosted runner, and says what to do.

@@ -235,10 +235,15 @@ def test_the_shepherd_is_the_one_entry_and_takes_a_pull_request_by_mention_or_by
     assert set(inputs) == {"item_number", "pr"} and not any(
         given.get("required") for given in inputs.values()
     )
-    # The five-minute pass over every request is shepherd-scheduled-check's, which calls the shepherd.
-    assert "schedule" not in on and on["workflow_call"] is None
-    timer = yaml.safe_load((WORKFLOWS / "shepherd-scheduled-check.yml").read_text())[True]["schedule"]
-    assert [entry["cron"] for entry in timer] == ["3-58/5 * * * *"]
+    # No periodic scan starts a pass: a wake calls the shepherd for one request. A call takes the wake's resume
+    # inputs alone: never a pull request.
+    assert "schedule" not in on
+    called = on["workflow_call"]["inputs"]
+    assert set(called) == {"resume_issue", "resume_run_id", "resume_attempt", "resume_reason"}
+    assert not any(given.get("required") for given in called.values())
+    assert "pr" not in called and "item_number" not in called
+    assert not (WORKFLOWS / "shepherd-scheduled-check.yml").exists()
+    assert "schedule" not in yaml.safe_load((WORKFLOWS / "shepherd-wake.yml").read_text())[True]
 
 
 def test_no_pull_request_event_starts_the_issue_agent_or_its_campaign_fetch():

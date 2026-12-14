@@ -3,8 +3,8 @@ name: shepherd
 description: >-
   The shepherd's one agent for a request (harness/automations/shepherd). A member labels an issue shepherd;
   the agent routes the request to a playbook, reads that playbook's page and does its work in the same run,
-  and comes back to it in a pass that shepherd-scheduled-check starts when a campaign starts or ends and every
-  five minutes while a request runs. A request that asks why
+  and comes back to it in a pass that shepherd-wake starts for that request when a run of its campaigns
+  ends or reaches its queue deadline, with no periodic scans. A request that asks why
   the shepherd stopped goes to the doctor; one no other playbook fits is an ordinary task, which the agent
   does itself and answers with a draft pull request. A member's `@aklr-shepherd` comment on a maintained pull
   request, or a run by hand with `pr`, never reaches the agent: a script admits it and starts
@@ -29,6 +29,23 @@ on:
         description: A pull request to route to maintain-pull-requests; run from main, without item_number.
         type: string
   workflow_call:
+    inputs:
+      resume_issue:
+        description: The request a wake resumes.
+        type: string
+        required: false
+      resume_run_id:
+        description: The run of run-on-safe the wake is for.
+        type: string
+        required: false
+      resume_attempt:
+        description: That run's attempt, a whole number.
+        type: string
+        required: false
+      resume_reason:
+        description: Why it wakes, queue_timeout (its pod waited past its deadline) or completed (the run ended).
+        type: string
+        required: false
   bots: ["aklr-shepherd[bot]"]
   stale-check: false
   status-comment: false
@@ -60,7 +77,8 @@ concurrency:
 
 if: >-
   github.event_name != 'issue_comment' && !github.event.inputs.pr && (github.event_name == 'issues' ||
-  github.event.inputs.item_number != '' || needs.pre_activation.outputs.has_running == 'true')
+  github.event.inputs.item_number != '' || inputs.resume_issue != '' ||
+  needs.pre_activation.outputs.has_running == 'true')
 
 imports: [shared/agent-base.md, shared/output-style.md, shared/safe-mcp.md, shared/run-on-safe.md]
 
@@ -110,8 +128,30 @@ tools:
     trusted-users: ["aklr-shepherd[bot]"]
 
 steps:
+  - name: Hand the agent the wake it resumes
+    env:
+      RESUME_ISSUE: ${{ inputs.resume_issue }}
+      RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+      RESUME_ATTEMPT: ${{ inputs.resume_attempt }}
+      RESUME_REASON: ${{ inputs.resume_reason }}
+    run: |
+      resume=null number='^[1-9][0-9]*$'
+      if [[ -n $RESUME_ISSUE ]]; then
+        if [[ ! $RESUME_ISSUE =~ $number || ! $RESUME_RUN_ID =~ $number || ! $RESUME_ATTEMPT =~ $number ||
+              ( $RESUME_REASON != queue_timeout && $RESUME_REASON != completed ) ]]; then
+          echo "::error::a wake names its issue, run id and attempt as numbers and queue_timeout or completed"
+          exit 1
+        fi
+        resume=$(jq -n --argjson issue "$RESUME_ISSUE" --arg run_id "$RESUME_RUN_ID" \
+          --argjson attempt "$RESUME_ATTEMPT" --arg reason "$RESUME_REASON" \
+          '{issue: $issue, run_id: $run_id, attempt: $attempt, reason: $reason}')
+      fi
+      mkdir -p /tmp/gh-aw/agent
+      jq -n --argjson resume "$resume" '{resume: $resume}' > /tmp/gh-aw/agent/shepherd-wake.json
   - name: Download campaign artifacts
-    if: github.event_name != 'issues' && github.event_name != 'issue_comment' && !github.event.inputs.pr
+    if: >-
+      github.event_name != 'issue_comment' && !github.event.inputs.pr &&
+      (github.event_name != 'issues' || contains(join(github.event.issue.labels.*.name, ','), 'shepherd:'))
     continue-on-error: true
     timeout-minutes: 15
     env:
@@ -254,14 +294,23 @@ You are the shepherd of ${{ github.repository }}, in workflow run ${{ github.run
 works on requests. A run is one pass, and you never wait in it for anything.
 
 The requests of this run: #${{ github.event.issue.number }} when that is a number, the issue a member just
-labeled `shepherd` or gave by hand as `item_number`. Otherwise a campaign ended or the five-minute scheduled check came round:
-every issue labeled `shepherd:running`, open or closed (search `label:"shepherd:running"`). Make one pass
-over each, then end with a short report of what you did and why.
+labeled `shepherd` or gave by hand as `item_number`. Without such an issue, read
+`/tmp/gh-aw/agent/shepherd-wake.json`, which a step wrote before you started. Its `resume`, when it is not
+`null`, is a wake: the one request a wake resumed is the issue `issue`, for the run `run_id` of
+`run-on-safe` at its `attempt`, which ended (`reason` `completed`) or whose pod waited past its queue
+deadline (`queue_timeout`). That issue is this run's only request: a pass over a request that already runs,
+never a new one. Work on no other request. Otherwise a member ran the shepherd by hand: every issue labeled
+`shepherd:running`, open or closed (search `label:"shepherd:running"`). Make one pass over each, then end
+with a short report of what you did and why.
+
+There are no periodic scans. Only the end of one of a request's runs of `run-on-safe`, or that run's queue
+deadline, wakes it, and a wake may come twice or late. The playbook's page says what that asks of a pass.
 
 Each safe output has a `max` per run, shared by every request of the pass: 32 `run_on_safe`
 calls, 32 `cancel_safe_workload` calls, and 8 each of `add_comment`, `replace_label`,
 `create_pull_request`, `push_to_pull_request_branch` and `add_labels`. When one runs out, leave the
-requests that still need it for the next pass, and say in your report which they are.
+requests that still need it for the next pass, and say in your report which they are. A request left so
+must still have a run queued or in progress, or it cannot go on.
 
 ## The request
 
@@ -272,7 +321,7 @@ through `replace_label`:
 
 | Label | The request |
 |---|---|
-| `shepherd:running` | a playbook's work goes on: the shepherd comes back to it by itself, about every five minutes |
+| `shepherd:running` | a playbook's work goes on: the shepherd comes back to it by itself when one of its runs ends or waits past its queue deadline |
 | `shepherd:idle` | nothing to do until its owner labels the issue `shepherd` again |
 | `shepherd:needs-diagnose` | something stopped it, or it needs an answer: the doctor (`diagnose-stops`) starts on this label |
 | `shepherd:needs-owner` | the doctor's question to its owner is on the issue; only the doctor sets it |
@@ -311,9 +360,11 @@ followed: say so in the request's file and your comment.
 ## Route a request
 
 A request is routed once. Its file's line `Playbook:` says where it went, and while the text quoted there
-is the issue's text now, that stands: a pass a campaign or the five-minute scheduled check started, and a label put on again to
-go on, read the line and classify nothing. Route a request that has no file, and one whose text changed
-(a new request: quote the new text and keep the old sections under `## Before`).
+is the issue's text now, that stands: a pass a wake started, a pass over the running requests, and a label
+put on again to go on, read the line and classify nothing. Route a request that
+has no file, and one whose text changed (a new request: quote the new text and keep the old sections under
+`## Before`). A wake's request with no file, or no `Playbook:` line, is not routed: it cannot go on
+(`shepherd:needs-diagnose`).
 
 | Playbook | The request asks | Not this | Page |
 |---|---|---|---|

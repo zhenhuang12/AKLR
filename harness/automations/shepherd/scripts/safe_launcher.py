@@ -21,8 +21,10 @@ The campaign's own inputs are campaign.py check's. It registers a one-time runne
 shepherd-jit-<12 hex digits>, keeps its registration in a SaFE secret of that name in the pod's workspace,
 starts the pod shepherd-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>, a PyTorchJob of one GPU, with the secret
 mounted and only the path of its file, JIT_FILE, in the entry point, and writes runner_label, workload_id
-and secret_id to GITHUB_OUTPUT. What a later step refuses undoes the steps before it. It prints one line
-of JSON of what it started and exits 0, or says on stderr what it refused and exits 1.
+and secret_id to GITHUB_OUTPUT. Once the pod is submitted, it dispatches shepherd-wake.yml on main with
+GH_TOKEN and only the inputs run_id and run_attempt, both strings: the wake whose environment holds it 6
+hours, the attempt's queue timeout. What a later step refuses undoes the steps before it. It prints one line of JSON of
+what it started and exits 0, or says on stderr what it refused and exits 1.
 
 cleanup removes the secret SECRET_ID, provision's output secret_id, which must be a runner's; one already
 gone is no failure. It needs no GitHub token. It prints one line of JSON and exits 0, or says on stderr
@@ -74,12 +76,19 @@ BASE64_JIT_CONFIG_PATTERN = re.compile(r"[A-Za-z0-9+/=]+")
 WORKLOAD_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 RUN_ID_PATTERN = re.compile(r"[1-9][0-9]{0,19}")
 RUN_ATTEMPT_PATTERN = re.compile(r"[1-9][0-9]{0,9}")
+ISSUE_PATTERN = re.compile(r"[1-9][0-9]{0,9}")
+WAKE_WORKFLOW = "shepherd-wake.yml"
 JIT_SECRET_ID_PATTERN = re.compile(r"shepherd-jit-[0-9a-f]{12}(?:-[a-z0-9]{1,16})?")
 SECRET_MOUNT_DIR = "/etc/secrets"
 EXECUTE_JOB_NAME = "execute"
 MAX_CANCEL_CALLS = 32
 WAITING_JOB_STATUSES = ("queued", "waiting", "pending", "requested")
 PENDING_TIMEOUT = datetime.timedelta(hours=6)
+SHEPHERD_WORKFLOW_ID = "shepherd"
+REACTION_MARKER = "<!-- gh-aw-comment-type: reaction -->"
+APP_SLUG_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+COMMENT_PAGE_SIZE = 100
+MAX_COMMENT_LENGTH = 65536
 REPOSITORY_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 REDACTED_VALUES = set()
 
@@ -96,16 +105,16 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirectHandler)
 
 
-def safe_opener(environ):
-    """SaFE's opener: the system's trust, and the CA chain of SHEPHERD_SAFE_CA (PEM) when one is given."""
-    extra = environ.get("SHEPHERD_SAFE_CA", "").strip()
+def trusting_opener(environ, ca_variable):
+    """An opener with the system's trust, and the CA chain of the variable (PEM) when one is given."""
+    extra = environ.get(ca_variable, "").strip()
     if not extra:
         return OPENER
     context = ssl.create_default_context()
     try:
         context.load_verify_locations(cadata=extra)
     except ssl.SSLError as error:
-        raise ValueError(f"SHEPHERD_SAFE_CA is not a PEM certificate: {error}") from None
+        raise ValueError(f"{ca_variable} is not a PEM certificate: {error}") from None
     return urllib.request.build_opener(NoRedirectHandler, urllib.request.HTTPSHandler(context=context))
 
 
@@ -157,14 +166,17 @@ def call(method, url, token, body=None, accept="application/json", tolerated=(),
 
 
 class GitHubAndSafeClient:
-    def __init__(self, config, environ, enable_github=True):
+    def __init__(self, config, environ, enable_github=True, enable_safe=True):
         require_env_vars(
-            environ, *(("GITHUB_REPOSITORY", "GH_TOKEN") if enable_github else ()), "SAFE_API_KEY"
+            environ,
+            *(("GITHUB_REPOSITORY", "GH_TOKEN") if enable_github else ()),
+            *(("SAFE_API_KEY",) if enable_safe else ()),
         )
-        self.safe_api_key, self.github_token = environ["SAFE_API_KEY"], None
-        self.safe_url = config["url"].rstrip("/") + "/api/v1"
-        self.safe_opener = safe_opener(environ)
-        hide(self.safe_api_key)
+        self.safe_api_key, self.github_token = environ.get("SAFE_API_KEY"), None
+        if enable_safe:
+            self.safe_url = config["url"].rstrip("/") + "/api/v1"
+            self.safe_opener = trusting_opener(environ, "SHEPHERD_SAFE_CA")
+            hide(self.safe_api_key)
         if enable_github:
             if not REPOSITORY_PATTERN.fullmatch(environ["GITHUB_REPOSITORY"]):
                 raise ValueError("GITHUB_REPOSITORY is not <owner>/<repo>")
@@ -197,6 +209,14 @@ def require_env_vars(environ, *names):
     missing = [name for name in names if not environ.get(name)]
     if missing:
         raise ValueError(f"needs {', '.join(missing)}")
+
+
+def track_line(environ, safe_origin, run_id, workload_id):
+    """The Track links of a run and its pod, as the request's comment writes them, and the two URLs."""
+    server = environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    run_url = f"{server}/{environ['GITHUB_REPOSITORY']}/actions/runs/{run_id}"
+    pod_url = f"{safe_origin}/training/detail?id={workload_id}"
+    return f"Track: [{run_id}]({run_url}) · [pod]({pod_url})", run_url, pod_url
 
 
 def parse_integral_value(value):
@@ -421,6 +441,16 @@ def provision_jit_runner_and_workload(apis, image, script, plan, run, output):
         undone = rollback_secret_creation(apis, secret_id) + rollback_runner_registration(apis, runner_id)
         raise SafeRequestError(f"{error}{undone}") from None
     try:
+        apis.github(
+            "POST",
+            f"/actions/workflows/{WAKE_WORKFLOW}/dispatches",
+            {"ref": "main", "inputs": {"run_id": run[0], "run_attempt": run[1]}},
+        )
+    except SafeRequestError as error:
+        undone = rollback_workload_creation(apis, workload_id) + rollback_secret_creation(apis, secret_id)
+        undone += rollback_runner_registration(apis, runner_id)
+        raise SafeRequestError(f"{error}{undone}") from None
+    try:
         with open(output, "a", encoding="utf-8") as outputs:
             outputs.write(f"runner_label={label}\nworkload_id={workload_id}\nsecret_id={secret_id}\n")
     except OSError as error:
@@ -465,10 +495,10 @@ def provision(args, environ):
         print(redact(f"safe_launcher.py: refused: {error}"), file=sys.stderr)
         return 1
     if environ.get("GITHUB_STEP_SUMMARY"):
-        link = f"{config['url']}/training/detail?id={provision_result['workload_id']}"
+        line, _, _ = track_line(environ, config["url"], run[0], provision_result["workload_id"])
         try:
             with open(environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-                summary.write(f"SaFE pod: [{provision_result['workload_id']}]({link})\n")
+                summary.write(f"{line}\n")
         except OSError as error:
             print(
                 f"safe_launcher.py: warning: could not write the step summary: {error.strerror}",
@@ -615,6 +645,67 @@ def cleanup(args, environ):
     return 0
 
 
+def find_progress_comment(apis, issue, bot_login):
+    """The comment gh-aw's add-comment of the shepherd rewrites: the latest of its App's comments on the issue
+    that carry the shepherd's caller marker and are no reaction."""
+    marker = f"<!-- gh-aw-workflow-call-id: {apis.repository}/{SHEPHERD_WORKFLOW_ID} -->"
+    found, page = None, 1
+    while True:
+        _, comments = apis.github("GET", f"/issues/{issue}/comments?per_page={COMMENT_PAGE_SIZE}&page={page}")
+        if not isinstance(comments, list) or not all(isinstance(comment, dict) for comment in comments):
+            raise SafeRequestError(f"GET /issues/{issue}/comments: not a list of comments")
+        for comment in comments:
+            body, user = comment.get("body"), comment.get("user")
+            user = user if isinstance(user, dict) else {}
+            if (
+                isinstance(body, str)
+                and marker in body
+                and REACTION_MARKER not in body
+                and user.get("login") == bot_login
+                and user.get("type") == "Bot"
+                and is_int_excluding_bool(comment.get("id"))
+            ):
+                found = comment
+        if len(comments) < COMMENT_PAGE_SIZE:
+            return found
+        page += 1
+
+
+def publish_track(args, environ):
+    safe_origin = safe_config.safe_origin(args.config)
+    require_env_vars(environ, "ISSUE", "WORKLOAD_ID", "PROVISION_ATTEMPT", "GITHUB_RUN_ID", "APP_SLUG")
+    issue, workload_id = environ["ISSUE"], environ["WORKLOAD_ID"]
+    run_id, attempt, slug = environ["GITHUB_RUN_ID"], environ["PROVISION_ATTEMPT"], environ["APP_SLUG"]
+    if not ISSUE_PATTERN.fullmatch(issue):
+        raise ValueError("ISSUE is not an issue's number")
+    if not WORKLOAD_ID_PATTERN.fullmatch(workload_id):
+        raise ValueError("WORKLOAD_ID is not a workload's id")
+    if not RUN_ID_PATTERN.fullmatch(run_id) or not RUN_ATTEMPT_PATTERN.fullmatch(attempt):
+        raise ValueError("GITHUB_RUN_ID or PROVISION_ATTEMPT is not a whole number of at least 1")
+    if not APP_SLUG_PATTERN.fullmatch(slug):
+        raise ValueError("APP_SLUG is not a GitHub App's slug")
+    apis = GitHubAndSafeClient({}, environ, enable_safe=False)
+    line, run_url, pod_url = track_line(environ, safe_origin, run_id, workload_id)
+    block_marker = f"<!-- aklr-shepherd-track: {run_id}-{attempt} -->"
+    try:
+        comment = find_progress_comment(apis, issue, f"{slug}[bot]")
+        if comment is None:
+            raise SafeRequestError(f"issue {issue} has no progress comment of {slug}[bot]")
+        body = comment["body"]
+        result = {"issue": int(issue), "comment_id": comment["id"], "track": "present"}
+        if block_marker not in body and not (f"({run_url})" in body and f"({pod_url})" in body):
+            edited = f"{body}\n\n{block_marker}\n{line}"
+            if len(edited) > MAX_COMMENT_LENGTH:
+                raise SafeRequestError(f"comment {comment['id']} would be longer than {MAX_COMMENT_LENGTH}")
+            apis.github("PATCH", f"/issues/comments/{comment['id']}", {"body": edited})
+            result["track"] = "added"
+    except SafeRequestError as error:
+        print(redact(f"safe_launcher.py: refused: {error}"), file=sys.stderr)
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
 def cancel(args, environ):
     config = read_config(args.config)
     calls = agent_calls(args.agent_output, "cancel_safe_workload", environ)
@@ -642,7 +733,7 @@ def main(argv, environ=None):
     environ = os.environ if environ is None else environ
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("provision", "cleanup", "cancel"):
+    for name in ("provision", "cleanup", "cancel", "publish-track"):
         command = commands.add_parser(name)
         command.add_argument("--config", required=True)
         if name == "cancel":
@@ -652,7 +743,13 @@ def main(argv, environ=None):
             command.add_argument("--runner-script", required=True)
     args = parser.parse_args(argv)
     try:
-        return {"provision": provision, "cleanup": cleanup, "cancel": cancel}[args.command](args, environ)
+        commands_by_name = {
+            "provision": provision,
+            "cleanup": cleanup,
+            "cancel": cancel,
+            "publish-track": publish_track,
+        }
+        return commands_by_name[args.command](args, environ)
     except (OSError, ValueError, KeyError, AttributeError) as error:
         print(redact(f"safe_launcher.py: {type(error).__name__}: {error}"), file=sys.stderr)
         return 2

@@ -26,9 +26,11 @@ TOKEN, KEY = "ghs_github-token-value", "safe-api-key-value"
 REGISTRATION = "ZW5jb2RlZC1qaXQtY29uZmln+/=="
 STORED = base64.b64encode(REGISTRATION.encode()).decode()
 GITHUB = "https://api.github.example"
+SERVER = "https://github.example"
 SAFE = "https://global.primus-safe.amd.com/api/v1"
 WORKSPACES = ["crusoe-hyperloom-dev", "crusoe-primus-turbo-dev"]
 RUN_ID = "123456789"
+WAKE_DISPATCH = "/actions/workflows/shepherd-wake.yml/dispatches"
 WORKFLOW = ".github/workflows/run-on-safe.yml"
 FRONTMATTER = """---
 mcp-servers:
@@ -112,6 +114,7 @@ class FakeLauncherApi:
         self.answers = {}
         self.workloads_created = 0
         self.secret = None
+        self.comments = []
 
     def __call__(self, method, url, headers, body, opener=None):
         parts = urlsplit(url)
@@ -130,6 +133,13 @@ class FakeLauncherApi:
         return self.answer(method, parts.path, parse_qs(parts.query))
 
     def answer(self, method, path, query):
+        if method == "GET" and path.endswith("/issues/5/comments"):
+            page, per_page = int(query["page"][0]), int(query["per_page"][0])
+            return 200, json.dumps(self.comments[(page - 1) * per_page : page * per_page]).encode()
+        if method == "PATCH" and "/issues/comments/" in path:
+            (comment,) = [each for each in self.comments if str(each["id"]) == path.rsplit("/", 1)[-1]]
+            comment["body"] = self.calls[-1]["body"]["body"]
+            return 200, json.dumps(comment).encode()
         if method == "GET" and path == "/api/v1/workloads":
             items = self.listed[query["workspaceId"][0]]
             offset, limit = int(query["offset"][0]), int(query["limit"][0])
@@ -144,6 +154,8 @@ class FakeLauncherApi:
             self.workloads_created += 1
             return 200, json.dumps({"workloadId": f"w-{self.workloads_created}"}).encode()
         if method == "DELETE":
+            return 204, b""
+        if method == "POST" and path.endswith(WAKE_DISPATCH):
             return 204, b""
         if method == "GET" and path.startswith("/api/v1/workloads/"):
             return 200, json.dumps(self.workload).encode()
@@ -181,6 +193,7 @@ def stack(tmp_path):
 def environment(**more):
     return {
         "GITHUB_API_URL": GITHUB,
+        "GITHUB_SERVER_URL": SERVER,
         "GITHUB_REPOSITORY": "r/r",
         "GITHUB_RUN_ID": RUN_ID,
         "GITHUB_RUN_ATTEMPT": "2",
@@ -248,6 +261,7 @@ def test_provision_registers_runner_and_starts_pod(launcher, fake, capsys, tmp_p
         "POST /actions/runners/generate-jitconfig",
         "POST /api/v1/secrets",
         "POST /api/v1/workloads",
+        f"POST {WAKE_DISPATCH}",
     ]
     (registered,) = fake.sent("POST", "generate-jitconfig")
     label = registered["body"]["name"]
@@ -288,6 +302,10 @@ def test_provision_registers_runner_and_starts_pod(launcher, fake, capsys, tmp_p
     for call in fake.calls:
         to_safe = call["url"].startswith(SAFE)
         assert call["headers"]["Authorization"] == f"Bearer {KEY if to_safe else TOKEN}"
+    # shepherd-wake's environment holds the dispatched wake 6 hours: the attempt's queue timeout.
+    (wake,) = fake.sent("POST", WAKE_DISPATCH)
+    assert wake["url"] == f"{GITHUB}/repos/r/r{WAKE_DISPATCH}"
+    assert wake["body"] == {"ref": "main", "inputs": {"run_id": RUN_ID, "run_attempt": "2"}}
     assert output == f"runner_label={label}\nworkload_id=w-1\nsecret_id={label}\n"
     assert response_json == {
         "runner_label": label,
@@ -301,6 +319,104 @@ def test_provision_registers_runner_and_starts_pod(launcher, fake, capsys, tmp_p
         "ephemeral_storage_gi": 36,
         "timeout_minutes": 360,
     }
+
+
+CALLER_MARKER = "<!-- gh-aw-workflow-call-id: r/r/shepherd -->"
+TRACK_BLOCK = (
+    f"<!-- aklr-shepherd-track: {RUN_ID}-2 -->\n"
+    f"Track: [{RUN_ID}]({SERVER}/r/r/actions/runs/{RUN_ID}) · "
+    "[pod](https://global.primus-safe.amd.com/training/detail?id=w-1)"
+)
+
+
+def a_comment(comment_id, body=f"Working.\n\n{CALLER_MARKER}", login="aklr-shepherd[bot]", kind="Bot"):
+    return {"id": comment_id, "body": body, "user": {"login": login, "type": kind}}
+
+
+def publish_track(launcher, capsys, tmp_path, **env):
+    track = {"ISSUE": "5", "WORKLOAD_ID": "w-1", "PROVISION_ATTEMPT": "2", "APP_SLUG": "aklr-shepherd"}
+    environ = environment(**{**track, **env})
+    code = launcher.main(["publish-track", "--config", str(a_config(tmp_path))], environ)
+    printed = capsys.readouterr()
+    assert TOKEN not in printed.out + printed.err
+    return code, json.loads(printed.out) if printed.out.strip() else None, printed.err
+
+
+def test_the_track_links_join_the_shepherds_own_progress_comment(launcher, fake, capsys, tmp_path):
+    fake.comments = [
+        a_comment(1),
+        a_comment(2, login="someone", kind="User"),
+        a_comment(3, body=f"{CALLER_MARKER}\n<!-- gh-aw-comment-type: reaction -->"),
+        a_comment(4, body="<!-- gh-aw-workflow-call-id: r/r/diagnose-stops -->"),
+        a_comment(5),
+        a_comment(6, login="github-actions[bot]"),
+        a_comment(7, body="<!-- gh-aw-workflow-call-id: r/r/shepherd-other -->"),
+    ]
+    code, response_json, err = publish_track(launcher, capsys, tmp_path)
+    assert code == 0, err
+    assert response_json == {"issue": 5, "comment_id": 5, "track": "added"}
+    (edited,) = fake.sent("PATCH")
+    assert edited["url"] == f"{GITHUB}/repos/r/r/issues/comments/5"
+    assert edited["body"] == {"body": f"Working.\n\n{CALLER_MARKER}\n\n{TRACK_BLOCK}"}
+    assert edited["headers"]["Authorization"] == f"Bearer {TOKEN}"
+    assert not fake.sent("GET", "/api/v1") and not fake.sent("POST")
+
+
+def test_the_progress_comment_is_found_on_any_page(launcher, fake, capsys, tmp_path):
+    fake.comments = [a_comment(n, body="other") for n in range(1, 101)] + [a_comment(101)]
+    code, response_json, err = publish_track(launcher, capsys, tmp_path)
+    assert code == 0 and response_json["comment_id"] == 101, err
+    pages = [parse_qs(urlsplit(call["url"]).query) for call in fake.sent("GET", "/comments")]
+    assert pages == [{"per_page": ["100"], "page": ["1"]}, {"per_page": ["100"], "page": ["2"]}]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"Working.\n{CALLER_MARKER}\n\n{TRACK_BLOCK}",
+        f"| t | [{RUN_ID}]({SERVER}/r/r/actions/runs/{RUN_ID}) · "
+        f"[pod](https://global.primus-safe.amd.com/training/detail?id=w-1) |\n{CALLER_MARKER}",
+    ],
+    ids=["ours", "the-agents"],
+)
+def test_track_links_already_in_the_comment_are_not_added_again(launcher, fake, capsys, tmp_path, body):
+    fake.comments = [a_comment(1, body=body)]
+    code, response_json, err = publish_track(launcher, capsys, tmp_path)
+    assert code == 0 and response_json == {"issue": 5, "comment_id": 1, "track": "present"}, err
+    assert not fake.sent("PATCH")
+
+
+def test_without_a_progress_comment_nothing_is_written_and_the_job_fails(launcher, fake, capsys, tmp_path):
+    fake.comments = [a_comment(1, login="someone", kind="User"), a_comment(2, login="other[bot]")]
+    code, response_json, err = publish_track(launcher, capsys, tmp_path)
+    assert code == 1 and response_json is None
+    assert err.strip() == "safe_launcher.py: refused: issue 5 has no progress comment of aklr-shepherd[bot]"
+    assert not fake.sent("PATCH") and not fake.sent("POST")
+
+
+def test_a_track_edit_github_refuses_is_said(launcher, fake, capsys, tmp_path):
+    fake.comments = [a_comment(1)]
+    fake.answers[("PATCH", "/issues/comments/1")] = (403, {"message": "forbidden"})
+    code, response_json, err = publish_track(launcher, capsys, tmp_path)
+    assert code == 1 and response_json is None and "PATCH /repos/r/r/issues/comments/1: 403" in err
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"ISSUE": "0"},
+        {"ISSUE": "5\n"},
+        {"WORKLOAD_ID": "../w"},
+        {"PROVISION_ATTEMPT": ""},
+        {"APP_SLUG": "aklr shepherd"},
+        {"APP_SLUG": ""},
+        {"GH_TOKEN": ""},
+    ],
+    ids=["issue", "issue-newline", "workload", "attempt", "slug", "no-slug", "no-token"],
+)
+def test_track_links_with_a_wrong_environment_write_nothing(launcher, fake, capsys, tmp_path, env):
+    code, response_json, err = publish_track(launcher, capsys, tmp_path, **env)
+    assert code == 2 and response_json is None and err and fake.calls == []
 
 
 @pytest.mark.parametrize(
@@ -563,7 +679,7 @@ def test_missing_workload_id_removes_runner_without_outputs(
     code, _, err, output = provision(launcher, capsys, tmp_path, stack)
     assert code == 1 and output == "" and "SaFE named no workload id" in err
     assert err.strip().endswith("; removed runner 7") and "\nrunner_label" not in err
-    assert fake.steps()[-1] == "DELETE /actions/runners/7"
+    assert fake.steps()[-1] == "DELETE /actions/runners/7" and not fake.sent("POST", WAKE_DISPATCH)
 
 
 def test_outputs_that_cannot_be_written_remove_the_pod_and_the_runner(
@@ -573,22 +689,46 @@ def test_outputs_that_cannot_be_written_remove_the_pod_and_the_runner(
     assert code == 1 and "could not write the outputs" in err
     label = fake.sent("POST", "generate-jitconfig")[0]["body"]["name"]
     assert err.strip().endswith(f"; removed workload w-1; removed secret {label}; removed runner 7")
-    assert fake.steps()[-3:] == [
+    # The wake already dispatched finds the run ended when its timer is up, and resumes nothing.
+    assert fake.steps()[-4:] == [
+        f"POST {WAKE_DISPATCH}",
         "DELETE /api/v1/workloads/w-1",
         f"DELETE /api/v1/secrets/{label}",
         "DELETE /actions/runners/7",
     ]
 
 
-def test_a_started_pod_is_linked_in_the_step_summary(launcher, fake, capsys, tmp_path, stack):
+@pytest.mark.parametrize(
+    "answer",
+    [(403, {"message": "Resource not accessible by integration"}), OSError("connection reset")],
+    ids=["refused", "unreachable"],
+)
+def test_a_queue_timeout_wake_that_is_not_dispatched_undoes_the_pod_and_the_runner(
+    launcher, fake, capsys, tmp_path, stack, answer
+):
+    fake.answers[("POST", WAKE_DISPATCH)] = answer
+    code, response_json, err, output = provision(launcher, capsys, tmp_path, stack)
+    assert code == 1 and response_json is None and output == ""
+    label = fake.sent("POST", "generate-jitconfig")[0]["body"]["name"]
+    assert f"POST /repos/r/r{WAKE_DISPATCH}" in err
+    assert err.strip().endswith(f"; removed workload w-1; removed secret {label}; removed runner 7")
+    assert fake.steps()[-4:] == [
+        f"POST {WAKE_DISPATCH}",
+        "DELETE /api/v1/workloads/w-1",
+        f"DELETE /api/v1/secrets/{label}",
+        "DELETE /actions/runners/7",
+    ]
+
+
+def test_a_started_run_and_pod_are_tracked_in_the_step_summary(launcher, fake, capsys, tmp_path, stack):
     summary = tmp_path / "summary.md"
     code, response_json, err, _ = provision(
         launcher, capsys, tmp_path, stack, GITHUB_STEP_SUMMARY=str(summary)
     )
     assert code == 0, err
     assert summary.read_text() == (
-        f"SaFE pod: [{response_json['workload_id']}]"
-        f"(https://global.primus-safe.amd.com/training/detail?id={response_json['workload_id']})\n"
+        f"Track: [{RUN_ID}]({SERVER}/r/r/actions/runs/{RUN_ID}) · "
+        "[pod](https://global.primus-safe.amd.com/training/detail?id=w-1)\n"
     )
 
 
