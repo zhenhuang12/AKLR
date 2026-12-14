@@ -22,7 +22,7 @@ The campaign's own inputs are scripts/campaign/manager.py check's. It registers 
 shepherd-jit-<12 hex digits>, keeps its registration in a SaFE secret of that name in the pod's workspace,
 starts the pod shepherd-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>, a PyTorchJob of one GPU, with the secret
 mounted and only the path of its file, JIT_FILE, in the entry point, and writes runner_label, workload_id
-and secret_id to GITHUB_OUTPUT. Once the pod is submitted, it dispatches shepherd-wake.yml on main with
+and secret_id to GITHUB_OUTPUT. Once the pod is submitted, it dispatches shepherd-wake.yml on shepherd-dev with
 GH_TOKEN and only the inputs run_id and run_attempt, both strings: the wake whose environment holds it 6
 hours, the attempt's queue timeout. What a later step refuses undoes the steps before it. It prints one line of JSON of
 what it started and exits 0, or says on stderr what it refused and exits 1.
@@ -479,7 +479,7 @@ def provision_jit_runner_and_workload(apis, image, script, plan, run, output):
         apis.github(
             "POST",
             f"/actions/workflows/{WAKE_WORKFLOW}/dispatches",
-            {"ref": "main", "inputs": {"run_id": run[0], "run_attempt": run[1]}},
+            {"ref": "shepherd-dev", "inputs": {"run_id": run[0], "run_attempt": run[1]}},
         )
     except SafeRequestError as error:
         undone = rollback_workload_creation(apis, workload_id) + rollback_secret_creation(apis, secret_id)
@@ -642,17 +642,20 @@ def live_campaign_state(apis, run_id, attempt, issue):
     """What the attempt's campaign is now, as GitHub has it: `queued` while its job execute waits for its
     pod's runner, `running` once a runner took it or it started a step; or None and why, for an attempt
     that is no longer the run's latest, or a run or job that has ended, whose rows are the completed run's
-    wake's to write. The run must be this repository's dispatched run-on-safe on main for the issue; a
-    state GitHub does not list is refused, never taken as running."""
+    wake's to write. The run must be this repository's dispatched run-on-safe on shepherd-dev in
+    zhenhuang12/AKLR for the issue; a state GitHub does not list is refused, never taken as running."""
     run = fetch_campaign_run(apis, run_id)
     head = run.get("head_repository")
     if (
         run.get("event") != "workflow_dispatch"
-        or run.get("head_branch") != "main"
+        or run.get("head_branch") != "shepherd-dev"
         or not isinstance(head, dict)
+        or head.get("full_name") != "zhenhuang12/AKLR"
         or head.get("full_name") != apis.repository
     ):
-        raise SafeRequestError(f"run {run_id} is not a dispatched run of main in {apis.repository}")
+        raise SafeRequestError(
+            f"run {run_id} is not a dispatched run of shepherd-dev in zhenhuang12/AKLR and {apis.repository}"
+        )
     if run_on_safe.issue_number_from_title(run) != issue:
         raise SafeRequestError(
             f"run {run_id} is not a campaign of issue {issue}: {run.get('display_title')!r}"

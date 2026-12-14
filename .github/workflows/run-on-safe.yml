@@ -66,7 +66,7 @@ jobs:
   # attempt, its queue deadline, with the same token: Administration registers the runner, Actions
   # dispatches the wake.
   provision:
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'zhenhuang12/AKLR' && github.ref == 'refs/heads/shepherd-dev'
     runs-on: aklr-shepherd
     environment:
       name: shepherd
@@ -90,7 +90,7 @@ jobs:
         run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Check the task
         env:
@@ -156,7 +156,7 @@ jobs:
         run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           persist-credentials: false
       - id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -200,7 +200,7 @@ jobs:
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Check the campaign
         env:
@@ -288,7 +288,7 @@ jobs:
   # the campaign ends, however it ended. Only the secret's identifier leaves provision.
   cleanup:
     needs: [provision, execute]
-    if: always() && github.ref == 'refs/heads/main' && needs.provision.outputs.secret_id != ''
+    if: always() && github.repository == 'zhenhuang12/AKLR' && github.ref == 'refs/heads/shepherd-dev' && needs.provision.outputs.secret_id != ''
     runs-on: aklr-shepherd
     environment:
       name: shepherd
@@ -301,7 +301,7 @@ jobs:
         run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Remove the runner's secret
         env:
