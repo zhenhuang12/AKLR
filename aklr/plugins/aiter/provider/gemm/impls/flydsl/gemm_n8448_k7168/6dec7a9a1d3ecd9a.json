@@ -1,0 +1,104 @@
+{
+  "schema_version": 5,
+  "name": "gemm_n8448_k7168",
+  "contract_id": "gemm@1.0",
+  "description": "16-bit gemm: out = a @ b.T + bias (b is (k, n) unless trans_b).",
+  "op_type": "gemm",
+  "axes": {
+    "m": {
+      "type": "var",
+      "description": "Tokens."
+    },
+    "n": {
+      "type": "const",
+      "value": 8448,
+      "description": "Output columns."
+    },
+    "k": {
+      "type": "const",
+      "value": 7168,
+      "description": "Reduction length."
+    }
+  },
+  "attrs": {
+    "trans_b": true,
+    "has_bias": false
+  },
+  "inputs": {
+    "a": {
+      "shape": [
+        "m",
+        "k"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Activations."
+    },
+    "b": {
+      "shape": [
+        "n",
+        "k"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Weights; (n, k) when trans_b."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "m",
+        "n"
+      ],
+      "dtype": "bfloat16",
+      "description": "a @ b.T + bias."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "m": 16384
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": [
+          {
+            "location": "tensor_attr",
+            "name": "b.is_shuffled",
+            "expected_value": false
+          }
+        ]
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "flydsl",
+    "targets": [
+      {
+        "arch": "gfx950",
+        "hardware": "MI355X"
+      }
+    ],
+    "requires": {
+      "flydsl": ">=0.5.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"bf16 GEMM out = a @ b.T, one BM x BN tile per workgroup of four waves. A and B stream into a two-stage\nXOR-swizzled LDS ring through buffer_load ... lds DMA; each output's K order is fixed, so results are bitwise\nreproducible.\"\"\"\n\nimport functools\n\nimport flydsl.compiler as flyc\nimport flydsl.expr as fx\nimport torch\nfrom flydsl._mlir import ir\nfrom flydsl._mlir.dialects import llvm\nfrom flydsl._mlir.dialects import rocdl as rocdl_d\nfrom flydsl.expr import const_expr, range_constexpr, rocdl\nfrom flydsl.expr.typing import T, Vector\n\n_XCDS = 8\n_BK = 64\n_OOB = 0x7FFFFFF0  # byte offset past every buffer: the access is dropped\n_AGPR_FRAGS = 64  # accumulator fragments the AGPR file holds; the rest live in arch VGPRs\n_E_RG = 2  # early epilogue pass: MFMAs from its staging writes to its reads\n_E_SG = 2  # early epilogue pass: MFMAs from its reads to its stores\n\n\ndef _rsrc(tensor, num_records_bytes):\n    buf = rocdl.make_buffer_tensor(tensor, max_size=False, num_records_bytes=num_records_bytes)\n    return fx.arith.unwrap(rocdl.get_buffer_rsrc(fx.get_iter(buf)))\n\n\ndef _bstore(data, rsrc, byte_off):\n    rocdl_d.RawPtrBufferStoreOp(\n        fx.arith.unwrap(data),\n        rsrc,\n        fx.Int32(byte_off).ir_value(),\n        fx.arith.constant(0),\n        aux=ir.IntegerAttr.get(T.i32, 0),\n    )\n\n\ndef _lds_ptr(addr_i64):\n    return llvm.IntToPtrOp(ir.Type.parse(\"!llvm.ptr<3>\"), fx.arith.unwrap(addr_i64)).result\n\n\ndef _gep(base_ptr, byte_offset):\n    base_ptr = fx.arith.unwrap(base_ptr)\n    i8 = ir.IntegerType.get_signless(8)\n    return llvm.GEPOp(base_ptr.type, base_ptr, [fx.arith.unwrap(byte_offset)], [-(2**31)], i8, None).result\n\n\ndef _build(m, n, k, BM, BN, GROUP_N, LATE_READS, EARLY, EPF):\n    WM = WN = 2\n    THREADS = WM * WN * 64\n    WARP_M = BM // WM\n    WARP_N = BN // WN\n    MS = WARP_M // 16\n    NS = WARP_N // 16\n    NF = MS * NS\n    assert MS * 16 * WM == BM and NS * 16 * WN == BN\n    N_BLOCKS = n // BN\n    assert N_BLOCKS * BN == n and N_BLOCKS % GROUP_N == 0\n    M_BLOCKS = (m + BM - 1) // BM\n    TILES = M_BLOCKS * N_BLOCKS\n    LOOPS = k // _BK\n    assert LOOPS * _BK == k and LOOPS % 2 == 0 and LOOPS >= 4\n    KV = _BK // 8\n    A_CH = BM * KV\n    B_CH = BN * KV\n    assert A_CH % THREADS == 0 and B_CH % THREADS == 0\n    A_DMA = A_CH // THREADS\n    B_DMA = B_CH // THREADS\n    AS_ELEMS = 2 * BM * _BK\n    BS_ELEMS = 2 * BN * _BK\n    CP = WARP_N + 8  # staging pitch: aligned rows, banks shifted per row\n    EP_F = min(EPF, MS)  # fragment rows per epilogue pass\n    assert EP_F * 16 * CP <= min(BM, BN) * _BK // 2\n    N_PASS = (MS + EP_F - 1) // EP_F\n    # (pass, MFMA slot of its staging writes) of the epilogue passes that go out under the last half step\n    EARLY_SLOTS = []\n    for p_ in range(N_PASS - 1):\n        t0_ = min(MS, p_ * EP_F + EP_F) * NS - 1 + EARLY\n        # arch-VGPR fragments wait for the post-loop s_nop: the hazard recognizer cannot see inline-asm MFMAs\n        if t0_ + _E_RG + _E_SG > MS * NS - 2 or min(MS, p_ * EP_F + EP_F) * NS > _AGPR_FRAGS:\n            break\n        EARLY_SLOTS.append((p_, t0_))\n    C_XV = WARP_N // 8  # bf16x8 chunks per staged row\n\n    @fx.struct\n    class SharedStorage:\n        buf: fx.Array[fx.BFloat16, AS_ELEMS + BS_ELEMS, 16]\n\n    @flyc.kernel(known_block_size=[THREADS, 1, 1])\n    def gemm_tiled(A: fx.Tensor, B: fx.Tensor, C: fx.Tensor):\n        # an AGPR use keeps LLVM from inferring the kernel needs none, so the accumulators may live in AGPRs\n        llvm.InlineAsmOp(None, [], \"v_accvgpr_write_b32 a255, 0\", \"~{a255}\", has_side_effects=True)\n        bf16x8 = fx.Vector.make_type(8, fx.BFloat16)\n        lds = fx.SharedAllocator().allocate(SharedStorage)\n        a_lds_ptr = lds.buf.peek().ptr\n        b_lds_ptr = a_lds_ptr + fx.Int64(AS_ELEMS)\n        a_lds_i64 = fx.Int64(fx.ptrtoint(a_lds_ptr))\n        b_lds_i64 = fx.Int64(fx.ptrtoint(b_lds_ptr))\n        c_rsrc = _rsrc(C, m * n * 2)\n\n        tid = fx.thread_idx.x\n        wid = tid // 64\n        lane = tid % 64\n        bid = fx.block_idx.x\n\n        # XCD-major order, then groups of GROUP_N column blocks walked row by row\n        xcd = bid % _XCDS\n        logical = xcd * (TILES // _XCDS) + (xcd < TILES % _XCDS).select(xcd, TILES % _XCDS) + bid // _XCDS\n        g_id = logical // (GROUP_N * M_BLOCKS)\n        g_in = logical % (GROUP_N * M_BLOCKS)\n        m_off = g_in // GROUP_N * BM\n        n_off = (g_id * GROUP_N + g_in % GROUP_N) * BN\n\n        a_rsrc = _rsrc(A, m * k * 2)\n        b_rsrc = _rsrc(B, n * k * 2)\n\n        warp_m = wid // WN * WARP_M\n        warp_n = wid % WN * WARP_N\n        frag_r = lane % 16\n        frag_k = lane // 16 * 8\n\n        warp_offset = rocdl.readfirstlane(T.i64, fx.Int64(wid) * (64 * 16))\n\n        def barrier():\n            rocdl.sched_barrier(0)\n            llvm.InlineAsmOp(\n                None, [], \"s_waitcnt vmcnt(0) lgkmcnt(0)\\n\\ts_barrier\", \"\", has_side_effects=True\n            )\n            rocdl.sched_barrier(0)\n\n        def dma(rsrc, lds_ptr, goff, soff):\n            llvm.InlineAsmOp(\n                None,\n                [lds_ptr, goff, rsrc, soff],\n                \"s_mov_b32 m0, $0\\n\\tbuffer_load_dwordx4 $1, $2, $3 offen sc0 lds\",\n                \"s,v,s,s\",\n                has_side_effects=True,\n            )\n\n        def dma_ops(rsrc, lds_i64, rows, row_off, row_lim, count, kstep, stage):\n            ops = []\n            for ii in range_constexpr(count):\n\n                def op(ii=ii):\n                    gtid = THREADS * ii + tid\n                    r = gtid // KV\n                    col_bytes = (gtid % KV * 16) ^ (r % KV * 16)\n                    row = row_off + r\n                    if const_expr(row_lim is not None):\n                        row = (row < row_lim).select(row, 0)\n                    # the K step rides the wave-uniform soffset: the K loop computes no DMA address in VGPRs\n                    goff = row * (k * 2) + col_bytes\n                    soff = rocdl.readfirstlane(T.i32, (fx.Int32(kstep) * (_BK * 2)).ir_value())\n                    base = lds_i64 + fx.Int64(stage * rows * _BK * 2 + ii * THREADS * 16)\n                    dma(rsrc, _gep(_lds_ptr(base), warp_offset), fx.Int32(goff).ir_value(), soff)\n\n                ops.append(op)\n            return ops\n\n        a_lim = m if M_BLOCKS * BM > m else None\n\n        def dma_stage(kstep, stage):\n            return dma_ops(b_rsrc, b_lds_i64, BN, n_off, None, B_DMA, kstep, stage) + dma_ops(\n                a_rsrc, a_lds_i64, BM, m_off, a_lim, A_DMA, kstep, stage\n            )\n\n        def lds_frag(base_ptr, rows, stage, row, kcol):\n            col_bytes = (kcol * 2) ^ (row % KV * 16)\n            off = fx.Int64(stage * rows * _BK) + fx.Int64(row) * _BK + fx.Int64(col_bytes // 2)\n            return fx.ptr_load(base_ptr + off, result_type=bf16x8)\n\n        def read_ops(stage, kk):\n            \"\"\"Fragment reads of one half K step: B columns, then A rows, in the order the MFMAs use them.\"\"\"\n            kcol = kk * 32 + frag_k\n            ops = []\n            for j in range_constexpr(NS):\n                ops.append(lambda j=j: lds_frag(b_lds_ptr, BN, stage, warp_n + j * 16 + frag_r, kcol))\n            for i in range_constexpr(MS):\n                ops.append(lambda i=i: lds_frag(a_lds_ptr, BM, stage, warp_m + i * 16 + frag_r, kcol))\n            return ops\n\n        def mma(acc_f, f, b, a):\n            if const_expr(f < _AGPR_FRAGS):\n                return rocdl.mfma_f32_16x16x32_bf16(T.vec(4, T.f32), [b, a, acc_f, 0, 0, 0])\n            # LLVM keeps all MFMAs of one form in one register file: inline asm keeps this one's in arch VGPRs\n            return llvm.InlineAsmOp(\n                T.vec(4, T.f32),\n                [fx.arith.unwrap(b), fx.arith.unwrap(a), fx.arith.unwrap(acc_f)],\n                \"v_mfma_f32_16x16x32_bf16 $0, $1, $2, $3\",\n                \"=v,v,v,0\",\n            ).result\n\n        def mfma_half(acc, frags, reads, dmas, post=None):\n            b_fr = frags[:NS]\n            a_fr = frags[NS:]\n            out = list(acc)\n            res = []\n            total = MS * NS\n            slots = {}\n            # the next half's reads go back to back, LATE_READS MFMAs before its end: fewer fragments live\n            rd0 = max(0, total - LATE_READS - len(reads))\n            for q in range_constexpr(len(reads)):\n                slots.setdefault(min(rd0 + q, total - 1), []).append((reads[q], True))\n            for q in range_constexpr(len(dmas)):\n                slots.setdefault(q * total // len(dmas), []).append((dmas[q], False))\n            for t in range_constexpr(total):\n                i = t // NS\n                j = t % NS\n                out[i * NS + j] = mma(out[i * NS + j], i * NS + j, b_fr[j], a_fr[i])\n                for op, keep in slots.get(t, []):\n                    r = op()\n                    if const_expr(keep):\n                        res.append(r)\n                if const_expr(post is not None):\n                    for op in post.get(t, []):\n                        op(out)\n                # a fence every two MFMAs keeps each read and DMA beside its slot\n                if const_expr(t % 2 == 1):\n                    rocdl.sched_barrier(0)\n            return out, res\n\n        def step(acc, f0, stage, dmas_of, read_next, post=None):\n            \"\"\"One K step from LDS stage `stage`, entered with its first half's fragments f0. Returns the\n            accumulators and the next step's f0.\"\"\"\n            acc, f1 = mfma_half(acc, f0, read_ops(stage, 1), [])\n            # every wave's reads of this stage are done and the other stage has landed\n            barrier()\n            dmas = dmas_of() if dmas_of is not None else []\n            reads = read_ops(1 - stage, 0) if read_next else []\n            return mfma_half(acc, f1, reads, dmas, post)\n\n        # this wave's private C staging: its half of the second stage of A or B\n        stage_base = (wid < WM).select(\n            wid * (BM * _BK // 2) + BM * _BK,\n            (wid - WM) * (BN * _BK // 2) + AS_ELEMS + BN * _BK,\n        )\n        c_lds_ptr = a_lds_ptr + fx.Int64(stage_base)\n\n        def k_loop(post):\n            barrier()\n            f0 = [op() for op in read_ops(0, 0)]\n            acc = [Vector.filled(4, 0.0, fx.Float32)] * NF\n            init_state = [fx.Int32(0)] + acc + f0\n            for _it, state in range(0, LOOPS // 2 - 1, 1, init=init_state):\n                kb = state[0]\n                acc = state[1 : 1 + NF]\n                f0 = state[1 + NF :]\n                acc, f0 = step(acc, f0, 0, lambda kb=kb: dma_stage(kb + fx.Int32(2), 0), True)\n                acc, f0 = step(acc, f0, 1, lambda kb=kb: dma_stage(kb + fx.Int32(3), 1), True)\n                results = yield [kb + fx.Int32(2)] + acc + f0\n            acc = results[1 : 1 + NF]\n            f0 = results[1 + NF :]\n            acc, f0 = step(acc, f0, 0, None, True)\n            acc, _ = step(acc, f0, 1, None, False, post)\n            if const_expr(NF > _AGPR_FRAGS):\n                # wait out the inline-asm MFMAs' results before a VALU reads the VGPR accumulators\n                rocdl.sched_barrier(0)\n                llvm.InlineAsmOp(None, [], \"s_nop 7\\n\\ts_nop 7\", \"\", has_side_effects=True)\n                rocdl.sched_barrier(0)\n            return acc\n\n        def store_pass(p):\n            \"\"\"Epilogue pass p in three phases: round its fragment rows to bf16 into this wave's staging, read\n            the staged chunks back, store them.\"\"\"\n            c_r = lane % 16\n            c_c = lane // 16 * 4\n            i0 = p * EP_F\n            i1 = min(MS, i0 + EP_F)\n            chunks = (i1 - i0) * 16 * C_XV\n            vals = []\n\n            def w(frag):\n                for i in range_constexpr(i0, i1):\n                    for j in range_constexpr(NS):\n                        cast = Vector(frag(i * NS + j)).to(fx.BFloat16)\n                        lrow = (i - i0) * 16 + c_r\n                        lcol = j * 16 + c_c\n                        fx.ptr_store(cast, c_lds_ptr + fx.Int64(lrow * CP + lcol))\n\n            def r():\n                for q in range_constexpr((chunks + 63) // 64):\n                    g = q * 64 + lane\n                    rr = g // C_XV\n                    cc = g % C_XV * 8\n                    ragged = chunks % 64 != 0 and q == chunks // 64\n                    if const_expr(ragged):\n                        rr = (g < fx.Int32(chunks)).select(rr, 0)\n                    vals.append(\n                        (\n                            fx.ptr_load(c_lds_ptr + fx.Int64(rr * CP + cc), result_type=bf16x8),\n                            g,\n                            rr,\n                            cc,\n                            ragged,\n                        )\n                    )\n\n            def s_():\n                for v, g, rr, cc, ragged in vals:\n                    row = m_off + warp_m + i0 * 16 + rr\n                    off = (row * n + n_off + warp_n + cc) * 2\n                    live = row < fx.Int32(m)\n                    if const_expr(ragged):\n                        live = live & (g < fx.Int32(chunks))\n                    _bstore(v, c_rsrc, live.select(off, _OOB))\n\n            return w, r, s_\n\n        # the passes whose fragment rows finish early go out under the last half step's MFMAs\n        post = {}\n        for p, t0 in EARLY_SLOTS:\n            w, r, s_ = store_pass(p)\n            post.setdefault(t0, []).append(lambda out, w=w: w(lambda f: out[f]))\n            post.setdefault(t0 + _E_RG, []).append(lambda out, r=r: r())\n            post.setdefault(t0 + _E_RG + _E_SG, []).append(lambda out, s_=s_: s_())\n\n        for op in dma_stage(0, 0) + dma_stage(1, 1):\n            op()\n        acc = k_loop(post)\n        for p in range_constexpr(len(EARLY_SLOTS), N_PASS):\n            w, r, s_ = store_pass(p)\n            w(lambda f: acc[f])\n            r()\n            s_()\n\n    @flyc.jit\n    def launch(A: fx.Tensor, B: fx.Tensor, C: fx.Tensor, stream: fx.Stream):\n        gemm_tiled(A, B, C).launch(grid=(TILES, 1, 1), block=(THREADS, 1, 1), stream=stream)\n\n    return launch\n\n\n@functools.cache\ndef compiled(m, n, k, BM, BN, GROUP_N, LATE_READS, EARLY, EPF):\n    \"\"\"The kernel for one shape and tile, compiled with its leading kernel arguments preloaded into user SGPRs\n    and its first accumulator fragments in AGPRs.\"\"\"\n    launch = _build(m, n, k, BM, BN, GROUP_N, LATE_READS, EARLY, EPF)\n    dev = torch.cuda.current_device()\n    a = torch.empty((m, k), dtype=torch.bfloat16, device=dev)\n    b = torch.empty((n, k), dtype=torch.bfloat16, device=dev)\n    c = torch.empty((m, n), dtype=torch.bfloat16, device=dev)\n    opts = {\"amdgpu-kernarg-preload-count\": 16, \"amdgpu-mfma-vgpr-form\": False}\n    return flyc.compile[{\"llvm_options\": opts}](launch, a, b, c, fx.Stream(torch.cuda.current_stream(dev)))\n\n\n_TILED = {\n    (16384, 8448, 7168): dict(BM=256, BN=352, GROUP_N=6, LATE_READS=8, EARLY=2, EPF=1),\n}\n\n\ndef run(*, a, b, trans_b, bias, out_dtype, out):\n    shape = (a.shape[0], b.shape[0], a.shape[1])\n    if not (\n        trans_b\n        and bias is None\n        and a.dtype == torch.bfloat16\n        and b.dtype == torch.bfloat16\n        and out.dtype == torch.bfloat16\n        and a.is_contiguous()\n        and b.is_contiguous()\n        and out.is_contiguous()\n        and shape in _TILED\n    ):\n        raise NotImplementedError(\n            \"FlyDSL bf16 GEMM: needs bf16 contiguous a, b as (n, k), no bias, a listed shape\"\n        )\n    compiled(*shape, **_TILED[shape])(a, b, out, fx.Stream(torch.cuda.current_stream(a.device)))\n"
+      }
+    ]
+  }
+}
