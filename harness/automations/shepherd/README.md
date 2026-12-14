@@ -115,7 +115,7 @@ workflow.
 6. **Judge.** `shepherd-scheduled-check` starts a scan after `provision`, for the links, another when the run
    completes on `main`, and one every five minutes while an
    issue is labeled `shepherd:running`. Before the agent of such a pass starts (not of one a label
-   started, which has nothing to harvest), a step runs `campaign.py results`, which downloads the artifacts of the campaigns of the last days to
+   started, which has nothing to harvest), a step runs `campaign.py collect-results`, which downloads the artifacts of the campaigns of the last days to
    `/tmp/gh-aw/agent/shepherd-campaigns/` with an `index.json`. The agent reads that as data, judges each
    campaign against the gate and keeps **one branch and one draft pull request per target**,
    `shepherd/<issue>-<slug>`: the first round with a verified gain applies its patch and opens the pull
@@ -214,12 +214,12 @@ times out on `main` starts the doctor.
 | [`.github/workflows/`](../../../.github/workflows) | Sources and locks of `shepherd` (issues and PR routing), `maintain-pull-requests` (one PR), `diagnose-stops` (failures), and the scheduled and CI-driven `fortnightly-stack-upgrade` and `fortnightly-release`. |
 | [`.github/workflows/shepherd-scheduled-check.yml`](../../../.github/workflows/shepherd-scheduled-check.yml) | Hand-written scheduled check: every five minutes, manual and campaign wakeups call `shepherd.lock.yml`; waiting scans merge. |
 | [`.github/workflows/shared/safe-mcp.md`](../../../.github/workflows/shared/safe-mcp.md) | Primus-SaFE's read-only MCP server, how agents read it, and its `## Resource configuration`: `allowed_workspaces`, `defaults` and `limits` for `cpu`, `memory_gi`, `shared_memory_gi`, `ephemeral_storage_gi` and `timeout_minutes`, and `max_concurrent`. Every pod is a `PyTorchJob` with one MI355X GPU, fixed in code; its image is `stack.json`'s `aiter_image`, and the launcher's API origin comes from the MCP URL. The shepherd and the doctor have it in their prompts; `safe_config.py` reads its resources for `safe_launcher.py`. |
-| [`scripts/safe_config.py`](scripts/safe_config.py), [`scripts/safe_launcher.py`](scripts/safe_launcher.py), [`scripts/run-runner.sh`](scripts/run-runner.sh) | `safe_config.py` names the pod sizes (`SIZES`) and reads the resource configuration; only its `safe_origin` parses the frontmatter, with PyYAML imported there, so `campaign.py` and the pods need no PyYAML. `run-on-safe`'s job `provision` runs the launcher to check the call, register a one-time runner, store its secret and start its pod, undoing each step when a later one fails; its job `cleanup` runs it to delete the secret; the safe-output job `cancel-safe-workload` runs it to delete the exact pod of a run attempt; `run-runner.sh` is what the pod runs. |
+| [`scripts/safe_config.py`](scripts/safe_config.py), [`scripts/safe_launcher.py`](scripts/safe_launcher.py), [`scripts/start_jit_runner.sh`](scripts/start_jit_runner.sh) | `safe_config.py` names the pod sizes (`RESOURCE_FIELDS`) and reads the resource configuration; only its `safe_origin` parses the frontmatter, with PyYAML imported there, so `campaign.py` and the pods need no PyYAML. `run-on-safe`'s job `provision` runs the launcher to check the call, register a one-time runner, store its secret and start its pod, undoing each step when a later one fails; its job `cleanup` runs it to delete the secret; the safe-output job `cancel-safe-workload` runs it to delete the exact pod of a run attempt; `start_jit_runner.sh` is what the pod runs. |
 | [`playbooks/`](playbooks) | Each agent reads its task instructions from `main`. The kernel playbook also defines campaign limits under `## Task configuration`. [`example.md`](playbooks/example.md) is a template for issue playbooks. |
 | [`optimize-and-deliver-kernels/`](optimize-and-deliver-kernels) | The kernel playbook's own code, and its `README.md` on how a campaign runs and what it returns: `campaign.py` (checks a campaign, fetches what campaigns returned) and `campaign/` (what a campaign runs, with its agent's prompt `campaign.md`). |
-| [`.github/workflows/run-on-safe.yml`](../../../.github/workflows/run-on-safe.yml) | The campaign's workflow, written by hand: it has no agent of gh-aw's. `provision` checks the call and starts the pod, `execute` runs the campaigns on its one-time runner, `cleanup` deletes the runner's secret, and `wake-provisioned` starts `shepherd-scheduled-check` after `provision`. `shepherd-scheduled-check` also handles completion. `provision` links a started pod in its step summary. |
+| [`.github/workflows/run-on-safe.yml`](../../../.github/workflows/run-on-safe.yml) | The campaign's workflow, written by hand: it has no agent of gh-aw's. `provision` checks the call and starts the pod, `execute` runs the campaigns on its one-time runner, `cleanup` deletes the runner's secret, and `notify-provisioned` starts `shepherd-scheduled-check` after `provision`. `shepherd-scheduled-check` also handles completion. `provision` links a started pod in its step summary. |
 | [`.github/workflows/shared/run-on-safe.md`](../../../.github/workflows/shared/run-on-safe.md) | Grants the issue agent the `run_on_safe` and `cancel_safe_workload` tools, each at most 32 calls a pass. The kernel playbook decides when to use them and how to choose a workspace. |
-| [`scripts/maintenance.py`](scripts/maintenance.py) | Checks the requester and the pull request for `shepherd` and `maintain-pull-requests`. Maintenance and stack upgrades share the checks in `.github/workflows/shared/code-lint.md`. |
+| [`scripts/pr_maintenance.py`](scripts/pr_maintenance.py) | Checks the requester and the pull request for `shepherd` and `maintain-pull-requests`. Maintenance and stack upgrades share the checks in `.github/workflows/shared/code-lint.md`. |
 | [`scripts/release.py`](scripts/release.py) | What the two fortnightly workflows run without a model: which phase a run is in, the build, the draft, the report, the publishing. |
 
 ## Enable it
@@ -250,7 +250,7 @@ Then:
     never GitHub's.
 - **The App's tokens.** `run-on-safe`'s `provision` job mints a token with only repository
   `Administration` write, to register runners. The safe-output job `cancel-safe-workload` and
-  `wake-provisioned` mint separate tokens with `Actions` write. Install both permissions on the App. See
+  `notify-provisioned` mint separate tokens with `Actions` write. Install both permissions on the App. See
   [The GPU pods](#the-gpu-pods).
 - **Primus-SaFE.** A pod must reach GitHub and the model gateway, and mount the account's general secret
   at `/etc/secrets/<secret id>/jitconfig`. If the secret cannot be created, `provision` starts no pod.
@@ -275,7 +275,7 @@ Before the first real dispatch, and after a change to the SaFE account, the imag
 3. As the SaFE account, create a general secret with a dummy `jitconfig` (no registration), and a
    one-GPU pod in an allowed workspace, image `aiter_image`, that mounts it and only lists
    `/etc/secrets`. Check that the file is at `/etc/secrets/<secret id>/jitconfig`, that the pod's spec
-   and `entryPoints` carry no secret, and that after `run-runner.sh`'s restriction `nobody` cannot read
+   and `entryPoints` carry no secret, and that after `start_jit_runner.sh`'s restriction `nobody` cannot read
    it. Delete the pod and the secret, and check both are gone.
 4. In a shepherd run, the agent's network log shows `global.primus-safe.amd.com` blocked, and its
    `primus-safe` tools list no `workload_get`.
@@ -321,12 +321,12 @@ No service runs beside the workflows. The shepherd's agent reads Primus-SaFE thr
 
 - **`run_on_safe`** is gh-aw's `dispatch-workflow` to `run-on-safe` on `main`. When a pass labels a
   request `shepherd:running`, the dispatches depend on that `replace_label`. The run's `provision` job
-  (one at a time, `main` only) runs `campaign.py check` with `SHEPHERD_INPUTS` before spending anything,
+  (one at a time, `main` only) runs `campaign.py check` with `SHEPHERD_INPUTS_JSON` before spending anything,
   then `safe_launcher.py provision`: a workspace of `allowed_workspaces`, every size within `limits`,
   fewer than `max_concurrent` pods; a one-time runner `shepherd-jit-<12 hex>` in the default runner group;
   a general secret of the SaFE account with the registration as `jitconfig`; the pod
   `shepherd-<run id>-<attempt>` (`stack.json`'s `aiter_image` on `main`, entry point
-  `scripts/run-runner.sh`, the secret mounted). A step that fails removes what the steps before it made.
+  `scripts/start_jit_runner.sh`, the secret mounted). A step that fails removes what the steps before it made.
   Its outputs `runner_label`, `workload_id` and `secret_id` go to `execute` and `cleanup`; `cleanup`
   deletes the secret after `execute`, however it ended.
 - **`cancel_safe_workload`** takes `workload_id`, `run_id`, `attempt` and `reason`. Its job runs only when
@@ -354,7 +354,7 @@ A call of the agent's is not yet an action. `run_on_safe` and `cancel_safe_workl
 jobs after the agent ends, and may refuse or fail; `provision` acts later still, and `execute` starts only
 when the pod's runner takes it. A pass reads what happened, never what it asked for. A runner whose pod never started stays offline in
 Settings → Actions → Runners until GitHub removes it. A change to the resource configuration,
-`run-runner.sh` or `stack.json`'s `aiter_image` takes effect with the next run from `main`.
+`start_jit_runner.sh` or `stack.json`'s `aiter_image` takes effect with the next run from `main`.
 
 **Limit who may use the runners.** A one-time runner carries only its random label and is good for one
 job; it is registered just before `execute` and only that job names it.

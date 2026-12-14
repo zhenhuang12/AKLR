@@ -10,8 +10,8 @@ RUNNER_SHA256=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
 
 # A mounted secret is readable by anyone: its directory's parent becomes root's alone before anything else
 # runs, so the campaign, run later without privileges, cannot read the registration. No runner otherwise.
-secrets=$(dirname "$(dirname "${JIT_FILE:?}")")
-if ! chmod 700 "$secrets" || [ "$(stat -c '%u %a' "$secrets")" != "$(id -u) 700" ]; then
+secrets_dir=$(dirname "$(dirname "${JIT_FILE:?}")")
+if ! chmod 700 "$secrets_dir" || [ "$(stat -c '%u %a' "$secrets_dir")" != "$(id -u) 700" ]; then
   echo "the runner's secret could not be kept to root"
   exit 1
 fi
@@ -20,7 +20,7 @@ if ! registration=$(cat "$JIT_FILE") || [ -z "$registration" ]; then
   exit 1
 fi
 
-home=$(mktemp -d "${TMPDIR:-/tmp}/shepherd-runner.XXXXXX") && cd "$home" || exit 1
+runner_home=$(mktemp -d "${TMPDIR:-/tmp}/shepherd-runner.XXXXXX") && cd "$runner_home" || exit 1
 if ! curl -fsSL --retry 3 -o runner.tgz \
   "https://github.com/actions/runner/releases/download/v$RUNNER_VERSION/actions-runner-linux-x64-$RUNNER_VERSION.tar.gz" ||
   ! echo "$RUNNER_SHA256  runner.tgz" | sha256sum -c --quiet -; then
@@ -29,4 +29,4 @@ if ! curl -fsSL --retry 3 -o runner.tgz \
 fi
 tar --no-same-owner -xzf runner.tgz && rm runner.tgz || exit 1
 # Without RUNNER_ALLOW_RUNASROOT the runner refuses root, and ends with 0.
-HOME=$home RUNNER_ALLOW_RUNASROOT=1 ACTIONS_RUNNER_INPUT_JITCONFIG=$registration exec ./run.sh
+HOME=$runner_home RUNNER_ALLOW_RUNASROOT=1 ACTIONS_RUNNER_INPUT_JITCONFIG=$registration exec ./run.sh

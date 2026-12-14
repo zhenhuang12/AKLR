@@ -39,39 +39,39 @@ on:
       with:
         script: |
           const { owner, repo } = context.repo;
-          const mine = '.github/workflows/diagnose-stops.lock.yml';
-          const campaign = '.github/workflows/run-on-safe.yml';
-          const pass = '.github/workflows/shepherd-scheduled-check.yml';
-          const release = '.github/workflows/fortnightly-release.lock.yml';
-          const stopped = ['failure', 'timed_out'];
-          const event = context.eventName === 'workflow_run';
-          const manual = context.eventName === 'workflow_dispatch' && !(context.payload.inputs || {}).issue;
-          let since = 0;
-          let shepherds = [];
-          if (event) {
+          const diagnosisWorkflowPath = '.github/workflows/diagnose-stops.lock.yml';
+          const gpuWorkflowPath = '.github/workflows/run-on-safe.yml';
+          const scheduledCheckPath = '.github/workflows/shepherd-scheduled-check.yml';
+          const releaseWorkflowPath = '.github/workflows/fortnightly-release.lock.yml';
+          const failureConclusions = ['failure', 'timed_out'];
+          const isWorkflowRun = context.eventName === 'workflow_run';
+          const isManualSweep = context.eventName === 'workflow_dispatch' && !(context.payload.inputs || {}).issue;
+          let cutoffMs = 0;
+          let monitoredWorkflows = [];
+          if (isWorkflowRun) {
             const run = context.payload.workflow_run;
-            if (run.head_branch !== 'main' || !stopped.includes(run.conclusion)) {
+            if (run.head_branch !== 'main' || !failureConclusions.includes(run.conclusion)) {
               core.setOutput('has_failure', 'false');
               core.setOutput('failed_runs', '');
               return;
             }
-            shepherds = [{ id: run.workflow_id, path: run.path, run }];
-          } else if (manual) {
+            monitoredWorkflows = [{ id: run.workflow_id, path: run.path, run }];
+          } else if (isManualSweep) {
             const passes = await github.rest.actions.listWorkflowRuns({
-              owner, repo, workflow_id: mine.split('/').pop(), event: 'workflow_dispatch', per_page: 5,
+              owner, repo, workflow_id: diagnosisWorkflowPath.split('/').pop(), event: 'workflow_dispatch', per_page: 5,
             });
             const last = passes.data.workflow_runs.find(run => run.id !== context.runId);
             const day = Date.now() - 24 * 3600 * 1000;
-            since = Math.max(day, last ? Date.parse(last.created_at) : Date.now() - 3600 * 1000);
-            shepherds = (await github.paginate(github.rest.actions.listRepoWorkflows, { owner, repo }));
+            cutoffMs = Math.max(day, last ? Date.parse(last.created_at) : Date.now() - 3600 * 1000);
+            monitoredWorkflows = (await github.paginate(github.rest.actions.listRepoWorkflows, { owner, repo }));
           }
-          shepherds = shepherds
-            .filter(workflow => workflow.path !== mine)
-            .filter(workflow => workflow.path.endsWith('.lock.yml') || [campaign, pass].includes(workflow.path));
+          monitoredWorkflows = monitoredWorkflows
+            .filter(workflow => workflow.path !== diagnosisWorkflowPath)
+            .filter(workflow => workflow.path.endsWith('.lock.yml') || [gpuWorkflowPath, scheduledCheckPath].includes(workflow.path));
           const failed = [];
-          for (const workflow of shepherds) {
+          for (const workflow of monitoredWorkflows) {
             const stops = [];
-            for (const status of workflow.run && workflow.path !== campaign ? [] : stopped) {
+            for (const status of workflow.run && workflow.path !== gpuWorkflowPath ? [] : failureConclusions) {
               const runs = await github.rest.actions.listWorkflowRuns({
                 owner, repo, workflow_id: workflow.id, status, branch: 'main', per_page: 50,
               });
@@ -79,16 +79,16 @@ on:
             }
             const candidates = workflow.run ? [workflow.run] : stops;
             for (const run of candidates) {
-              if (run.head_branch !== 'main' || !stopped.includes(run.conclusion)) continue;
-              const again = stops.some(other => other.id !== run.id && other.display_title === run.display_title);
-              if (Date.parse(run.updated_at) <= since || (workflow.path === campaign && !again)) continue;
+              if (run.head_branch !== 'main' || !failureConclusions.includes(run.conclusion)) continue;
+              const hasMatchingFailure = stops.some(other => other.id !== run.id && other.display_title === run.display_title);
+              if (Date.parse(run.updated_at) <= cutoffMs || (workflow.path === gpuWorkflowPath && !hasMatchingFailure)) continue;
               // A reviewer who rejects a release fails its job `approve`, and nothing else: that is no stop.
-              if (workflow.path === release) {
+              if (workflow.path === releaseWorkflowPath) {
                 const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
                   owner, repo, run_id: run.id, attempt_number: run.run_attempt,
                 });
-                const broke = jobs.filter(job => stopped.includes(job.conclusion));
-                if (broke.length && broke.every(job => job.name === 'approve')) continue;
+                const failedJobs = jobs.filter(job => failureConclusions.includes(job.conclusion));
+                if (failedJobs.length && failedJobs.every(job => job.name === 'approve')) continue;
               }
               failed.push(run.id);
             }

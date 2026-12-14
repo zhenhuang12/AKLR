@@ -15,11 +15,11 @@ SCHEMA = "aklr/plugins/aiter/provider/gemm/impls/flydsl/name/abc.json"
 
 
 def run(*args, code=0):
-    result = subprocess.run(
+    completed = subprocess.run(
         [sys.executable, "-I", str(SCRIPT), *map(str, args)], capture_output=True, text=True
     )
-    assert result.returncode == code, result.stderr
-    return result.stdout
+    assert completed.returncode == code, completed.stderr
+    return completed.stdout
 
 
 def spec(tmp_path, **more):
@@ -89,8 +89,11 @@ def test_env_is_the_specs_values_as_shell_assignments(tmp_path):
         f"SCHEMA_PATH={SCHEMA}",
         "NAME=name",
     ]
-    carried = spec(tmp_path, start_from={"branch": "shepherd/5-abc", "sha": "c" * 40})
-    assert run("env", carried).splitlines()[-2:] == ["START_FROM=shepherd/5-abc", "START_SHA=" + "c" * 40]
+    start_from_spec = spec(tmp_path, start_from={"branch": "shepherd/5-abc", "sha": "c" * 40})
+    assert run("env", start_from_spec).splitlines()[-2:] == [
+        "START_FROM=shepherd/5-abc",
+        "START_SHA=" + "c" * 40,
+    ]
 
 
 def test_the_result_is_the_stage_the_files_show(tmp_path):
@@ -99,40 +102,40 @@ def test_the_result_is_the_stage_the_files_show(tmp_path):
     run_dir = tmp_path / "run"
     (run_dir / "task/workspace/forge_experiments").mkdir(parents=True)
 
-    def result():
+    def read_result():
         return json.loads(run("result", spec(tmp_path), run_dir, root, base))
 
-    def steps(*ended):
-        lines = [json.dumps({"stage": name, "exit_code": code}) for name, code in ended]
+    def write_stages(*stage_exit_codes):
+        lines = [json.dumps({"stage": name, "exit_code": code}) for name, code in stage_exit_codes]
         (run_dir / "stages.jsonl").write_text("\n".join(lines))
 
-    assert result()["stage"] == "started"
-    steps(("prepare", 1))
-    assert result()["stage"] == "started"
-    steps(("prepare", 0), ("agent", 0))
+    assert read_result()["stage"] == "started"
+    write_stages(("prepare", 1))
+    assert read_result()["stage"] == "started"
+    write_stages(("prepare", 0), ("agent", 0))
     (run_dir / "task/baseline.json").write_text('{"m=1": 9.0}')
     (run_dir / "report.md").write_text("all Points 3x faster")
-    assert (result()["stage"], result()["baseline"]) == ("prepare", {"m=1": 9.0})
+    assert (read_result()["stage"], read_result()["baseline"]) == ("prepare", {"m=1": 9.0})
     (run_dir / "task/forge_loop.log").write_text("round 1 kept\n")
-    assert result()["stage"] == "loop"
+    assert read_result()["stage"] == "loop"
     (root / SCHEMA).with_name("kernel.py").write_text("# new\n")
     subprocess.run([*git, "add", "."], check=True)
     subprocess.run([*git, "commit", "-qm", "kernel"], check=True)
-    delivered = result()
+    delivered = read_result()
     assert (delivered["stage"], delivered["commits"]) == ("finalize", 1)
     head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     assert delivered["head"] == head
     assert delivered["changed_files"] == [str(Path(SCHEMA).with_name("kernel.py"))]
-    steps(("prepare", 0), ("agent", 0), ("export-check", 0), ("validate", 0), ("stress", 0))
+    write_stages(("prepare", 0), ("agent", 0), ("export-check", 0), ("validate", 0), ("stress", 0))
     (run_dir / "stress.log").write_text("stress: FAIL\n")
-    assert result()["stage"] == "finalize"
+    assert read_result()["stage"] == "finalize"
     (run_dir / "stress.log").write_text("...\nstress: PASS\n")
-    assert result()["stage"] == "validated"
-    steps(("prepare", 0), ("agent", 0), ("export-check", 0), ("validate", 1), ("stress", 0))
-    assert (result()["stage"], result()["checks"]["validate"]) == ("finalize", 1)
+    assert read_result()["stage"] == "validated"
+    write_stages(("prepare", 0), ("agent", 0), ("export-check", 0), ("validate", 1), ("stress", 0))
+    assert (read_result()["stage"], read_result()["checks"]["validate"]) == ("finalize", 1)
 
 
-def test_the_result_says_why_the_loop_ended_and_a_commit_of_knowledge_alone_delivers_no_kernel(tmp_path):
+def test_the_result_gives_the_stop_reason_and_a_knowledge_commit_is_not_a_kernel(tmp_path):
     root, git = clone(tmp_path)
     base = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     run_dir = tmp_path / "run"
@@ -140,29 +143,29 @@ def test_the_result_says_why_the_loop_ended_and_a_commit_of_knowledge_alone_deli
     (run_dir / "stages.jsonl").write_text(json.dumps({"stage": "prepare", "exit_code": 0}))
     (run_dir / "task/forge_loop.log").write_text("round 4: no gain\n")
 
-    def result():
+    def read_result():
         return json.loads(run("result", spec(tmp_path), run_dir, root, base))
 
-    assert result()["ended"] is None
+    assert read_result()["ended"] is None
     (run_dir / "ended").write_text("plateau\n")
-    assert result()["ended"] == "plateau"
+    assert read_result()["ended"] == "plateau"
     (run_dir / "ended").write_text("tired")
-    assert result()["ended"] is None
+    assert read_result()["ended"] is None
     page = root / "harness/skills/kernel-optimization-book/flydsl/split_k.md"
     page.parent.mkdir(parents=True)
     page.write_text("split-K pays below m=64\n")
     subprocess.run([*git, "add", "."], check=True)
     subprocess.run([*git, "commit", "-qm", "knowledge"], check=True)
-    learned = result()
+    knowledge_result = read_result()
     head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    assert (learned["stage"], learned["knowledge_commit"]) == ("loop", head)
-    assert learned["changed_files"] == ["harness/skills/kernel-optimization-book/flydsl/split_k.md"]
-    assert learned["issue"] == "5"
-    assert "goal" not in learned
+    assert (knowledge_result["stage"], knowledge_result["knowledge_commit"]) == ("loop", head)
+    assert knowledge_result["changed_files"] == ["harness/skills/kernel-optimization-book/flydsl/split_k.md"]
+    assert knowledge_result["issue"] == "5"
+    assert "goal" not in knowledge_result
     (root / SCHEMA).with_name("kernel.py").write_text("# new\n")
     subprocess.run([*git, "add", "."], check=True)
     subprocess.run([*git, "commit", "-qm", "kernel"], check=True)
-    rejected = result()
+    rejected = read_result()
     assert (rejected["stage"], rejected["knowledge_commit"]) == ("finalize", head)
 
 
@@ -183,9 +186,9 @@ def test_a_loop_that_ended_without_saying_why_used_its_hours(tmp_path):
 @pytest.mark.parametrize(
     "sha", ["--upload-pack=touch pwned", "C" * 40, "c" * 39, "main", "", None], ids=lambda sha: repr(sha)[:12]
 )
-def test_a_start_that_is_not_one_full_commit_sha_is_refused_before_git_sees_it(tmp_path, sha):
-    carried = spec(tmp_path, start_from={"branch": "shepherd/5-abc", "sha": sha})
-    assert run("env", carried, code=2) == ""
+def test_a_start_sha_that_is_not_a_full_commit_is_refused_before_git(tmp_path, sha):
+    start_from_spec = spec(tmp_path, start_from={"branch": "shepherd/5-abc", "sha": sha})
+    assert run("env", start_from_spec, code=2) == ""
 
 
 ENTRY = SCRIPT.parent / "entrypoint.sh"
@@ -202,13 +205,13 @@ def container(tmp_path, worker, minutes="1", key="model-key", code=0):
     printed = tmp_path / "container.log"
     env = {name: value for name, value in os.environ.items() if not name.startswith("ANTHROPIC_")}
     with printed.open("w") as log:
-        result = subprocess.run(
+        completed = subprocess.run(
             ["bash", str(folder / "entrypoint.sh")],
             env={
                 **env,
-                "INPUT": str(folder),
-                "OUTPUT": str(tmp_path / "out"),
-                "B": str(tmp_path / "work"),
+                "INPUT_DIR": str(folder),
+                "OUTPUT_DIR": str(tmp_path / "out"),
+                "CAMPAIGN_WORK_DIR": str(tmp_path / "work"),
                 "ANTHROPIC_API_KEY": key,
                 "ANTHROPIC_BASE_URL": "https://gateway/Anthropic",
                 "MAIN_SHA": "a" * 40,
@@ -221,7 +224,7 @@ def container(tmp_path, worker, minutes="1", key="model-key", code=0):
             timeout=60,
         )
     text = printed.read_text()
-    assert result.returncode == code, result.stderr + text
+    assert completed.returncode == code, completed.stderr + text
     assert "model-key" not in text
     return text
 
@@ -260,8 +263,8 @@ def test_the_entry_prints_a_workers_line_while_the_worker_still_runs(tmp_path):
 
 def test_the_entry_returns_the_result_the_patch_and_the_log_tail(tmp_path):
     worker = """
-    git clone -q "$SOURCE" "$B/clone" && cd "$B/clone" || exit 1
-    echo '{"stage": "prepare", "exit_code": 0}' > "$B/run/stages.jsonl"
+    git clone -q "$SOURCE" "$CAMPAIGN_WORK_DIR/clone" && cd "$CAMPAIGN_WORK_DIR/clone" || exit 1
+    echo '{"stage": "prepare", "exit_code": 0}' > "$CAMPAIGN_WORK_DIR/run/stages.jsonl"
     echo more > new.txt; git add new.txt
     git -c user.name=t -c user.email=t@t commit -qm "feat: a kernel"
     echo "worked"
@@ -275,13 +278,13 @@ def test_the_entry_returns_the_result_the_patch_and_the_log_tail(tmp_path):
     (folder / "run_campaign.sh").write_text(worker)
     spec(folder)
     env = {name: value for name, value in os.environ.items() if not name.startswith("ANTHROPIC_")}
-    done = subprocess.run(
+    completed = subprocess.run(
         ["bash", str(folder / "entrypoint.sh")],
         env={
             **env,
-            "INPUT": str(folder),
-            "OUTPUT": str(tmp_path / "out"),
-            "B": str(tmp_path / "work"),
+            "INPUT_DIR": str(folder),
+            "OUTPUT_DIR": str(tmp_path / "out"),
+            "CAMPAIGN_WORK_DIR": str(tmp_path / "work"),
             "SOURCE": str(root),
             "ANTHROPIC_API_KEY": "model-key",
             "ANTHROPIC_BASE_URL": "https://gateway/Anthropic",
@@ -292,7 +295,7 @@ def test_the_entry_returns_the_result_the_patch_and_the_log_tail(tmp_path):
         text=True,
         timeout=60,
     )
-    assert done.returncode == 0, done.stderr + done.stdout
+    assert completed.returncode == 0, completed.stderr + completed.stdout
     assert sorted(path.name for path in (tmp_path / "out").iterdir()) == [
         "changes.patch",
         "log_tail.txt",

@@ -8,11 +8,11 @@ from pathlib import Path
 STAGES = ("prepare", "loop", "finalize", "validated")
 ENDINGS = ("gate", "plateau", "rounds", "hours", "crashed")
 BOOK = "harness/skills/kernel-optimization-book/"
-TAIL = 6000
+LOG_TAIL_CHARS = 6000
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
-def tail(path, size=TAIL):
+def tail(path, size=LOG_TAIL_CHARS):
     path = Path(path)
     return path.read_text(errors="replace")[-size:] if path.is_file() else None
 
@@ -23,10 +23,10 @@ def schema_file(spec, clone, out):
     schema = json.loads(source.read_text())
     points = target.get("points")
     if points is not None:
-        kept = [w for w in schema["workloads"] if w.get("axes") in points]
-        if len(kept) != len(points):
+        selected_workloads = [w for w in schema["workloads"] if w.get("axes") in points]
+        if len(selected_workloads) != len(points):
             raise ValueError("target.points names axes the schema has no workload for")
-        schema["workloads"] = kept
+        schema["workloads"] = selected_workloads
     if spec["mode"] == "reoptimize" or (spec.get("start_from") and schema["kernel"]["sources"]):
         sources = schema["kernel"]["sources"]
         if not sources:
@@ -45,17 +45,17 @@ def schema_file(spec, clone, out):
     return path
 
 
-def stages(run):
+def read_stage_log(run):
     path = Path(run) / "stages.jsonl"
     return (
         [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.is_file() else []
     )
 
 
-def result(spec, run, clone, base):
+def build_campaign_result(spec, run, clone, base):
     run, task = Path(run), Path(run) / "task"
-    steps = stages(run)
-    ended = {step["stage"]: step.get("exit_code") for step in steps}
+    steps = read_stage_log(run)
+    stage_exit_codes = {step["stage"]: step.get("exit_code") for step in steps}
     loop_log = tail(task / "forge_loop.log")
     finalize = tail(task / "workspace/forge_experiments/finalize.md")
     commits = subprocess.run(
@@ -64,27 +64,27 @@ def result(spec, run, clone, base):
     files = subprocess.run(
         ["git", "-C", str(clone), "diff", "--name-only", base, "HEAD"], capture_output=True, text=True
     ).stdout.split()
-    checks = {name: ended.get(name) for name in ("export-check", "validate", "stress")}
+    checks = {name: stage_exit_codes.get(name) for name in ("export-check", "validate", "stress")}
     stress = tail(run / "stress.log", 2000)
-    kernel = [file for file in files if not file.startswith(BOOK)]
-    why = tail(run / "ended", 40)
-    if why is None and loop_log is not None and ended.get("agent") == 0:
-        why = "hours"
-    why = (why or "").strip()
+    non_book_files = [file for file in files if not file.startswith(BOOK)]
+    stop_reason = tail(run / "ended", 40)
+    if stop_reason is None and loop_log is not None and stage_exit_codes.get("agent") == 0:
+        stop_reason = "hours"
+    stop_reason = (stop_reason or "").strip()
     first = subprocess.run(
         ["git", "-C", str(clone), "rev-list", "--reverse", f"{base}..HEAD"], capture_output=True, text=True
     ).stdout.split()[:1]
-    learned = (
+    first_commit_files = (
         first
         and subprocess.run(
             ["git", "-C", str(clone), "diff", "--name-only", base, first[0]], capture_output=True, text=True
         ).stdout.split()
     )
     passed = {
-        "prepare": ended.get("prepare") == 0,
+        "prepare": stage_exit_codes.get("prepare") == 0,
         "loop": loop_log is not None,
-        "finalize": bool(kernel),
-        "validated": bool(kernel)
+        "finalize": bool(non_book_files),
+        "validated": bool(non_book_files)
         and all(code == 0 for code in checks.values())
         and "stress: PASS" in (stress or ""),
     }
@@ -102,8 +102,10 @@ def result(spec, run, clone, base):
         "start": base,
         "start_from": spec.get("start_from"),
         "stage": stage,
-        "ended": why if why in ENDINGS else None,
-        "knowledge_commit": first[0] if learned and all(file.startswith(BOOK) for file in learned) else None,
+        "ended": stop_reason if stop_reason in ENDINGS else None,
+        "knowledge_commit": first[0]
+        if first_commit_files and all(file.startswith(BOOK) for file in first_commit_files)
+        else None,
         "steps": steps,
         "head": head.stdout.strip() or None,
         "commits": int(commits or 0),
@@ -144,7 +146,7 @@ def main(argv):
     elif command == "schema":
         print(schema_file(spec, args[1], args[2]))
     elif command == "result":
-        print(json.dumps(result(spec, *args[1:4])))
+        print(json.dumps(build_campaign_result(spec, *args[1:4])))
     else:
         raise ValueError(f"unknown command {command}")
     return 0

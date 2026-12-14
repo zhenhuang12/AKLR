@@ -155,7 +155,7 @@ jobs:
       pull-requests: read
     env:
       PYTHONDONTWRITEBYTECODE: '1'
-      MAINTENANCE: harness/automations/shepherd/scripts/maintenance.py
+      MAINTENANCE: harness/automations/shepherd/scripts/pr_maintenance.py
     steps:
       - name: Start from an empty workspace
         run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
@@ -190,7 +190,7 @@ jobs:
       comment_id: ${{ steps.decide.outputs.comment_id }}
     env:
       PYTHONDONTWRITEBYTECODE: '1'
-      MAINTENANCE: harness/automations/shepherd/scripts/maintenance.py
+      MAINTENANCE: harness/automations/shepherd/scripts/pr_maintenance.py
     steps:
       - name: Start from an empty workspace
         run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +

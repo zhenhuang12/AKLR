@@ -32,7 +32,7 @@ are not its to give.
 ## The runners
 
 A run has four kinds of job. `provision` runs on `aklr-shepherd`, one at a time and only on `main`: it
-runs `campaign.py check` with `SHEPHERD_INPUTS` before spending anything, then
+runs `campaign.py check` with `SHEPHERD_INPUTS_JSON` before spending anything, then
 [`scripts/safe_launcher.py`](../scripts/safe_launcher.py) `provision`, which registers a one-time runner
 with a random label `shepherd-jit-<12 hex>` alone, stores the registration, good for one runner and one
 job, as `jitconfig` in a general secret only the SaFE account owns, and starts one pod on Primus-SaFE
@@ -43,10 +43,10 @@ A step that fails removes what the steps before it made. It writes `runner_label
 `secret_id` as outputs, then adds the pod's SaFE link to the step summary; a summary write failure is
 only a warning. `execute` runs on that label, checks the inputs again and runs the campaigns.
 `cleanup`, on `aklr-shepherd`, deletes the secret once `execute` has ended, however it ended.
-`wake-provisioned` starts `shepherd-scheduled-check` after `provision`, so the scan can link the pod. A completed
+`notify-provisioned` starts `shepherd-scheduled-check` after `provision`, so the scan can link the pod. A completed
 run on `main`, whatever its conclusion, starts another through `shepherd-scheduled-check`'s `workflow_run`.
 
-A pod runs [`run-runner.sh`](../scripts/run-runner.sh) as root: it reads the registration from
+A pod runs [`start_jit_runner.sh`](../scripts/start_jit_runner.sh) as root: it reads the registration from
 `/etc/secrets/<secret id>/jitconfig`, makes `/etc/secrets` root's alone, downloads GitHub's runner,
 checks its digest, and runs it with the registration and the image's own environment. The runner takes
 one job, and the pod ends with it and gives its GPU back.
@@ -116,8 +116,8 @@ pod mounts that `nobody` may read.
 
 **Several campaigns in one pod** run side by side, each as its own `setpriv` process with its own
 directory, home, clone and caches. Two things are shared. The runtime: the first campaign to come installs
-it once (`bootstrap.sh`, into `RUNTIME`), makes it read-only, and the others clone from it
-(`git clone --shared`). And the GPU: `SHEPHERD_GPU_LOCK` names a lock file, and what measures on the GPU
+it once (`bootstrap.sh`, into `RUNTIME_DIR`), makes it read-only, and the others clone from it
+(`git clone --shared`). And the GPU: `SHEPHERD_GPU_LOCK_FILE` names a lock file, and what measures on the GPU
 holds it (`flock`), one campaign at a time: `forge_task prepare`, `aklr validate` and the stress check in
 `run_campaign.sh`, and every measuring call of the task's driver, which is how KernelForge's loop takes its
 turn. The campaigns are of one issue and run as the same user: they are not isolated from each other. A
@@ -143,7 +143,7 @@ applies to), `start_from`, `head`, `changed_files`, `checks`, `validate_tail`, `
 `knowledge_commit` and `report`.
 
 When a run on `main` completes, however it ends, `shepherd-scheduled-check` starts a scan. Before the
-agent of such a pass starts, `campaign.py results` uses the REST API to list the workflow's
+agent of such a pass starts, `campaign.py collect-results` uses the REST API to list the workflow's
 runs created within `results.created_within_hours`, which may include many older runs. It downloads each completed run's artifact of its current attempt
 with `timeout --kill-after=10 600 gh api` (`campaign-<attempt>`; an earlier
 attempt's is never read, so a re-run that returned nothing has `failed`) and writes the

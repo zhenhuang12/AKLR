@@ -43,10 +43,10 @@ on:
       uses: actions/github-script@v9.0.0
       with:
         script: |
-          const found = await github.rest.issues.listForRepo({
+          const issuePage = await github.rest.issues.listForRepo({
             ...context.repo, labels: 'shepherd:running', state: 'all', per_page: 1,
           });
-          const issues = found.data.filter(issue => !issue.pull_request);
+          const issues = issuePage.data.filter(issue => !issue.pull_request);
           core.info(issues.length ? `#${issues[0].number} runs` : 'no request runs');
           core.setOutput('has_running', String(issues.length > 0));
 
@@ -110,7 +110,7 @@ tools:
     trusted-users: ["aklr-shepherd[bot]"]
 
 steps:
-  - name: Fetch what the campaigns returned
+  - name: Download campaign artifacts
     if: github.event_name != 'issues' && github.event_name != 'issue_comment' && !github.event.inputs.pr
     continue-on-error: true
     timeout-minutes: 15
@@ -118,7 +118,7 @@ steps:
       PYTHONDONTWRITEBYTECODE: '1'
       GH_TOKEN: ${{ github.token }}
     run: >-
-      python3 -I harness/automations/shepherd/optimize-and-deliver-kernels/campaign.py results
+      python3 -I harness/automations/shepherd/optimize-and-deliver-kernels/campaign.py collect-results
       --playbook harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md
       --out /tmp/gh-aw/agent/shepherd-campaigns
 
@@ -178,7 +178,7 @@ jobs:
   pre-activation:
     outputs:
       has_running: ${{ steps.running.outputs.has_running }}
-  pull_request:
+  route_request:
     needs: [pre_activation]
     if: >-
       needs.pre_activation.outputs.activated == 'true' &&
@@ -197,23 +197,23 @@ jobs:
       pr: ${{ steps.enter.outputs.pr }}
     env:
       PYTHONDONTWRITEBYTECODE: '1'
-      MAINTENANCE: harness/automations/shepherd/scripts/maintenance.py
+      MAINTENANCE: harness/automations/shepherd/scripts/pr_maintenance.py
     steps:
-      - name: Take only a pull request
-        id: route
+      - name: Check PR maintenance trigger
+        id: pr_route
         if: github.ref == 'refs/heads/main' && (github.event_name == 'issue_comment' || github.event.inputs.pr)
-        run: echo "take=true" >> "$GITHUB_OUTPUT"
+        run: echo "should_route_pr=true" >> "$GITHUB_OUTPUT"
       - name: Start from an empty workspace
-        if: steps.route.outputs.take == 'true'
+        if: steps.pr_route.outputs.should_route_pr == 'true'
         run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
       - uses: actions/checkout@v7.0.1
-        if: steps.route.outputs.take == 'true'
+        if: steps.pr_route.outputs.should_route_pr == 'true'
         with:
           ref: main
           persist-credentials: false
-      - name: Take the pull request
+      - name: Validate PR maintenance request
         id: enter
-        if: steps.route.outputs.take == 'true'
+        if: steps.pr_route.outputs.should_route_pr == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           MEMBERS: ${{ vars.SHEPHERD_ALLOWED_USERS }}
@@ -221,7 +221,7 @@ jobs:
           ITEM_NUMBER: ${{ inputs.item_number }}
         run: |
           [[ -z "$ITEM_NUMBER" ]] || { echo "a run takes an issue or a pull request, not both" >&2; exit 2; }
-          entered=$(python3 -I "$MAINTENANCE" enter --event "$GITHUB_EVENT_PATH" --event-name "$GITHUB_EVENT_NAME" \
+          entered=$(python3 -I "$MAINTENANCE" evaluate-request --event "$GITHUB_EVENT_PATH" --event-name "$GITHUB_EVENT_NAME" \
             --actor "$GITHUB_TRIGGERING_ACTOR" --members "$MEMBERS" ${PR:+--pr "$PR"})
           echo "$entered"
           echo "pr=$(jq -r ".pr // empty" <<< "$entered")" >> "$GITHUB_OUTPUT"

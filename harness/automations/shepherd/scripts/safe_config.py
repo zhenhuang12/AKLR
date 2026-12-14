@@ -10,9 +10,9 @@ import re
 import urllib.parse
 from pathlib import Path
 
-CONFIG = re.compile(r"^```json\n(.*?)\n```$", re.M | re.S)
+JSON_BLOCK_PATTERN = re.compile(r"^```json\n(.*?)\n```$", re.M | re.S)
 SECTION = "Resource configuration"
-SIZES = ("cpu", "memory_gi", "shared_memory_gi", "ephemeral_storage_gi", "timeout_minutes")
+RESOURCE_FIELDS = ("cpu", "memory_gi", "shared_memory_gi", "ephemeral_storage_gi", "timeout_minutes")
 HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 URL = re.compile(r"[A-Za-z0-9._~:/%-]+")
 
@@ -22,7 +22,7 @@ def json_block(path, section=None):
     page = Path(path).read_text(encoding="utf-8")
     if section:
         page = ("\n" + page).partition(f"\n## {section}\n")[2].split("\n## ", 1)[0]
-    found = CONFIG.search(page)
+    found = JSON_BLOCK_PATTERN.search(page)
     if not found:
         raise ValueError(f"{path} has no json block" + (f" in {section!r}" if section else ""))
     return json.loads(found.group(1))
@@ -40,7 +40,7 @@ def safe_origin(path):
     """The https origin of mcp-servers.primus-safe.url in the page's frontmatter."""
     import yaml
 
-    class Strict(yaml.SafeLoader):
+    class StrictFrontmatterLoader(yaml.SafeLoader):
         def construct_mapping(self, node, deep=False):
             seen = set()
             for key, _ in node.value:
@@ -55,7 +55,7 @@ def safe_origin(path):
     if head is None:
         raise ValueError(f"{where}: the page has no frontmatter")
     try:
-        data = yaml.load(head, Loader=Strict)  # noqa: S506 - Strict is a SafeLoader
+        data = yaml.load(head, Loader=StrictFrontmatterLoader)  # noqa: S506 - a SafeLoader
     except (yaml.YAMLError, ValueError) as exc:
         raise ValueError(f"{where}: the frontmatter is not plain YAML: {type(exc).__name__}") from None
     servers = data.get("mcp-servers") if isinstance(data, dict) else None

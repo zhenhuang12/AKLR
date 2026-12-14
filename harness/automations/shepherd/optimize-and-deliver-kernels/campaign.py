@@ -1,22 +1,24 @@
 """A request's campaigns, each run of the workflow run-on-safe one of them or the few that share its
 GPU: check the campaigns a run was dispatched with, or fetch what the runs returned.
 
-    campaign.py check   --playbook PLAYBOOK.md --out DIR
-    campaign.py results --playbook PLAYBOOK.md --out DIR
+    campaign.py check           --playbook PLAYBOOK.md --out DIR
+    campaign.py collect-results --playbook PLAYBOOK.md --out DIR
 
 The playbook's page has its limits and what a campaign runs with, as the json block of its section
 "Task configuration". The pod a run's campaigns share is the launcher's, not this script's; a pod's
 timeout_minutes given in the inputs must still cover the longest campaign's loop_hours and 90 minutes.
 
-check reads the run's inputs from SHEPHERD_INPUTS (JSON: task, issue, workspace, the pod's sizes, which are
-the launcher's and not a campaign's, and payload, a JSON object of the request's slug, the agents' model and
-targets, the 1 to 4 campaigns that share the pod), the issue and the branch a campaign starts from on
+check reads the run's inputs from SHEPHERD_INPUTS_JSON, or the legacy SHEPHERD_INPUTS (JSON: task, issue,
+workspace, the pod's resource fields, which are the launcher's and not a campaign's, and payload, a JSON
+object of the request's slug, the agents' model and targets, the 1 to 4 campaigns that share the pod), the
+issue and the branch a campaign starts from on
 GitHub (GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN), and the target schema from the checkout
 of main that holds --playbook, or from GitHub at the tip of the branch the campaign starts from. It writes
 DIR/container.env and, for one target, its campaign's DIR/spec.json, or, for several, DIR/<n>/spec.json each;
-or it prints {"refused": [reasons]} and exits 1. results writes the artifact `campaign-<attempt>` of each
-run's latest attempt, never an earlier attempt's, into DIR/<run id>/ and DIR/index.json, whose `complete`
-is false, with the reason in `incomplete`, when GitHub listed fewer runs than it counts.
+or it prints {"refused": [reasons]} and exits 1. collect-results (alias: results) writes the artifact
+`campaign-<attempt>` of each run's latest attempt, never an earlier attempt's, into DIR/<run id>/ and
+DIR/index.json, whose `complete` is false, with the reason in `incomplete`, when GitHub listed fewer runs
+than it counts.
 """
 
 import argparse
@@ -35,32 +37,32 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from safe_config import SIZES, json_block  # noqa: E402
+from safe_config import RESOURCE_FIELDS, json_block  # noqa: E402
 
 WORKFLOW = "run-on-safe.yml"
 TASK = "optimize-and-deliver-kernels"
-RETURNED = ("result.json", "changes.patch", "log_tail.txt")
+CAMPAIGN_ARTIFACT_FILES = ("result.json", "changes.patch", "log_tail.txt")
 RUNNING = "shepherd:running"
 TARGET = ("schema", "points", "mode", "backend", "loop_hours", "start_from")
-INPUTS = ("task", "issue", "workspace", *SIZES, "payload")
+INPUTS = ("task", "issue", "workspace", *RESOURCE_FIELDS, "payload")
 PAYLOAD = ("model", "slug", "targets")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 MODES = {"new", "reoptimize"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-TITLE = re.compile(r"campaign #([1-9][0-9]{0,9}) (\S+)(?: x([1-9]))?")
+CAMPAIGN_TITLE_PATTERN = re.compile(r"campaign #([1-9][0-9]{0,9}) (\S+)(?: x([1-9]))?")
 PER_PAGE = 100
 FILTERED_PAGES = 10
 MARGIN_MINUTES = 90
-JOB = "execute"
+EXECUTE_JOB_NAME = "execute"
 SECTION = "Task configuration"
-WAITS = ("queued", "waiting", "pending", "requested")
+WAITING_JOB_STATUSES = ("queued", "waiting", "pending", "requested")
 
 
-class Refused(Exception):
+class CampaignValidationError(Exception):
     pass
 
 
-class Answered(RuntimeError):
+class GitHubApiError(RuntimeError):
     """An HTTP call that was answered with an error code."""
 
     def __init__(self, message, code):
@@ -106,30 +108,30 @@ def available_cpus(cgroup="/sys/fs/cgroup", membership="/proc/self/cgroup"):
     return cpus
 
 
-def github(path, accept="application/vnd.github+json"):
-    """GET a path of this repository's API, whose answer is JSON."""
+def get_github_json(path, accept="application/vnd.github+json"):
+    """GET a path of this repository's API, whose response is JSON."""
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
     url = f"{api}/repos/{os.environ['GITHUB_REPOSITORY']}{path}"
     request = urllib.request.Request(url)
     request.add_header("Authorization", f"Bearer {os.environ['GH_TOKEN']}")
     request.add_header("Accept", accept)
     try:
-        with urllib.request.urlopen(request, timeout=60) as answer:
-            return json.loads(answer.read().decode())
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.loads(response.read().decode())
     except urllib.error.HTTPError as error:
-        said = error.read().decode(errors="replace")[:500]
-        raise Answered(f"GET {url.split('?')[0]}: {error.code} {said}", error.code) from None
+        error_preview = error.read().decode(errors="replace")[:500]
+        raise GitHubApiError(f"GET {url.split('?')[0]}: {error.code} {error_preview}", error.code) from None
 
 
-def listed(path, key, query=None, pages=None):
+def fetch_paginated_items(path, key, query=None, pages=None):
     """Every item of a paged listing, each once; the total_count GitHub gave with its last page; and
     whether the listing ended, with a short page. It stops there, at as many items as that count, at a
     page with no item not seen before, or after `pages` pages."""
     found, seen, total, page = [], set(), None, 1
     while pages is None or page <= pages:
-        asked = urllib.parse.urlencode({**(query or {}), "per_page": PER_PAGE, "page": page})
-        answer = github(f"{path}?{asked}")
-        items, total = answer[key], answer.get("total_count", total)
+        query_string = urllib.parse.urlencode({**(query or {}), "per_page": PER_PAGE, "page": page})
+        response = get_github_json(f"{path}?{query_string}")
+        items, total = response[key], response.get("total_count", total)
         # An item created while paging pushes an earlier one onto the next page.
         fresh = [item for item in items if item["id"] not in seen]
         seen.update(item["id"] for item in fresh)
@@ -142,29 +144,31 @@ def listed(path, key, query=None, pages=None):
     return found, total, False
 
 
-def runs(query):
+def list_campaign_runs(query):
     """The runs of the campaign workflow that match the query, newest first, and None when they are all
-    of them, else why not. GitHub pages a filtered listing through its first 1000 only, and answers 422
+    of them, else why not. GitHub pages a filtered listing through its first 1000 only, and responds 422
     past them."""
     pages = FILTERED_PAGES if query else None
-    found, total, ended = listed(f"/actions/workflows/{WORKFLOW}/runs", "workflow_runs", query, pages)
+    found, total, ended = fetch_paginated_items(
+        f"/actions/workflows/{WORKFLOW}/runs", "workflow_runs", query, pages
+    )
     if isinstance(total, int):
         return found, f"GitHub listed {len(found)} of the {total}" if len(found) < total else None
     return found, None if ended else f"GitHub listed {len(found)} of an unknown number of"
 
 
-def issue_of(run):
-    found = TITLE.match(run.get("display_title") or "")
+def issue_number_from_title(run):
+    found = CAMPAIGN_TITLE_PATTERN.match(run.get("display_title") or "")
     return found.group(1) if found else None
 
 
-def campaigns_of(run):
+def campaign_count_from_title(run):
     """How many campaigns the run has: its title says so when they are several."""
-    found = TITLE.match(run.get("display_title") or "")
+    found = CAMPAIGN_TITLE_PATTERN.match(run.get("display_title") or "")
     return int(found.group(3) or 1) if found else 0
 
 
-def campaign_of_item(item, model):
+def parse_campaign_target(item, model):
     """One campaign of the payload's `targets`: an object with a campaign's inputs as JSON has them."""
     if not isinstance(item, dict):
         return None, ["is not an object"]
@@ -192,15 +196,17 @@ def campaign_of_item(item, model):
     return campaign, reasons
 
 
-def campaigns_in(inputs, per_gpu):
+def parse_campaign_inputs(inputs, per_gpu):
     """The campaigns the run's payload names, the ones of its `targets` that share the run's pod."""
     reasons = [f"has the input {name!r}, which is not a run's" for name in sorted(set(inputs) - set(INPUTS))]
     for name in INPUTS:
         value = inputs.get(name)
-        if name in SIZES:
+        if name in RESOURCE_FIELDS:
             if value is not None and (isinstance(value, bool) or not isinstance(value, (str, int, float))):
                 reasons.append(f"input {name!r} is neither a number nor a string")
-            elif name == "timeout_minutes" and value not in (None, "") and minutes_given(value) is None:
+            elif (
+                name == "timeout_minutes" and value not in (None, "") and parse_timeout_minutes(value) is None
+            ):
                 reasons.append(f"input {name!r} {value!r} is not a number")
         elif not isinstance(value, str):
             reasons.append(f"input {name!r} is not a string")
@@ -226,9 +232,9 @@ def campaigns_in(inputs, per_gpu):
     if not isinstance(items, list) or not 1 <= len(items) <= per_gpu["max"]:
         return [], reasons + [f"targets is not a JSON list of 1 to {per_gpu['max']} campaigns"]
     campaigns = []
-    for place, item in enumerate(items):
-        campaign, more = campaign_of_item(item, model)
-        reasons += [f"targets[{place}] {reason}" for reason in more]
+    for campaign_index, item in enumerate(items):
+        campaign, more = parse_campaign_target(item, model)
+        reasons += [f"targets[{campaign_index}] {reason}" for reason in more]
         if campaign:
             campaigns.append(campaign)
     targets = [json.dumps(campaign["target"], sort_keys=True) for campaign in campaigns]
@@ -237,8 +243,8 @@ def campaigns_in(inputs, per_gpu):
     return campaigns, reasons
 
 
-def minutes_given(value):
-    """A size given as a finite number or as its text; None for one left out or not a number."""
+def parse_timeout_minutes(value):
+    """A timeout given as a finite number or as its text; None for one left out or not a number."""
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -246,30 +252,30 @@ def minutes_given(value):
     return number if math.isfinite(number) else None
 
 
-def target_branch(issue):
+def target_branch_pattern(issue):
     return re.compile(rf"shepherd/{issue}-[a-z0-9]+(?:-[a-z0-9]+)*")
 
 
-def branch_tip(issue, branch):
+def fetch_branch_tip_sha(issue, branch):
     """The tip of a well-formed start_from branch; None for one the repository lacks."""
-    if not isinstance(branch, str) or not target_branch(issue).fullmatch(branch):
+    if not isinstance(branch, str) or not target_branch_pattern(issue).fullmatch(branch):
         return None
     try:
-        return github(f"/git/ref/heads/{urllib.parse.quote(branch, safe='/')}")["object"]["sha"]
-    except Answered as error:
+        return get_github_json(f"/git/ref/heads/{urllib.parse.quote(branch, safe='/')}")["object"]["sha"]
+    except GitHubApiError as error:
         if error.code != 404:
             raise
         return None
 
 
-def campaign_refusals(item, limits, root, issue, tip):
+def campaign_refusals(item, limits, root, issue, branch_tip_sha):
     reasons = []
     target = item["target"]
     # A campaign that starts from its target's branch reads the schema there: an earlier round may have
     # replaced the one main has.
-    schema = schema_at(root, target["schema"], tip)
+    schema = schema_at(root, target["schema"], branch_tip_sha)
     if schema is None:
-        where = "main" if tip is None else f"{item['start_from']} at {tip[:9]}"
+        where = "main" if branch_tip_sha is None else f"{item['start_from']} at {branch_tip_sha[:9]}"
         reasons.append(f"schema {target['schema']!r} is not a schema file on {where}")
     else:
         reasons += points_refusals(target["points"], schema)
@@ -284,9 +290,9 @@ def campaign_refusals(item, limits, root, issue, tip):
         )
     branch = item["start_from"]
     if branch is not None:
-        if not target_branch(issue).fullmatch(branch):
+        if not target_branch_pattern(issue).fullmatch(branch):
             reasons.append(f"start_from {branch!r} is not a branch shepherd/{issue}-<slug>")
-        elif tip is None:
+        elif branch_tip_sha is None:
             reasons.append(f"start_from {branch!r} does not exist in the repository")
     return reasons
 
@@ -305,7 +311,7 @@ def points_refusals(points, schema):
     return reasons
 
 
-def schema_at(root, schema, tip):
+def schema_at(root, schema, branch_tip_sha):
     """The schema file at main's HEAD, or at the tip of the branch a campaign starts from; None when the
     path is not one there."""
     path = PurePosixPath(schema)
@@ -314,15 +320,15 @@ def schema_at(root, schema, tip):
     if path.suffix != ".json":
         return None
     try:
-        if tip is None:
+        if branch_tip_sha is None:
             shown = subprocess.run(
                 ["git", "-C", str(root), "show", f"HEAD:{path}"], capture_output=True, text=True
             )
             found = json.loads(shown.stdout) if shown.returncode == 0 else None
         else:
-            asked = f"/contents/{urllib.parse.quote(str(path))}?ref={tip}"
-            found = github(asked, accept="application/vnd.github.raw+json")
-    except Answered as error:
+            contents_path = f"/contents/{urllib.parse.quote(str(path))}?ref={branch_tip_sha}"
+            found = get_github_json(contents_path, accept="application/vnd.github.raw+json")
+    except GitHubApiError as error:
         if error.code != 404:
             raise
         return None
@@ -337,26 +343,26 @@ def git(root, *args):
     ).stdout.strip()
 
 
-def check(config, inputs, root, out):
+def validate_and_write_specs(config, inputs, root, out):
     """Write the specs and the container's environment of the campaigns this run was dispatched with."""
     limits, run = config["limits"], os.environ["GITHUB_RUN_ID"]
     issue = inputs.get("issue") or ""
     if not isinstance(issue, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", issue):
-        raise Refused([f"the issue {issue!r} is not a number"])
-    campaigns, reasons = campaigns_in(inputs, limits["campaigns_per_gpu"])
+        raise CampaignValidationError([f"the issue {issue!r} is not a number"])
+    campaigns, reasons = parse_campaign_inputs(inputs, limits["campaigns_per_gpu"])
     several = len(campaigns) > 1
-    request = github(f"/issues/{issue}")
+    request = get_github_json(f"/issues/{issue}")
     if request.get("state") != "open":
         reasons.append(f"issue #{issue} is {request.get('state')}, not open")
     if RUNNING not in [label["name"] for label in request.get("labels", [])]:
         reasons.append(f"issue #{issue} does not have the label {RUNNING}")
-    tips = [branch_tip(issue, campaign["start_from"]) for campaign in campaigns]
-    for place, (campaign, tip) in enumerate(zip(campaigns, tips)):
-        found = campaign_refusals(campaign, limits, root, issue, tip)
-        reasons += [f"targets[{place}] {reason}" for reason in found]
+    branch_tip_shas = [fetch_branch_tip_sha(issue, campaign["start_from"]) for campaign in campaigns]
+    for campaign_index, (campaign, branch_tip_sha) in enumerate(zip(campaigns, branch_tip_shas)):
+        found = campaign_refusals(campaign, limits, root, issue, branch_tip_sha)
+        reasons += [f"targets[{campaign_index}] {reason}" for reason in found]
     # A pod's timeout left out is the resources' default, which covers the longest loop the limits allow.
     timeout = inputs.get("timeout_minutes")
-    minutes = None if isinstance(timeout, bool) else minutes_given(timeout)
+    minutes = None if isinstance(timeout, bool) else parse_timeout_minutes(timeout)
     hours = [
         limits["loop_hours"]["default"] if campaign["loop_hours"] is None else campaign["loop_hours"]
         for campaign in campaigns
@@ -366,12 +372,16 @@ def check(config, inputs, root, out):
             f"timeout_minutes {timeout} is under the longest loop_hours, {max(hours):g},"
             f" plus {MARGIN_MINUTES} minutes"
         )
-    every, short = runs({})
+    workflow_runs, incomplete_reason = list_campaign_runs({})
     earlier = sum(
-        campaigns_of(found) for found in every if issue_of(found) == issue and str(found["id"]) != run
+        campaign_count_from_title(found)
+        for found in workflow_runs
+        if issue_number_from_title(found) == issue and str(found["id"]) != run
     )
-    if short:
-        reasons.append(f"{short} runs of the workflow: issue #{issue}'s campaigns cannot be counted")
+    if incomplete_reason:
+        reasons.append(
+            f"{incomplete_reason} runs of the workflow: issue #{issue}'s campaigns cannot be counted"
+        )
     elif earlier + max(len(campaigns), 1) > limits["campaigns_per_request"]:
         reasons.append(
             f"issue #{issue} has {earlier} campaigns"
@@ -379,11 +389,11 @@ def check(config, inputs, root, out):
             + f", limits.campaigns_per_request is {limits['campaigns_per_request']}"
         )
     if reasons:
-        raise Refused(reasons)
+        raise CampaignValidationError(reasons)
     specs = []
-    for place, (campaign, tip) in enumerate(zip(campaigns, tips)):
+    for campaign_index, (campaign, branch_tip_sha) in enumerate(zip(campaigns, branch_tip_shas)):
         spec = {
-            "id": f"c{run}-{place}" if several else f"c{run}",
+            "id": f"c{run}-{campaign_index}" if several else f"c{run}",
             "issue": issue,
             **campaign,
             "loop_hours": limits["loop_hours"]["default"]
@@ -392,7 +402,7 @@ def check(config, inputs, root, out):
             "plateau_rounds": config["runtime"]["plateau_rounds"],
         }
         if campaign["start_from"] is not None:
-            spec["start_from"] = {"branch": campaign["start_from"], "sha": tip}
+            spec["start_from"] = {"branch": campaign["start_from"], "sha": branch_tip_sha}
         else:
             del spec["start_from"]
         specs.append(spec)
@@ -407,18 +417,18 @@ def check(config, inputs, root, out):
     }
     if len(specs) > 1:  # the pod's campaigns compile side by side on the pod's CPUs
         env["MAX_JOBS"] = str(max(1, available_cpus() // len(specs)))
-    for place, spec in enumerate(specs):
-        folder = out / str(place) if several else out
+    for campaign_index, spec in enumerate(specs):
+        folder = out / str(campaign_index) if several else out
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "spec.json").write_text(json.dumps(spec) + "\n")
     (out / "container.env").write_text("".join(f"{name}={value}\n" for name, value in env.items()))
     return specs if several else specs[0]
 
 
-def download(artifact, most):
+def download_artifact(artifact, max_archive_bytes):
     """An artifact's zip, through `gh api`, which takes GH_TOKEN from the environment and drops it on
-    the redirect to the storage; no more than `most` bytes are read, in no more than 10 minutes. What
-    gh says on stderr, which may hold the storage's signed URL, is dropped."""
+    the redirect to the storage; no more than `max_archive_bytes` bytes are read, in no more than 10
+    minutes. What gh says on stderr, which may hold the storage's signed URL, is dropped."""
     path = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{int(artifact)}/zip"
     with subprocess.Popen(
         ["timeout", "--kill-after=10", "600", "gh", "api", path],
@@ -426,53 +436,56 @@ def download(artifact, most):
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     ) as fetch:
-        data = fetch.stdout.read(most + 1)
-        if len(data) > most:
+        data = fetch.stdout.read(max_archive_bytes + 1)
+        if len(data) > max_archive_bytes:
             fetch.terminate()  # timeout passes the signal on to gh
-            raise ValueError(f"the artifact is larger than {most} bytes")
+            raise ValueError(f"the artifact is larger than {max_archive_bytes} bytes")
         code = fetch.wait()
     if code:
         raise RuntimeError(f"gh api {path}: exit {code}" + (", timed out" if code in (124, 137) else ""))
     return data
 
 
-def unpack(archive, out, most, per_gpu):
+def extract_campaign_artifacts(archive, out, max_bytes_per_campaign, per_gpu):
     """Write the files a run's campaigns returned, and no other member of the zip, into out: the one
-    campaign's there, the nth of several in out/<n>/. `most` is what one campaign's files may take."""
-    kept = []
+    campaign's there, the nth of several in out/<n>/. `max_bytes_per_campaign` is what one campaign's
+    files may take."""
+    extracted_files = []
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as packed:
             members = {member.filename: member for member in packed.infolist() if not member.is_dir()}
-            for folder in ["", *(f"{place}/" for place in range(per_gpu))]:
-                names = [folder + name for name in RETURNED if folder + name in members]
-                if sum(members[name].file_size for name in names) > most:
-                    raise ValueError(f"the artifact unpacks to more than {most} bytes for one campaign")
+            for folder in ["", *(f"{campaign_index}/" for campaign_index in range(per_gpu))]:
+                names = [folder + name for name in CAMPAIGN_ARTIFACT_FILES if folder + name in members]
+                if sum(members[name].file_size for name in names) > max_bytes_per_campaign:
+                    raise ValueError(
+                        f"the artifact unpacks to more than {max_bytes_per_campaign} bytes for one campaign"
+                    )
                 for name in names:
                     with packed.open(members[name]) as file:
-                        data = file.read(most + 1)
-                    if len(data) > most:
-                        raise ValueError(f"{name} is larger than {most} bytes")
+                        data = file.read(max_bytes_per_campaign + 1)
+                    if len(data) > max_bytes_per_campaign:
+                        raise ValueError(f"{name} is larger than {max_bytes_per_campaign} bytes")
                     (out / folder).mkdir(parents=True, exist_ok=True)
                     (out / name).write_bytes(data)
-                    kept.append(name)
+                    extracted_files.append(name)
     except zipfile.BadZipFile as error:
         raise ValueError(f"the artifact is not a zip: {error}") from None
-    return kept
+    return extracted_files
 
 
 def campaign_job(run):
     """The run's job that runs the campaign. The run has others, which start and end without a GPU."""
-    for job in listed(f"/actions/runs/{run['id']}/jobs", "jobs")[0]:
-        if job.get("name") == JOB:
+    for job in fetch_paginated_items(f"/actions/runs/{run['id']}/jobs", "jobs")[0]:
+        if job.get("name") == EXECUTE_JOB_NAME:
             return job
     return None
 
 
-def returned(run, out, most, per_gpu):
+def collect_run_record(run, out, max_bytes_per_campaign, per_gpu):
     """One run's line of the index, with its artifact unpacked into out once the run has completed."""
     attempt = run.get("run_attempt") or 1
     record = {
-        "issue": issue_of(run),
+        "issue": issue_number_from_title(run),
         "title": (run.get("display_title") or "")[:300],
         "status": run.get("status"),
         "conclusion": run.get("conclusion"),
@@ -489,44 +502,49 @@ def returned(run, out, most, per_gpu):
         try:
             job = campaign_job(run)
             # A campaign waits for its pod's runner while the run's provision job has already run.
-            if job and job.get("status") in WAITS:
+            if job and job.get("status") in WAITING_JOB_STATUSES:
                 record["status"] = "queued"
         except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
         return record
     try:
-        artifacts = listed(f"/actions/runs/{run['id']}/artifacts", "artifacts")[0]
+        artifacts = fetch_paginated_items(f"/actions/runs/{run['id']}/artifacts", "artifacts")[0]
         name = f"campaign-{attempt}"
         found = [item for item in artifacts if item["name"] == name and not item.get("expired")]
         if not found:
             record["failed"] = "the run has no artifact"
             return record
-        if found[0]["size_in_bytes"] > most * per_gpu:
-            raise ValueError(f"the artifact is larger than {most * per_gpu} bytes")
-        packed = download(found[0]["id"], most * per_gpu)
-        record["returned"] = unpack(packed, out, most, per_gpu)
+        max_archive_bytes = max_bytes_per_campaign * per_gpu
+        if found[0]["size_in_bytes"] > max_archive_bytes:
+            raise ValueError(f"the artifact is larger than {max_archive_bytes} bytes")
+        packed = download_artifact(found[0]["id"], max_archive_bytes)
+        record["returned"] = extract_campaign_artifacts(packed, out, max_bytes_per_campaign, per_gpu)
     except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
         record["failed"] = f"{type(error).__name__}: {error}"[:1000]
     return record
 
 
-def results(config, out):
-    kept = config["results"]
-    since = datetime.now(timezone.utc) - timedelta(hours=kept["created_within_hours"])
+def build_campaign_index(config, out):
+    result_policy = config["results"]
+    since = datetime.now(timezone.utc) - timedelta(hours=result_policy["created_within_hours"])
     index = {"campaigns": {}, "complete": True}
     out.mkdir(parents=True, exist_ok=True)
-    found, short = runs({"created": f">={since.strftime('%Y-%m-%dT%H:%M:%SZ')}"})
-    if short:
+    workflow_runs, incomplete_reason = list_campaign_runs(
+        {"created": f">={since.strftime('%Y-%m-%dT%H:%M:%SZ')}"}
+    )
+    if incomplete_reason:
         index["complete"] = False
-        index["incomplete"] = f"{short} runs created in the last {kept['created_within_hours']} hours"
+        index["incomplete"] = (
+            f"{incomplete_reason} runs created in the last {result_policy['created_within_hours']} hours"
+        )
         print(f"campaign.py: {index['incomplete']}", file=sys.stderr)
-    for run in found:
-        name = str(run["id"])
-        if name.isdigit():
-            index["campaigns"][name] = returned(
+    for run in workflow_runs:
+        run_id = str(run["id"])
+        if run_id.isdigit():
+            index["campaigns"][run_id] = collect_run_record(
                 run,
-                out / name,
-                kept["artifact_max_mb"] << 20,
+                out / run_id,
+                result_policy["artifact_max_mb"] << 20,
                 config["limits"]["campaigns_per_gpu"]["max"],
             )
     (out / "index.json").write_text(json.dumps(index, indent=2) + "\n")
@@ -536,23 +554,24 @@ def results(config, out):
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "results"):
-        command = commands.add_parser(name)
+    for name, aliases in (("check", []), ("collect-results", ["results"])):
+        command = commands.add_parser(name, aliases=aliases)
         command.add_argument("--playbook", required=True)
         command.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     config = json_block(args.playbook, SECTION)
-    if args.command == "results":
-        results(config, Path(args.out))
+    if args.command in ("collect-results", "results"):
+        build_campaign_index(config, Path(args.out))
         return 0
     root = Path(git(Path(args.playbook).resolve().parent, "rev-parse", "--show-toplevel"))
     try:
-        inputs = json.loads(os.environ["SHEPHERD_INPUTS"])
+        inputs_json = os.environ.get("SHEPHERD_INPUTS_JSON") or os.environ["SHEPHERD_INPUTS"]
+        inputs = json.loads(inputs_json)
         if not isinstance(inputs, dict):
-            raise Refused(["the inputs are not a JSON object"])
-        spec = check(config, inputs, root, Path(args.out))
-    except Refused as refused:
-        print(json.dumps({"refused": refused.args[0]}))
+            raise CampaignValidationError(["the inputs are not a JSON object"])
+        spec = validate_and_write_specs(config, inputs, root, Path(args.out))
+    except CampaignValidationError as error:
+        print(json.dumps({"refused": error.args[0]}))
         return 1
     print(json.dumps({"campaigns" if isinstance(spec, list) else "campaign": spec}))
     return 0

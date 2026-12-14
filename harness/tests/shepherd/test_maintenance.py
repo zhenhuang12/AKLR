@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[2] / "automations/shepherd"
 REPOSITORY = ROOT.parents[2]
 TARGET = "${{ needs.gate.outputs.pr }}"
 PLAYBOOK = "harness/automations/shepherd/playbooks/maintain-pull-requests.md"
-MAINTENANCE = "harness/automations/shepherd/scripts/maintenance.py"
+MAINTENANCE = "harness/automations/shepherd/scripts/pr_maintenance.py"
 BINDINGS = (
     "${{ github.repository }}",
     "${{ github.run_id }}",

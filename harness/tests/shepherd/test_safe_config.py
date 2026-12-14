@@ -26,7 +26,7 @@ def a_page(tmp_path, frontmatter):
 
 
 def test_the_pods_sizes_are_the_five_the_configuration_bounds(safe_config):
-    assert safe_config.SIZES == (
+    assert safe_config.RESOURCE_FIELDS == (
         "cpu",
         "memory_gi",
         "shared_memory_gi",
@@ -47,9 +47,7 @@ def test_the_pods_sizes_are_the_five_the_configuration_bounds(safe_config):
     ],
     ids=["plain", "single-quoted", "double-quoted-comment", "reordered", "flow", "other-server"],
 )
-def test_the_origin_is_read_from_any_standard_yaml_spelling_of_the_frontmatter(
-    safe_config, tmp_path, frontmatter
-):
+def test_origin_is_read_from_any_yaml_spelling(safe_config, tmp_path, frontmatter):
     assert safe_config.safe_origin(a_page(tmp_path, frontmatter)) == "https://safe.example"
 
 
@@ -99,9 +97,7 @@ SERVER = "mcp-servers:\n  primus-safe:\n    type: http\n"
         "not-a-map",
     ],
 )
-def test_a_frontmatter_without_one_plain_https_url_for_primus_safe_is_refused(
-    safe_config, tmp_path, frontmatter
-):
+def test_frontmatter_without_one_plain_https_url_is_refused(safe_config, tmp_path, frontmatter):
     with pytest.raises(ValueError, match="primus-safe") as refused:
         safe_config.safe_origin(a_page(tmp_path, frontmatter))
     assert "user:pass" not in str(refused.value)
@@ -113,8 +109,8 @@ def test_the_resources_are_read_without_pyyaml(tmp_path):
         "import sys; sys.modules['yaml'] = None; sys.path.insert(0, sys.argv[1]); import safe_config; "
         "print(safe_config.json_block(sys.argv[2], safe_config.SECTION))"
     )
-    done = subprocess.run(
+    process_result = subprocess.run(
         [sys.executable, "-I", "-c", code, str(SCRIPTS), str(path)], capture_output=True, text=True
     )
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == str(RESOURCES)
+    assert process_result.returncode == 0, process_result.stderr
+    assert process_result.stdout.strip() == str(RESOURCES)

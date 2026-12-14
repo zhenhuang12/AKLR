@@ -3,7 +3,7 @@ Actions runner, remove the secret that held its registration, or cancel such a p
 provision and cleanup jobs of run-on-safe.yml, and what the shepherd's safe output cancel_safe_workload
 does once its agent has ended.
 
-    safe_launcher.py provision --config safe-mcp.md --stack stack.json --runner-script run-runner.sh
+    safe_launcher.py provision --config safe-mcp.md --stack stack.json --runner-script start_jit_runner.sh
     safe_launcher.py cleanup --config safe-mcp.md
     safe_launcher.py cancel --config safe-mcp.md
 
@@ -13,9 +13,10 @@ Primus-SaFE with SAFE_API_KEY at the origin of the primus-safe MCP server's url 
 when one is given. No key, nor a runner's registration, is ever printed, and a call
 that carries a registration says only its status when it fails.
 
-provision reads the run's inputs from SHEPHERD_INPUTS (toJSON(inputs)) and checks only the pod's: a
-workspace of `allowed_workspaces`, every size within `limits`, `defaults` for a size the inputs leave
-out (missing, null or empty), and fewer than `max_concurrent` pods of the shepherd's that have not ended.
+provision reads the run's inputs from SHEPHERD_INPUTS_JSON (toJSON(inputs)), or from SHEPHERD_INPUTS when
+that is not set, and checks only the pod's: a workspace of `allowed_workspaces`, every size within
+`limits`, `defaults` for a size the inputs leave out (missing, null or empty), and fewer than
+`max_concurrent` pods of the shepherd's that have not ended.
 The campaign's own inputs are campaign.py check's. It registers a one-time runner labeled
 shepherd-jit-<12 hex digits>, keeps its registration in a SaFE secret of that name in the pod's workspace,
 starts the pod shepherd-<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>, a PyTorchJob of one GPU, with the secret
@@ -61,38 +62,38 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import safe_config  # noqa: E402
 
 WORKFLOW = "run-on-safe.yml"
-LABEL = "shepherd-jit-"
-POD = re.compile(r"shepherd-[1-9][0-9]{0,19}-[1-9][0-9]{0,9}")
-ENDED = ("Succeeded", "Failed", "Stopped", "Evicted")
-RUNNER_GROUP = 1
-PAGE = 1000
-KIND = "PyTorchJob"
-SIZES = safe_config.SIZES
-KEYS = ("max_concurrent", "allowed_workspaces", "defaults", "limits")
-REGISTRATION = re.compile(r"[A-Za-z0-9+/=]+")
-WORKLOAD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-RUN = re.compile(r"[1-9][0-9]{0,19}")
-ATTEMPT = re.compile(r"[1-9][0-9]{0,9}")
-SECRET = re.compile(r"shepherd-jit-[0-9a-f]{12}(?:-[a-z0-9]{1,16})?")
-SECRETS = "/etc/secrets"
-JOB = "execute"
-MOST_CALLS = 32
-WAITS = ("queued", "waiting", "pending", "requested")
-STUCK = datetime.timedelta(hours=6)
-REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-HIDDEN = set()
+JIT_RUNNER_LABEL_PREFIX = "shepherd-jit-"
+WORKLOAD_NAME_PATTERN = re.compile(r"shepherd-[1-9][0-9]{0,19}-[1-9][0-9]{0,9}")
+TERMINAL_WORKLOAD_PHASES = ("Succeeded", "Failed", "Stopped", "Evicted")
+RUNNER_GROUP_ID = 1
+WORKLOAD_PAGE_SIZE = 1000
+WORKLOAD_KIND = "PyTorchJob"
+RESOURCE_FIELDS = safe_config.RESOURCE_FIELDS
+RESOURCE_CONFIG_KEYS = ("max_concurrent", "allowed_workspaces", "defaults", "limits")
+BASE64_JIT_CONFIG_PATTERN = re.compile(r"[A-Za-z0-9+/=]+")
+WORKLOAD_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+RUN_ID_PATTERN = re.compile(r"[1-9][0-9]{0,19}")
+RUN_ATTEMPT_PATTERN = re.compile(r"[1-9][0-9]{0,9}")
+JIT_SECRET_ID_PATTERN = re.compile(r"shepherd-jit-[0-9a-f]{12}(?:-[a-z0-9]{1,16})?")
+SECRET_MOUNT_DIR = "/etc/secrets"
+EXECUTE_JOB_NAME = "execute"
+MAX_CANCEL_CALLS = 32
+WAITING_JOB_STATUSES = ("queued", "waiting", "pending", "requested")
+PENDING_TIMEOUT = datetime.timedelta(hours=6)
+REPOSITORY_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+REDACTED_VALUES = set()
 
 
-class Refused(Exception):
+class SafeRequestError(Exception):
     """A call this script does not do, or a step of it that failed."""
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
 
-OPENER = urllib.request.build_opener(NoRedirect)
+OPENER = urllib.request.build_opener(NoRedirectHandler)
 
 
 def safe_opener(environ):
@@ -105,16 +106,16 @@ def safe_opener(environ):
         context.load_verify_locations(cadata=extra)
     except ssl.SSLError as error:
         raise ValueError(f"SHEPHERD_SAFE_CA is not a PEM certificate: {error}") from None
-    return urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(NoRedirectHandler, urllib.request.HTTPSHandler(context=context))
 
 
 def hide(*values):
     """Keep these strings out of everything printed."""
-    HIDDEN.update(value for value in values if isinstance(value, str) and value)
+    REDACTED_VALUES.update(value for value in values if isinstance(value, str) and value)
 
 
 def redact(text):
-    for value in sorted(HIDDEN, key=len, reverse=True):
+    for value in sorted(REDACTED_VALUES, key=len, reverse=True):
         text = text.replace(value, "***")
     return text
 
@@ -123,14 +124,14 @@ def send(method, url, headers, body, opener=OPENER):
     """The one call to the network: the answer's status and body."""
     request = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
-        with opener.open(request, timeout=60) as answer:
-            return answer.status, answer.read(16 << 20)
+        with opener.open(request, timeout=60) as response:
+            return response.status, response.read(16 << 20)
     except urllib.error.HTTPError as error:
         return error.code, error.read(16 << 20)
 
 
 def call(method, url, token, body=None, accept="application/json", tolerated=(), quiet=False, opener=OPENER):
-    """An API call whose answer is JSON or nothing; Refused for any other status than 2xx and tolerated.
+    """An API call whose answer is JSON or nothing; SafeRequestError for any status but 2xx and tolerated.
     A quiet call's refusal gives only the status: its answer may echo a credential."""
     where = f"{method} {urllib.parse.urlsplit(url).path}"
     headers = {"Authorization": f"Bearer {token}", "Accept": accept, "User-Agent": "aklr-shepherd"}
@@ -141,44 +142,46 @@ def call(method, url, token, body=None, accept="application/json", tolerated=(),
     try:
         status, text = send(method, url, headers, data, opener=opener)
     except OSError as error:
-        raise Refused(redact(f"{where}: {error}")) from None
+        raise SafeRequestError(redact(f"{where}: {error}")) from None
     if not 200 <= status < 300 and status not in tolerated:
         if quiet:
-            raise Refused(f"{where}: {status}")
-        said = redact(text.decode(errors="replace"))[:300]
-        raise Refused(redact(f"{where}: {status} {said}"))
+            raise SafeRequestError(f"{where}: {status}")
+        error_preview = redact(text.decode(errors="replace"))[:300]
+        raise SafeRequestError(redact(f"{where}: {status} {error_preview}"))
     if not text.strip():
         return status, None
     try:
         return status, json.loads(text)
     except ValueError:
-        raise Refused(f"{where}: {status}, and the answer is not JSON") from None
+        raise SafeRequestError(f"{where}: {status}, and the answer is not JSON") from None
 
 
-class Apis:
-    def __init__(self, config, environ, github=True):
-        needs(environ, *(("GITHUB_REPOSITORY", "GH_TOKEN") if github else ()), "SAFE_API_KEY")
-        self.key, self.token = environ["SAFE_API_KEY"], None
+class GitHubAndSafeClient:
+    def __init__(self, config, environ, enable_github=True):
+        require_env_vars(
+            environ, *(("GITHUB_REPOSITORY", "GH_TOKEN") if enable_github else ()), "SAFE_API_KEY"
+        )
+        self.safe_api_key, self.github_token = environ["SAFE_API_KEY"], None
         self.safe_url = config["url"].rstrip("/") + "/api/v1"
         self.safe_opener = safe_opener(environ)
-        hide(self.key)
-        if github:
-            if not REPOSITORY.fullmatch(environ["GITHUB_REPOSITORY"]):
+        hide(self.safe_api_key)
+        if enable_github:
+            if not REPOSITORY_PATTERN.fullmatch(environ["GITHUB_REPOSITORY"]):
                 raise ValueError("GITHUB_REPOSITORY is not <owner>/<repo>")
             self.github_url = environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
             self.repository = environ["GITHUB_REPOSITORY"]
-            self.token = environ["GH_TOKEN"]
-            hide(self.token)
+            self.github_token = environ["GH_TOKEN"]
+            hide(self.github_token)
 
     def github(self, method, path, body=None, tolerated=(), quiet=False):
         url = f"{self.github_url}/repos/{self.repository}{path}"
-        return call(method, url, self.token, body, "application/vnd.github+json", tolerated, quiet)
+        return call(method, url, self.github_token, body, "application/vnd.github+json", tolerated, quiet)
 
     def safe(self, method, path, body=None, tolerated=(), quiet=False):
         return call(
             method,
             self.safe_url + path,
-            self.key,
+            self.safe_api_key,
             body,
             tolerated=tolerated,
             quiet=quiet,
@@ -186,17 +189,17 @@ class Apis:
         )
 
 
-def integer(value):
+def is_int_excluding_bool(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def needs(environ, *names):
+def require_env_vars(environ, *names):
     missing = [name for name in names if not environ.get(name)]
     if missing:
         raise ValueError(f"needs {', '.join(missing)}")
 
 
-def whole(value):
+def parse_integral_value(value):
     """An int, or a float or a string that is one; None for anything else."""
     if isinstance(value, bool):
         return None
@@ -216,11 +219,11 @@ def read_config(path):
     """The page's resource configuration, whole: what a launch and a cancel are checked against."""
     resources = safe_config.read_resources(path)
     wrong = []
-    extra = sorted(set(resources) - {*KEYS, "url"})
+    extra = sorted(set(resources) - {*RESOURCE_CONFIG_KEYS, "url"})
     if extra:
         wrong.append(f"{safe_config.SECTION} has keys it should not: {', '.join(extra)}")
-    most = resources.get("max_concurrent")
-    if not integer(most) or most < 1:
+    max_concurrent = resources.get("max_concurrent")
+    if not is_int_excluding_bool(max_concurrent) or max_concurrent < 1:
         wrong.append("max_concurrent is not a whole number of at least 1")
     workspaces = resources.get("allowed_workspaces")
     if not isinstance(workspaces, list) or not workspaces:
@@ -232,17 +235,17 @@ def read_config(path):
         wrong.append("defaults or limits is not an object")
         raise ValueError(f"{path}: {'; '.join(wrong)}")
     for name, given in (("defaults", defaults), ("limits", limits)):
-        extra = sorted(set(given) - set(SIZES))
+        extra = sorted(set(given) - set(RESOURCE_FIELDS))
         if extra:
             wrong.append(f"{name} has keys it should not: {', '.join(extra)}")
-    for name in SIZES:
+    for name in RESOURCE_FIELDS:
         bounds = limits.get(name)
         low, high = (bounds.get("min"), bounds.get("max")) if isinstance(bounds, dict) else (None, None)
-        if not (integer(low) and integer(high)) or low > high:
+        if not (is_int_excluding_bool(low) and is_int_excluding_bool(high)) or low > high:
             wrong.append(f"limits.{name} is not {{min, max}} of whole numbers")
             continue
         value = defaults.get(name)
-        if not integer(value) or not low <= value <= high:
+        if not is_int_excluding_bool(value) or not low <= value <= high:
             wrong.append(f"defaults.{name} is not a whole number within limits.{name}")
     if wrong:
         raise ValueError(f"{path}: {'; '.join(wrong)}")
@@ -269,45 +272,55 @@ def agent_calls(path, kind, environ):
     ]
 
 
-def sizes_of(given_inputs, config):
+def resolve_resource_sizes(given_inputs, config):
     sizes = {}
-    for name in SIZES:
+    for name in RESOURCE_FIELDS:
         given = given_inputs.get(name)
         given = config["defaults"][name] if given is None or given == "" else given
-        value = whole(given)
+        value = parse_integral_value(given)
         if value is None:
-            raise Refused(f"{name} {given!r} is not a whole number")
+            raise SafeRequestError(f"{name} {given!r} is not a whole number")
         low, high = config["limits"][name]["min"], config["limits"][name]["max"]
         if not low <= value <= high:
-            raise Refused(f"{name} {value} is outside limits.{name}, {low} to {high}")
+            raise SafeRequestError(f"{name} {value} is outside limits.{name}, {low} to {high}")
         sizes[name] = value
     return sizes
 
 
-def plan_of(given_inputs, config):
+def build_provision_plan(given_inputs, config):
     workspace = given_inputs.get("workspace")
     if not isinstance(workspace, str) or workspace not in config["allowed_workspaces"]:
-        raise Refused(f"workspace {workspace!r} is not one of allowed_workspaces")
-    return {"workspace": workspace, "sizes": sizes_of(given_inputs, config)}
+        raise SafeRequestError(f"workspace {workspace!r} is not one of allowed_workspaces")
+    return {"workspace": workspace, "sizes": resolve_resource_sizes(given_inputs, config)}
 
 
-def running_pods(apis, config):
+def count_active_workloads(apis, config):
     """The shepherd's pods on SaFE that have not ended, in every allowed workspace, page by page."""
     count = 0
     for workspace in config["allowed_workspaces"]:
         offset, total = 0, None
         while total is None or offset < total:
-            query = urllib.parse.urlencode({"limit": PAGE, "offset": offset, "workspaceId": workspace})
+            query = urllib.parse.urlencode(
+                {"limit": WORKLOAD_PAGE_SIZE, "offset": offset, "workspaceId": workspace}
+            )
             _, listed = apis.safe("GET", f"/workloads?{query}")
             listed = listed if isinstance(listed, dict) else {}
             total, items = listed.get("totalCount"), listed.get("items")
             items = [] if items is None and total == 0 else items
             whole_page = isinstance(items, list) and all(isinstance(item, dict) for item in items)
-            if not whole_page or not integer(total) or len(items) != min(PAGE, max(total - offset, 0)):
-                raise Refused("GET /api/v1/workloads: not a whole list of workloads")
+            if (
+                not whole_page
+                or not is_int_excluding_bool(total)
+                or len(items) != min(WORKLOAD_PAGE_SIZE, max(total - offset, 0))
+            ):
+                raise SafeRequestError("GET /api/v1/workloads: not a whole list of workloads")
             for item in items:
                 name, phase = item.get("displayName"), item.get("phase")
-                if isinstance(name, str) and POD.fullmatch(name) and phase not in ENDED:
+                if (
+                    isinstance(name, str)
+                    and WORKLOAD_NAME_PATTERN.fullmatch(name)
+                    and phase not in TERMINAL_WORKLOAD_PHASES
+                ):
                     count += 1
             offset += len(items)
     return count
@@ -317,68 +330,73 @@ def undo(what, step):
     """Undo one step; what it says of it, for the reason that is given."""
     try:
         step()
-    except Refused as error:
+    except SafeRequestError as error:
         return f"; could not remove {what}: {error}"
     return f"; removed {what}"
 
 
-def remove_runner(apis, runner_id):
+def rollback_runner_registration(apis, runner_id):
     if not isinstance(runner_id, int) or isinstance(runner_id, bool):
         return "; GitHub named no runner to remove"
     return undo(f"runner {runner_id}", lambda: apis.github("DELETE", f"/actions/runners/{runner_id}"))
 
 
-def remove_workload(apis, workload_id):
+def rollback_workload_creation(apis, workload_id):
     path = f"/workloads/{urllib.parse.quote(workload_id, safe='')}"
     return undo(f"workload {workload_id}", lambda: apis.safe("DELETE", path))
 
 
-def delete_secret(apis, secret_id):
+def delete_secret_if_present(apis, secret_id):
     """Delete a runner's secret; whether it was there."""
     status, _ = apis.safe("DELETE", f"/secrets/{secret_id}", tolerated=(404,), quiet=True)
     return status != 404
 
 
-def remove_secret(apis, secret_id):
-    return undo(f"secret {secret_id}", lambda: delete_secret(apis, secret_id))
+def rollback_secret_creation(apis, secret_id):
+    return undo(f"secret {secret_id}", lambda: delete_secret_if_present(apis, secret_id))
 
 
-def start(apis, image, script, plan, run, output):
+def provision_jit_runner_and_workload(apis, image, script, plan, run, output):
     """Register the runner, start its pod and give the run both; undo what was done when a step fails."""
-    label, name = LABEL + secrets.token_hex(6), f"shepherd-{run[0]}-{run[1]}"
-    _, made = apis.github(
+    label, name = JIT_RUNNER_LABEL_PREFIX + secrets.token_hex(6), f"shepherd-{run[0]}-{run[1]}"
+    _, jit_response = apis.github(
         "POST",
         "/actions/runners/generate-jitconfig",
-        {"name": label, "runner_group_id": RUNNER_GROUP, "labels": [label]},
+        {"name": label, "runner_group_id": RUNNER_GROUP_ID, "labels": [label]},
         quiet=True,
     )
-    made = made if isinstance(made, dict) else {}
-    runner_id = (made.get("runner") or {}).get("id") if isinstance(made.get("runner"), dict) else None
-    registration = made.get("encoded_jit_config")
-    if not isinstance(registration, str) or not REGISTRATION.fullmatch(registration):
-        raise Refused(f"GitHub's registration of {label} is not base64{remove_runner(apis, runner_id)}")
+    jit_response = jit_response if isinstance(jit_response, dict) else {}
+    runner = jit_response.get("runner")
+    runner_id = runner.get("id") if isinstance(runner, dict) else None
+    registration = jit_response.get("encoded_jit_config")
+    if not isinstance(registration, str) or not BASE64_JIT_CONFIG_PATTERN.fullmatch(registration):
+        raise SafeRequestError(
+            f"GitHub's registration of {label} is not base64{rollback_runner_registration(apis, runner_id)}"
+        )
     stored = base64.b64encode(registration.encode()).decode("ascii")
     hide(registration, stored)
     secret = {"name": label, "type": "general", "workspaceIds": [plan["workspace"]]}
     try:
-        _, kept = apis.safe("POST", "/secrets", {**secret, "params": [{"jitconfig": stored}]}, quiet=True)
-        secret_id = kept.get("secretId") if isinstance(kept, dict) else None
+        _, secret_response = apis.safe(
+            "POST", "/secrets", {**secret, "params": [{"jitconfig": stored}]}, quiet=True
+        )
+        secret_id = secret_response.get("secretId") if isinstance(secret_response, dict) else None
         if (
             not isinstance(secret_id, str)
-            or not SECRET.fullmatch(secret_id)
+            or not JIT_SECRET_ID_PATTERN.fullmatch(secret_id)
             or not secret_id.startswith(label)
         ):
-            raise Refused(f"SaFE named no secret id for {label}")
-    except Refused as error:
-        raise Refused(f"{error}{remove_runner(apis, runner_id)}") from None
-    jit_file = f"{SECRETS}/{secret_id}/jitconfig"
+            raise SafeRequestError(f"SaFE named no secret id for {label}")
+    except SafeRequestError as error:
+        raise SafeRequestError(f"{error}{rollback_runner_registration(apis, runner_id)}") from None
+    jit_file = f"{SECRET_MOUNT_DIR}/{secret_id}/jitconfig"
     entry = base64.b64encode(f"JIT_FILE='{jit_file}'\n{script}".encode()).decode("ascii")
     sizes = plan["sizes"]
     body = {
         "displayName": name,
         "description": f"run {run[0]} attempt {run[1]} of {WORKFLOW}, on runner {label}",
         "workspaceId": plan["workspace"],
-        "groupVersionKind": {"kind": KIND, "version": "v1"},
+        "groupVersionKind": {"kind": WORKLOAD_KIND, "version": "v1"},
         "images": [image],
         "secrets": [{"id": secret_id, "type": "general"}],
         "entryPoints": [entry],
@@ -397,18 +415,18 @@ def start(apis, image, script, plan, run, output):
     try:
         _, workload = apis.safe("POST", "/workloads", body)
         workload_id = workload.get("workloadId") if isinstance(workload, dict) else None
-        if not isinstance(workload_id, str) or not WORKLOAD.fullmatch(workload_id):
-            raise Refused(f"SaFE named no workload id for {name}")
-    except Refused as error:
-        undone = remove_secret(apis, secret_id) + remove_runner(apis, runner_id)
-        raise Refused(f"{error}{undone}") from None
+        if not isinstance(workload_id, str) or not WORKLOAD_ID_PATTERN.fullmatch(workload_id):
+            raise SafeRequestError(f"SaFE named no workload id for {name}")
+    except SafeRequestError as error:
+        undone = rollback_secret_creation(apis, secret_id) + rollback_runner_registration(apis, runner_id)
+        raise SafeRequestError(f"{error}{undone}") from None
     try:
         with open(output, "a", encoding="utf-8") as outputs:
             outputs.write(f"runner_label={label}\nworkload_id={workload_id}\nsecret_id={secret_id}\n")
     except OSError as error:
-        undone = remove_workload(apis, workload_id) + remove_secret(apis, secret_id)
-        undone += remove_runner(apis, runner_id)
-        raise Refused(f"could not write the outputs: {error.strerror}{undone}") from None
+        undone = rollback_workload_creation(apis, workload_id) + rollback_secret_creation(apis, secret_id)
+        undone += rollback_runner_registration(apis, runner_id)
+        raise SafeRequestError(f"could not write the outputs: {error.strerror}{undone}") from None
     return {
         "runner_label": label,
         "workload_id": workload_id,
@@ -422,41 +440,45 @@ def start(apis, image, script, plan, run, output):
 def provision(args, environ):
     config, image = read_config(args.config), read_image(args.stack)
     script = Path(args.runner_script).read_text(encoding="utf-8")
-    needs(environ, "SHEPHERD_INPUTS", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_OUTPUT")
+    legacy = environ.get("SHEPHERD_INPUTS") and not environ.get("SHEPHERD_INPUTS_JSON")
+    inputs_var = "SHEPHERD_INPUTS" if legacy else "SHEPHERD_INPUTS_JSON"
+    require_env_vars(environ, inputs_var, "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_OUTPUT")
     run = (environ["GITHUB_RUN_ID"], environ["GITHUB_RUN_ATTEMPT"])
-    if not RUN.fullmatch(run[0]) or not ATTEMPT.fullmatch(run[1]):
+    if not RUN_ID_PATTERN.fullmatch(run[0]) or not RUN_ATTEMPT_PATTERN.fullmatch(run[1]):
         raise ValueError("GITHUB_RUN_ID or GITHUB_RUN_ATTEMPT is not a whole number of at least 1")
-    given_inputs = json.loads(environ["SHEPHERD_INPUTS"])
+    given_inputs = json.loads(environ[inputs_var])
     if not isinstance(given_inputs, dict):
-        raise ValueError("SHEPHERD_INPUTS is not a JSON object")
-    apis = Apis(config, environ)
+        raise ValueError(f"{inputs_var} is not a JSON object")
+    apis = GitHubAndSafeClient(config, environ)
     try:
-        plan = plan_of(given_inputs, config)
+        plan = build_provision_plan(given_inputs, config)
         try:
-            running = running_pods(apis, config)
-        except Refused as error:
-            raise Refused(f"could not count the running pods: {error}") from None
+            running = count_active_workloads(apis, config)
+        except SafeRequestError as error:
+            raise SafeRequestError(f"could not count the running pods: {error}") from None
         if running >= config["max_concurrent"]:
-            raise Refused(f"{running} pods run, and max_concurrent is {config['max_concurrent']}")
-        done = start(apis, image, script, plan, run, environ["GITHUB_OUTPUT"])
-    except Refused as error:
+            raise SafeRequestError(f"{running} pods run, and max_concurrent is {config['max_concurrent']}")
+        provision_result = provision_jit_runner_and_workload(
+            apis, image, script, plan, run, environ["GITHUB_OUTPUT"]
+        )
+    except SafeRequestError as error:
         print(redact(f"safe_launcher.py: refused: {error}"), file=sys.stderr)
         return 1
     if environ.get("GITHUB_STEP_SUMMARY"):
-        link = f"{config['url']}/training/detail?id={done['workload_id']}"
+        link = f"{config['url']}/training/detail?id={provision_result['workload_id']}"
         try:
             with open(environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-                summary.write(f"SaFE pod: [{done['workload_id']}]({link})\n")
+                summary.write(f"SaFE pod: [{provision_result['workload_id']}]({link})\n")
         except OSError as error:
             print(
                 f"safe_launcher.py: warning: could not write the step summary: {error.strerror}",
                 file=sys.stderr,
             )
-    print(json.dumps(done))
+    print(json.dumps(provision_result))
     return 0
 
 
-def created_at(text):
+def parse_creation_time(text):
     """A SaFE time, RFC 3339 with or without its zone; one without is UTC. None if it is not one."""
     if not isinstance(text, str) or not text:
         return None
@@ -467,36 +489,37 @@ def created_at(text):
     return when if when.tzinfo else when.replace(tzinfo=datetime.timezone.utc)
 
 
-def the_workload(apis, config, workload_id, expected):
+def fetch_verified_workload(apis, config, workload_id, expected):
     """The workload, when it is still the pod named expected in an allowed workspace."""
     _, workload = apis.safe("GET", f"/workloads/{workload_id}")
     workload = workload if isinstance(workload, dict) else {}
     name, workspace = workload.get("displayName"), workload.get("workspaceId")
     if name != expected:
-        raise Refused(f"workload {workload_id} is {name!r}, not {expected}")
+        raise SafeRequestError(f"workload {workload_id} is {name!r}, not {expected}")
     if workspace not in config["allowed_workspaces"]:
-        raise Refused(f"workload {workload_id} is in {workspace!r}, not one of allowed_workspaces")
+        raise SafeRequestError(f"workload {workload_id} is in {workspace!r}, not one of allowed_workspaces")
     return workload
 
 
-def stuck(workload_id, workload):
-    """Refused unless the pod is Failed or Evicted, or never started and is Pending for more than 6 hours.
+def require_cancellable_phase(workload_id, workload):
+    """Raise SafeRequestError unless the pod is Failed or Evicted, or never started and is Pending for
+    more than 6 hours.
     The workload's own phase decides: a Running workload's pods may include one evicted long ago."""
     phase = workload.get("phase")
     if phase in ("Failed", "Evicted"):
         return
     if phase != "Pending":
-        raise Refused(f"workload {workload_id} is {phase}, not Pending, Failed or Evicted")
+        raise SafeRequestError(f"workload {workload_id} is {phase}, not Pending, Failed or Evicted")
     if workload.get("startTime"):
-        raise Refused(f"workload {workload_id} is Pending but has started")
-    created = created_at(workload.get("creationTime"))
+        raise SafeRequestError(f"workload {workload_id} is Pending but has started")
+    created = parse_creation_time(workload.get("creationTime"))
     if created is None:
-        raise Refused(f"workload {workload_id} has no creationTime")
-    if datetime.datetime.now(datetime.timezone.utc) - created <= STUCK:
-        raise Refused(f"workload {workload_id} is Pending for less than 6 hours")
+        raise SafeRequestError(f"workload {workload_id} has no creationTime")
+    if datetime.datetime.now(datetime.timezone.utc) - created <= PENDING_TIMEOUT:
+        raise SafeRequestError(f"workload {workload_id} is Pending for less than 6 hours")
 
 
-def the_run(apis, run_id, attempt):
+def fetch_verified_run(apis, run_id, attempt):
     """The run, when it is a run of run-on-safe.yml whose latest attempt is this one."""
     _, run = apis.github("GET", f"/actions/runs/{run_id}")
     run = run if isinstance(run, dict) else {}
@@ -506,60 +529,66 @@ def the_run(apis, run_id, attempt):
         or not isinstance(path, str)
         or path.split("@", 1)[0] != f".github/workflows/{WORKFLOW}"
     ):
-        raise Refused(f"run {run_id} is not a run of {WORKFLOW}")
+        raise SafeRequestError(f"run {run_id} is not a run of {WORKFLOW}")
     latest = run.get("run_attempt")
-    if latest != int(attempt) or not integer(latest):
-        raise Refused(f"run {run_id} has attempt {latest!r} as its latest, not {attempt}")
+    if latest != int(attempt) or not is_int_excluding_bool(latest):
+        raise SafeRequestError(f"run {run_id} has attempt {latest!r} as its latest, not {attempt}")
     return run
 
 
-def not_started(apis, run_id, attempt):
-    """Refused unless the attempt's one job execute is one no runner has taken."""
+def require_execute_job_unstarted(apis, run_id, attempt):
+    """Raise SafeRequestError unless the attempt's one job execute is one no runner has taken."""
     _, listed = apis.github("GET", f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
     listed = listed if isinstance(listed, dict) else {}
     jobs, total = listed.get("jobs"), listed.get("total_count")
-    if not isinstance(jobs, list) or not integer(total) or len(jobs) != total:
-        raise Refused(f"run {run_id} attempt {attempt}: not a whole list of jobs")
-    found = [job for job in jobs if isinstance(job, dict) and job.get("name") == JOB]
+    if not isinstance(jobs, list) or not is_int_excluding_bool(total) or len(jobs) != total:
+        raise SafeRequestError(f"run {run_id} attempt {attempt}: not a whole list of jobs")
+    found = [job for job in jobs if isinstance(job, dict) and job.get("name") == EXECUTE_JOB_NAME]
     if len(found) != 1:
-        raise Refused(f"run {run_id} attempt {attempt} has {len(found)} jobs {JOB}, not one")
+        raise SafeRequestError(
+            f"run {run_id} attempt {attempt} has {len(found)} jobs {EXECUTE_JOB_NAME}, not one"
+        )
     job = found[0]
     status, conclusion, steps = job.get("status"), job.get("conclusion"), job.get("steps") or []
-    unstarted = status in WAITS or (status == "completed" and conclusion in ("cancelled", "skipped"))
+    unstarted = status in WAITING_JOB_STATUSES or (
+        status == "completed" and conclusion in ("cancelled", "skipped")
+    )
     stepped = not isinstance(steps, list) or any(
         not isinstance(step, dict) or step.get("status") != "queued" for step in steps
     )
     if job.get("runner_name") or job.get("runner_id") or stepped or not unstarted:
-        raise Refused(f"run {run_id} attempt {attempt}: its job {JOB} has started")
+        raise SafeRequestError(f"run {run_id} attempt {attempt}: its job {EXECUTE_JOB_NAME} has started")
 
 
 def cancel_one(apis, config, item):
     workload_id, run_id, attempt = item.get("workload_id"), item.get("run_id"), item.get("attempt")
-    if not isinstance(workload_id, str) or not WORKLOAD.fullmatch(workload_id):
-        raise Refused(f"workload_id {workload_id!r} is not a workload's id")
-    if not isinstance(run_id, str) or not RUN.fullmatch(run_id):
-        raise Refused(f"run_id {run_id!r} is not a run's id")
-    if not isinstance(attempt, str) or not ATTEMPT.fullmatch(attempt):
-        raise Refused(f"attempt {attempt!r} is not a run's attempt")
+    if not isinstance(workload_id, str) or not WORKLOAD_ID_PATTERN.fullmatch(workload_id):
+        raise SafeRequestError(f"workload_id {workload_id!r} is not a workload's id")
+    if not isinstance(run_id, str) or not RUN_ID_PATTERN.fullmatch(run_id):
+        raise SafeRequestError(f"run_id {run_id!r} is not a run's id")
+    if not isinstance(attempt, str) or not RUN_ATTEMPT_PATTERN.fullmatch(attempt):
+        raise SafeRequestError(f"attempt {attempt!r} is not a run's attempt")
     expected = f"shepherd-{run_id}-{attempt}"
-    workload = the_workload(apis, config, workload_id, expected)
-    stuck(workload_id, workload)
-    run = the_run(apis, run_id, attempt)
-    not_started(apis, run_id, attempt)
-    said = "had ended"
+    workload = fetch_verified_workload(apis, config, workload_id, expected)
+    require_cancellable_phase(workload_id, workload)
+    run = fetch_verified_run(apis, run_id, attempt)
+    require_execute_job_unstarted(apis, run_id, attempt)
+    run_cancel_outcome = "had ended"
     if run.get("status") != "completed":
         apis.github("POST", f"/actions/runs/{run_id}/cancel", tolerated=(409,))
-        run = the_run(apis, run_id, attempt)
+        run = fetch_verified_run(apis, run_id, attempt)
         if run.get("status") != "completed":
-            raise Refused(f"run {run_id} was asked to cancel and has not ended yet: call again later")
-        not_started(apis, run_id, attempt)
-        said = "cancelled"
+            raise SafeRequestError(
+                f"run {run_id} was asked to cancel and has not ended yet: call again later"
+            )
+        require_execute_job_unstarted(apis, run_id, attempt)
+        run_cancel_outcome = "cancelled"
     if run.get("conclusion") != "cancelled":
-        raise Refused(f"run {run_id} ended {run.get('conclusion')!r}, not cancelled")
-    fresh = the_workload(apis, config, workload_id, expected)
+        raise SafeRequestError(f"run {run_id} ended {run.get('conclusion')!r}, not cancelled")
+    fresh = fetch_verified_workload(apis, config, workload_id, expected)
     if fresh.get("workspaceId") != workload.get("workspaceId"):
-        raise Refused(f"workload {workload_id} moved to {fresh.get('workspaceId')!r}")
-    stuck(workload_id, fresh)
+        raise SafeRequestError(f"workload {workload_id} moved to {fresh.get('workspaceId')!r}")
+    require_cancellable_phase(workload_id, fresh)
     apis.safe("DELETE", f"/workloads/{workload_id}")
     return {
         "workload_id": workload_id,
@@ -567,45 +596,45 @@ def cancel_one(apis, config, item):
         "workspace": workload["workspaceId"],
         "run_id": run_id,
         "attempt": int(attempt),
-        "run": said,
+        "run": run_cancel_outcome,
     }
 
 
 def cleanup(args, environ):
     config = read_config(args.config)
     secret_id = environ.get("SECRET_ID", "")
-    if not SECRET.fullmatch(secret_id):
+    if not JIT_SECRET_ID_PATTERN.fullmatch(secret_id):
         raise ValueError("SECRET_ID is not a runner's secret, shepherd-jit-<12 hex digits>")
-    apis = Apis(config, environ, github=False)
+    apis = GitHubAndSafeClient(config, environ, enable_github=False)
     try:
-        there = delete_secret(apis, secret_id)
-    except Refused as error:
+        secret_deleted = delete_secret_if_present(apis, secret_id)
+    except SafeRequestError as error:
         print(redact(f"safe_launcher.py: refused: {error}"), file=sys.stderr)
         return 1
-    print(json.dumps({"secret_id": secret_id, "secret": "removed" if there else "absent"}))
+    print(json.dumps({"secret_id": secret_id, "secret": "removed" if secret_deleted else "absent"}))
     return 0
 
 
 def cancel(args, environ):
     config = read_config(args.config)
     calls = agent_calls(args.agent_output, "cancel_safe_workload", environ)
-    if len(calls) > MOST_CALLS:
-        reason = f"{len(calls)} cancel_safe_workload calls, more than {MOST_CALLS}: none is done"
-        refused = [{"call": place, "reason": reason} for place in range(len(calls))]
+    if len(calls) > MAX_CANCEL_CALLS:
+        reason = f"{len(calls)} cancel_safe_workload calls, more than {MAX_CANCEL_CALLS}: none is done"
+        refused = [{"call": call_index, "reason": reason} for call_index in range(len(calls))]
         print(json.dumps({"cancelled": [], "refused": refused}))
         return 1
     staged = environ.get("GH_AW_SAFE_OUTPUTS_STAGED") == "true"
-    apis = None if staged or not calls else Apis(config, environ)
-    done, refused = [], []
-    for place, item in enumerate(calls):
+    apis = None if staged or not calls else GitHubAndSafeClient(config, environ)
+    cancelled, refused = [], []
+    for call_index, item in enumerate(calls):
         try:
             if staged:
-                done.append({"staged": True, "workload_id": item.get("workload_id")})
+                cancelled.append({"staged": True, "workload_id": item.get("workload_id")})
                 continue
-            done.append(cancel_one(apis, config, item))
-        except Refused as error:
-            refused.append({"call": place, "reason": redact(str(error))})
-    print(json.dumps({"cancelled": done, "refused": refused}))
+            cancelled.append(cancel_one(apis, config, item))
+        except SafeRequestError as error:
+            refused.append({"call": call_index, "reason": redact(str(error))})
+    print(json.dumps({"cancelled": cancelled, "refused": refused}))
     return 1 if refused else 0
 
 

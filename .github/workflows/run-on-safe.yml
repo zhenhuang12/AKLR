@@ -57,7 +57,7 @@ defaults:
     shell: bash
 
 env:
-  CAMPAIGN: harness/automations/shepherd/optimize-and-deliver-kernels
+  KERNEL_TASK_DIR: harness/automations/shepherd/optimize-and-deliver-kernels
 
 jobs:
   # Starts the run's one pod and its one-time runner, after the check the campaign makes: a run that
@@ -101,9 +101,9 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
           GH_TOKEN: ${{ github.token }}
-          SHEPHERD_INPUTS: ${{ toJSON(inputs) }}
+          SHEPHERD_INPUTS_JSON: ${{ toJSON(inputs) }}
         run: >-
-          python3 -I "$CAMPAIGN/campaign.py" check
+          python3 -I "$KERNEL_TASK_DIR/campaign.py" check
           --playbook harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md
           --out "$RUNNER_TEMP/check"
       - id: app
@@ -117,20 +117,20 @@ jobs:
       - id: launch
         name: Start the pod
         env:
-          SHEPHERD_INPUTS: ${{ toJSON(inputs) }}
+          SHEPHERD_INPUTS_JSON: ${{ toJSON(inputs) }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
           SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
         run: >-
           python3 -I harness/automations/shepherd/scripts/safe_launcher.py provision
           --config .github/workflows/shared/safe-mcp.md --stack stack.json
-          --runner-script harness/automations/shepherd/scripts/run-runner.sh
-      - name: Remove what the check wrote
+          --runner-script harness/automations/shepherd/scripts/start_jit_runner.sh
+      - name: Clean up campaign validation files
         if: always()
         run: rm -rf "$RUNNER_TEMP/check"
   # The shepherd learns the run's pod as soon as it is started, to link it on the request; shepherd-scheduled-check
   # starts the pass again once this run ends, however it ended.
-  wake-provisioned:
+  notify-provisioned:
     needs: [provision]
     if: needs.provision.result == 'success'
     runs-on: aklr-shepherd
@@ -148,7 +148,7 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-actions: write
-      - name: Start a pass of the shepherd
+      - name: Trigger Shepherd after SaFE submission
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: gh workflow run shepherd-scheduled-check.yml --repo "$GITHUB_REPOSITORY" --ref main
@@ -167,7 +167,7 @@ jobs:
       issues: read
       actions: read
     steps:
-      - name: Check the runner is this attempt's
+      - name: Verify JIT runner assignment
         if: needs.provision.outputs.attempt != github.run_attempt || needs.provision.outputs.runner_label == ''
         run: |
           echo "::error::this attempt has no runner of its own: Re-run all jobs"
@@ -180,13 +180,13 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
           GH_TOKEN: ${{ github.token }}
-          SHEPHERD_INPUTS: ${{ toJSON(inputs) }}
+          SHEPHERD_INPUTS_JSON: ${{ toJSON(inputs) }}
         run: >-
-          python3 -I "$CAMPAIGN/campaign.py" check
+          python3 -I "$KERNEL_TASK_DIR/campaign.py" check
           --playbook harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md
           --out "$RUNNER_TEMP/campaign"
           | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Run it without privileges
+      - name: Run campaigns as UID 65534
         env:
           ANTHROPIC_API_KEY: ${{ secrets.SHEPHERD_LLM_API_KEY }}
           ANTHROPIC_BASE_URL: ${{ vars.SHEPHERD_LLM_BASE_URL }}
@@ -194,62 +194,63 @@ jobs:
           # The runner's own pod is the campaign's container: one GPU, in the campaign's image. A campaign
           # runs in it as a user without privileges, in a directory of its own: the runner's files and this
           # job's token are root's and stay out of its reach.
-          dir=$RUNNER_TEMP/campaign
-          mkdir -p "$dir/out"
+          staging_dir=$RUNNER_TEMP/campaign
+          mkdir -p "$staging_dir/out"
           code=0
-          gpus=$(find /dev/dri -name 'renderD*' | wc -l)
-          (( gpus == 1 )) || { echo "::error::the pod has $gpus GPUs, not one"; exit 1; }
-          work=$(mktemp -d /tmp/shepherd-campaign.XXXXXX)
-          specs=("$dir/spec.json") owns=("$work") keeps=("$dir/out")
-          if [[ ! -f $dir/spec.json ]]; then
+          gpu_count=$(find /dev/dri -name 'renderD*' | wc -l)
+          (( gpu_count == 1 )) || { echo "::error::the pod has $gpu_count GPUs, not one"; exit 1; }
+          pod_work_dir=$(mktemp -d /tmp/shepherd-campaign.XXXXXX)
+          specs=("$staging_dir/spec.json") campaign_dirs=("$pod_work_dir") artifact_dirs=("$staging_dir/out")
+          if [[ ! -f $staging_dir/spec.json ]]; then
             # Several campaigns share the pod, each in a directory of its own, side by side. They share
             # one runtime, which the first of them installs, and take turns on the GPU.
-            specs=("$dir"/[0-9]/spec.json) owns=() keeps=()
-            for place in "${!specs[@]}"; do
-              owns+=("$work/$place") keeps+=("$dir/out/$place")
+            specs=("$staging_dir"/[0-9]/spec.json) campaign_dirs=() artifact_dirs=()
+            for campaign_index in "${!specs[@]}"; do
+              campaign_dirs+=("$pod_work_dir/$campaign_index") artifact_dirs+=("$staging_dir/out/$campaign_index")
             done
-            export RUNTIME=$work/runtime SHEPHERD_GPU_LOCK=$work/gpu.lock
-            touch "$SHEPHERD_GPU_LOCK"
+            export RUNTIME_DIR=$pod_work_dir/runtime SHEPHERD_GPU_LOCK_FILE=$pod_work_dir/gpu.lock
+            touch "$SHEPHERD_GPU_LOCK_FILE"
           fi
-          lefts=("${owns[@]/%//out}")
-          for place in "${!specs[@]}"; do
-            mkdir -p "${owns[place]}/campaign" "${lefts[place]}"
-            cp -r "$CAMPAIGN/campaign/." "${owns[place]}/campaign/"
-            cp "${specs[place]}" "${owns[place]}/campaign/spec.json"
+          campaign_output_dirs=("${campaign_dirs[@]/%//out}")
+          for campaign_index in "${!specs[@]}"; do
+            mkdir -p "${campaign_dirs[campaign_index]}/campaign" "${campaign_output_dirs[campaign_index]}"
+            cp -r "$KERNEL_TASK_DIR/campaign/." "${campaign_dirs[campaign_index]}/campaign/"
+            cp "${specs[campaign_index]}" "${campaign_dirs[campaign_index]}/campaign/spec.json"
           done
-          chown -R 65534:65534 "$work"
+          chown -R 65534:65534 "$pod_work_dir"
           while IFS= read -r line; do
             if [[ $line == *=* ]]; then export "$line"; fi
-          done < "$dir/container.env"
+          done < "$staging_dir/container.env"
           groups=65534$(find /dev/kfd /dev/dri -type c -printf '%G\n' | sort -u | awk '$1 != 0 { printf ",%s", $1 }')
           export HIP_VISIBLE_DEVICES=${HIP_VISIBLE_DEVICES:-0}
-          # A line of one of several campaigns starts with its place.
-          mine() { if (( ${#specs[@]} > 1 )); then sed -u "s/^/$1 | /"; else cat; fi; }
+          # A line of one of several campaigns starts with its index.
+          prefix_campaign_logs() { if (( ${#specs[@]} > 1 )); then sed -u "s/^/$1 | /"; else cat; fi; }
           pids=()
-          for place in "${!specs[@]}"; do
-            own=${owns[place]}
+          for campaign_index in "${!specs[@]}"; do
+            campaign_dir=${campaign_dirs[campaign_index]}
             (
-              HOME=$own INPUT=$own/campaign OUTPUT=$own/out B=$own/b setpriv --reuid 65534 --regid 65534 \
+              HOME=$campaign_dir INPUT_DIR=$campaign_dir/campaign OUTPUT_DIR=$campaign_dir/out \
+                CAMPAIGN_WORK_DIR=$campaign_dir/b setpriv --reuid 65534 --regid 65534 \
                 --groups "$groups" --bounding-set -all --inh-caps -all --no-new-privs \
-                bash "$own/campaign/entrypoint.sh" 2>&1 | mine "$place"
+                bash "$campaign_dir/campaign/entrypoint.sh" 2>&1 | prefix_campaign_logs "$campaign_index"
             ) &
             pids+=($!)
           done
           for pid in "${pids[@]}"; do
             wait "$pid" || code=$?
           done
-          for place in "${!lefts[@]}"; do
-            mkdir -p "${keeps[place]}"
+          for campaign_index in "${!campaign_output_dirs[@]}"; do
+            mkdir -p "${artifact_dirs[campaign_index]}"
             for name in result.json changes.patch log_tail.txt; do
-              file=${lefts[place]}/$name
+              file=${campaign_output_dirs[campaign_index]}/$name
               if [[ -f $file && ! -L $file ]] && (( $(stat -c %s "$file") <= 16 << 20 )); then
-                mv "$file" "${keeps[place]}/$name"
+                mv "$file" "${artifact_dirs[campaign_index]}/$name"
               fi
             done
           done
-          rm -rf "${lefts[@]}"
+          rm -rf "${campaign_output_dirs[@]}"
           exit "$code"
-      - name: Keep what the campaign returned
+      - name: Upload campaign artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

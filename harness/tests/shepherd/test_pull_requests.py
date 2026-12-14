@@ -45,7 +45,7 @@ def comment(body="@aklr-shepherd", author="ann", kind="User", sender="ann", acti
 
 @pytest.fixture
 def shepherd(tmp_path, monkeypatch, capsys):
-    spec = importlib.util.spec_from_file_location("maintenance", ROOT / "scripts/maintenance.py")
+    spec = importlib.util.spec_from_file_location("pr_maintenance", ROOT / "scripts/pr_maintenance.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     calls, pulls = [], {"644": upgrade_pull()}
@@ -72,8 +72,8 @@ def shepherd(tmp_path, monkeypatch, capsys):
 
 
 @pytest.fixture
-def enter(shepherd):
-    def entered(name, event=None, actor="ann", pr=None, code=0):
+def evaluate_request(shepherd):
+    def evaluated(name, event=None, actor="ann", pr=None, code=0, command="evaluate-request"):
         shepherd.event.write_text(json.dumps(event or {}))
         argv = [
             "--event",
@@ -86,16 +86,20 @@ def enter(shepherd):
             '["ann"]',
         ]
         argv += ["--pr", pr] if pr else []
-        return shepherd("enter", *argv, code=code)
+        return shepherd(command, *argv, code=code)
 
-    entered.calls, entered.pulls = shepherd.calls, shepherd.pulls
-    return entered
+    evaluated.calls, evaluated.pulls = shepherd.calls, shepherd.pulls
+    return evaluated
 
 
-def test_a_members_mention_routes_an_eligible_stack_upgrade_pull_request(enter):
+def test_a_members_mention_routes_an_eligible_stack_upgrade_pull_request(evaluate_request):
     event = comment(body="  \n请@AKLR-Shepherd修复 CI。")
-    assert enter("issue_comment", event) == {"due": True, "pr": "644", "comment_id": "9001"}
-    assert enter.calls == [("api", f"repos/{REPOSITORY}/pulls/644")]
+    assert evaluate_request("issue_comment", event) == {"due": True, "pr": "644", "comment_id": "9001"}
+    assert evaluate_request.calls == [("api", f"repos/{REPOSITORY}/pulls/644")]
+
+
+def test_the_old_enter_command_still_evaluates_a_request(evaluate_request):
+    assert evaluate_request("workflow_dispatch", pr="644", command="enter") == {"due": True, "pr": "644"}
 
 
 @pytest.mark.parametrize(
@@ -113,8 +117,9 @@ def test_a_members_mention_routes_an_eligible_stack_upgrade_pull_request(enter):
     ],
     ids=["no-mention", "longer-login", "edited", "issue", "author", "sender", "actor", "bot", "bot-login"],
 )
-def test_a_comment_that_is_not_a_human_members_mention_reads_no_pull_request(enter, event, actor):
-    assert enter("issue_comment", event, actor=actor)["due"] is False and enter.calls == []
+def test_a_comment_that_is_not_a_human_members_mention_reads_no_pull_request(evaluate_request, event, actor):
+    assert evaluate_request("issue_comment", event, actor=actor)["due"] is False
+    assert evaluate_request.calls == []
 
 
 @pytest.mark.parametrize(
@@ -130,25 +135,32 @@ def test_a_comment_that_is_not_a_human_members_mention_reads_no_pull_request(ent
     ],
     ids=["closed", "human-author", "other-base", "fork", "deleted-fork", "other-branch", "no-label"],
 )
-def test_a_pull_request_outside_the_maintained_scope_is_not_routed(enter, pull):
-    enter.pulls["644"] = pull
+def test_a_pull_request_outside_the_maintained_scope_is_not_routed(evaluate_request, pull):
+    evaluate_request.pulls["644"] = pull
 
-    assert enter("issue_comment", comment()) == {
+    assert evaluate_request("issue_comment", comment()) == {
         "due": False,
         "why": "#644 is not a pull request the shepherd maintains",
     }
 
 
-def test_a_member_routes_a_pull_request_by_hand_only_from_main(enter, monkeypatch):
-    assert enter("workflow_dispatch", pr="644") == {"due": True, "pr": "644"}
-    assert enter("workflow_dispatch", pr="644", actor="mallory")["due"] is False
+def test_a_member_routes_a_pull_request_by_hand_only_from_main(evaluate_request, monkeypatch):
+    assert evaluate_request("workflow_dispatch", pr="644") == {"due": True, "pr": "644"}
+    assert evaluate_request("workflow_dispatch", pr="644", actor="mallory")["due"] is False
     monkeypatch.setenv("GITHUB_REF", "refs/heads/feature")
-    assert enter("workflow_dispatch", pr="644")["why"] == "a pull request is maintained only from main"
-    assert enter("workflow_dispatch", code=2)["error"] == "ValueError: a run by hand takes a pull request"
     assert (
-        enter("workflow_dispatch", pr="0", code=2)["error"] == "ValueError: --pr is a pull request's number"
+        evaluate_request("workflow_dispatch", pr="644")["why"]
+        == "a pull request is maintained only from main"
     )
-    assert enter.calls == [("api", f"repos/{REPOSITORY}/pulls/644")]
+    assert (
+        evaluate_request("workflow_dispatch", code=2)["error"]
+        == "ValueError: a run by hand takes a pull request"
+    )
+    assert (
+        evaluate_request("workflow_dispatch", pr="0", code=2)["error"]
+        == "ValueError: --pr is a pull request's number"
+    )
+    assert evaluate_request.calls == [("api", f"repos/{REPOSITORY}/pulls/644")]
 
 
 @pytest.mark.parametrize(
@@ -184,16 +196,16 @@ def test_the_check_before_writing_passes_only_while_the_pull_request_is_at_the_b
     assert "#644" in shepherd("check-head", "--pr", "644", "--head", BOUND_SHA, code=2)["error"]
 
 
-def test_the_entry_takes_only_pull_request_events_and_requests(enter):
+def test_the_entry_takes_only_pull_request_events_and_requests(evaluate_request):
     for name in ("issues", "schedule", "push"):
-        assert enter(name, {}, code=2)["error"].startswith(
+        assert evaluate_request(name, {}, code=2)["error"].startswith(
             "ValueError: the shepherd takes a pull request only"
         )
-    assert enter.calls == []
+    assert evaluate_request.calls == []
 
 
 def test_the_maintenance_cli_keeps_only_pull_request_maintenance(shepherd):
-    source = (ROOT / "scripts/maintenance.py").read_text()
+    source = (ROOT / "scripts/pr_maintenance.py").read_text()
     for gone in ("RESOURCES.md", "spur", "campaign_io", "--config", "--issue", "--main-sha"):
         assert gone not in source, gone
     with pytest.raises(SystemExit):
@@ -235,13 +247,13 @@ def test_no_pull_request_event_starts_the_issue_agent_or_its_campaign_fetch():
     assert "github.event_name != 'issue_comment'" in agent_if and "!github.event.inputs.pr" in agent_if
     # The pull request job before activation runs on every pass, so the agent needs no status function.
     assert "cancelled()" not in agent_if
-    for kept in (
+    for expected_clause in (
         "github.event_name == 'issues'",
         "github.event.inputs.item_number != ''",
         "has_running == 'true'",
     ):
-        assert kept in agent_if, kept
-    fetch = next(step for step in front["steps"] if step["name"] == "Fetch what the campaigns returned")
+        assert expected_clause in agent_if, expected_clause
+    fetch = next(step for step in front["steps"] if step["name"] == "Download campaign artifacts")
     assert "github.event_name != 'issue_comment'" in fetch["if"] and "!github.event.inputs.pr" in fetch["if"]
     assert front["checkout"]["pull-request"] is False
 
@@ -259,12 +271,12 @@ def test_a_pull_request_run_is_titled_by_its_pull_request_and_never_queues_with_
 def test_the_pull_request_job_admits_only_a_member_on_main_and_never_beside_an_issue():
     # The compiled job's steps, token and dispatch are test_workflows.py's; this is the source's guard.
     front, _ = load_page(WORKFLOWS / "shepherd.md")
-    job = front["jobs"]["pull_request"]
+    job = front["jobs"]["route_request"]
     condition = " ".join(job["if"].split())
     assert job["needs"] == ["pre_activation"]
     assert "needs.pre_activation.outputs.activated == 'true'" in condition
     assert "github.event.inputs.pr" not in condition and "github.ref" not in condition
-    route = next(step for step in job["steps"] if step.get("id") == "route")
+    route = next(step for step in job["steps"] if step.get("id") == "pr_route")
     assert "github.ref == 'refs/heads/main'" in route["if"] and "github.event.inputs.pr" in route["if"]
     enter = next(step for step in job["steps"] if step.get("id") == "enter")
     assert enter["env"]["ITEM_NUMBER"] == "${{ inputs.item_number }}" and "not both" in enter["run"]
@@ -287,14 +299,14 @@ def test_the_ordinary_task_is_a_playbook_and_the_fallback_route():
     assert "## An ordinary task" not in (WORKFLOWS / "shepherd.md").read_text()
     assert "`harness/automations/shepherd/playbooks/ordinary-task.md`" in prompt
     assert "`Playbook: ordinary task`" in prompt and "`ordinary-task`" in prompt
-    for kept in (
+    for expected_text in (
         "create_pull_request",
         "Refs #<issue>",
         "shepherd:done",
         "shepherd:needs-diagnose",
         "shepherd:idle",
     ):
-        assert kept in page, kept
+        assert expected_text in page, expected_text
     assert "at most three sentences" in page
 
 
