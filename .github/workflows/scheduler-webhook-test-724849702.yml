@@ -1,0 +1,17 @@
+name: Scheduler webhook acceptance
+on: workflow_dispatch
+permissions: {}
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Allow time to register the queue deadline for this run
+        run: sleep 45
+  execute:
+    needs: provision
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Exercise workflow job events
+        run: echo "Scheduler webhook acceptance"
