@@ -59,7 +59,7 @@ concurrency:
   job-discriminator: ${{ github.run_id }}
 
 if: >-
-  !cancelled() && github.event_name != 'issue_comment' && !github.event.inputs.pr && (github.event_name == 'issues' ||
+  github.event_name != 'issue_comment' && !github.event.inputs.pr && (github.event_name == 'issues' ||
   github.event.inputs.item_number != '' || needs.pre_activation.outputs.has_running == 'true')
 
 imports: [shared/agent-base.md, shared/output-style.md, shared/safe-mcp.md, shared/run-on-safe.md]
@@ -181,8 +181,7 @@ jobs:
   pull_request:
     needs: [pre_activation]
     if: >-
-      needs.pre_activation.outputs.activated == 'true' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'issue_comment' || github.event.inputs.pr) &&
+      needs.pre_activation.outputs.activated == 'true' &&
       (github.event_name != 'issue_comment' || (github.event.action == 'created' &&
       github.event.issue.pull_request && contains(github.event.comment.body, '@aklr-shepherd') &&
       github.event.comment.user.type == 'User'))
@@ -200,14 +199,21 @@ jobs:
       PYTHONDONTWRITEBYTECODE: '1'
       MAINTENANCE: harness/automations/shepherd/scripts/maintenance.py
     steps:
+      - name: Take only a pull request
+        id: route
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'issue_comment' || github.event.inputs.pr)
+        run: echo "take=true" >> "$GITHUB_OUTPUT"
       - name: Start from an empty workspace
+        if: steps.route.outputs.take == 'true'
         run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
       - uses: actions/checkout@v7.0.1
+        if: steps.route.outputs.take == 'true'
         with:
           ref: main
           persist-credentials: false
       - name: Take the pull request
         id: enter
+        if: steps.route.outputs.take == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           MEMBERS: ${{ vars.SHEPHERD_ALLOWED_USERS }}

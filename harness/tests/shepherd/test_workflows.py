@@ -675,8 +675,9 @@ def test_the_shepherds_lock_takes_a_pull_request_only_through_its_pull_request_j
     assert "github.event.comment.author_association" in jobs["pre_activation"]["if"]
     assert "GH_AW_REQUIRED_ROLES: admin,maintainer,write" in yaml.safe_dump(jobs["pre_activation"])
     condition = " ".join(route["if"].split())
-    assert "needs.pre_activation.outputs.activated == 'true'" in condition and PR_COMMAND in condition
-    assert "github.ref == 'refs/heads/main'" in condition
+    # gh-aw puts this job before activation, and the agent's `if` has no status function, so a skipped
+    # pull_request job skips the issue agent (run 49199229704): the job runs on every pass and its steps gate.
+    assert condition == f"needs.pre_activation.outputs.activated == 'true' && ({PR_COMMAND})"
     assert route["runs-on"] == "aklr-shepherd"
     assert route["environment"] == {"name": "shepherd", "deployment": False}
     assert set(route["permissions"].values()) == {"read"}
@@ -684,9 +685,19 @@ def test_the_shepherds_lock_takes_a_pull_request_only_through_its_pull_request_j
         step.get("id") or step.get("name") or step["uses"].split("@")[0]: step for step in route["steps"]
     }
     order = list(steps)
+    assert steps["route"]["if"] == (
+        "github.ref == 'refs/heads/main' && (github.event_name == 'issue_comment' || github.event.inputs.pr)"
+    )
+    assert steps["route"]["run"] == 'echo "take=true" >> "$GITHUB_OUTPUT"'
+    for name in ("Start from an empty workspace", "actions/checkout", "enter"):
+        assert steps[name]["if"] == "steps.route.outputs.take == 'true'", name
+    assert [name for name, step in steps.items() if "if" not in step] == ["ghes-host-config"]
     assert steps["actions/checkout"]["with"] == {"ref": "main", "persist-credentials": False}
     assert (
-        order.index("Start from an empty workspace") < order.index("actions/checkout") < order.index("enter")
+        order.index("route")
+        < order.index("Start from an empty workspace")
+        < order.index("actions/checkout")
+        < order.index("enter")
     )
     enter, app, start = steps["enter"], steps["app"], steps[f"Start {MAINTAIN}"]
     assert enter["env"]["MEMBERS"] == "${{ vars.SHEPHERD_ALLOWED_USERS }}"
@@ -700,10 +711,10 @@ def test_the_shepherds_lock_takes_a_pull_request_only_through_its_pull_request_j
     assert start["env"]["GH_TOKEN"] == "${{ steps.app.outputs.token }}"
     assert f"gh workflow run {MAINTAIN}.lock.yml" in start["run"] and "--ref main" in start["run"]
     assert "${{" not in start["run"]
-    # gh-aw orders activation after every custom job; the issue agent runs whether that job was skipped or not,
-    # and never for a pull request.
+    # gh-aw orders activation after every custom job; the issue agent never runs for a pull request.
     activation = " ".join(jobs["activation"]["if"].split())
-    assert ROUTE_JOB in jobs["activation"]["needs"] and "!cancelled()" in activation
+    assert ROUTE_JOB in jobs["activation"]["needs"] and "cancelled()" not in activation
+    assert "cancelled()" not in jobs["agent"]["if"] and jobs["agent"]["needs"] == "activation"
     assert "github.event_name != 'issue_comment' && !github.event.inputs.pr" in activation
     for name in ("agent", "detection", "safe_outputs", "cancel_safe_workload", "push_repo_memory"):
         needs = jobs[name]["needs"]

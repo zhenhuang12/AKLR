@@ -233,8 +233,8 @@ def test_no_pull_request_event_starts_the_issue_agent_or_its_campaign_fetch():
     front, _ = load_page(WORKFLOWS / "shepherd.md")
     agent_if = " ".join(front["if"].split())
     assert "github.event_name != 'issue_comment'" in agent_if and "!github.event.inputs.pr" in agent_if
-    # A skipped pull request job, which gh-aw puts before activation, must not skip the issue agent.
-    assert agent_if.startswith("!cancelled() && ")
+    # The pull request job before activation runs on every pass, so the agent needs no status function.
+    assert "cancelled()" not in agent_if
     for kept in (
         "github.event_name == 'issues'",
         "github.event.inputs.item_number != ''",
@@ -262,8 +262,10 @@ def test_the_pull_request_job_admits_only_a_member_on_main_and_never_beside_an_i
     job = front["jobs"]["pull_request"]
     condition = " ".join(job["if"].split())
     assert job["needs"] == ["pre_activation"]
-    for part in ("needs.pre_activation.outputs.activated == 'true'", "github.event.inputs.pr"):
-        assert part in condition, part
+    assert "needs.pre_activation.outputs.activated == 'true'" in condition
+    assert "github.event.inputs.pr" not in condition and "github.ref" not in condition
+    route = next(step for step in job["steps"] if step.get("id") == "route")
+    assert "github.ref == 'refs/heads/main'" in route["if"] and "github.event.inputs.pr" in route["if"]
     enter = next(step for step in job["steps"] if step.get("id") == "enter")
     assert enter["env"]["ITEM_NUMBER"] == "${{ inputs.item_number }}" and "not both" in enter["run"]
     assert "--config" not in enter["run"]
