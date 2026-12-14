@@ -293,9 +293,12 @@ refuses an issue without the label.
    `limits.campaigns_per_request` and the budget's `campaigns`. A target that runs again goes into a new
    group with the others that run again.
 
-   When this pass sets `shepherd:running`, call `replace_label` first and give every `run_on_safe` call
-   that label's `output_id` in `depends-on`; if the label fails, nothing is dispatched. On a request that
-   already is `shepherd:running`, no dependency is needed.
+   Before the pass's first `run_on_safe` call, call `add_comment` once, as "Output format" says, and give
+   every `run_on_safe` call `depends-on` with that comment's `output_id`. When this pass sets
+   `shepherd:running`, call `replace_label` before the comment, make the comment depend on the label, and
+   give every `run_on_safe` call the label's and the comment's `output_id`s: `["<label>", "<comment>"]`.
+   A request already `shepherd:running` needs no label. Never put a `run_on_safe` `output_id` in any
+   `depends-on`: gh-aw does not confirm a dispatch's success, so what depends on one is refused.
 4. Record each call under `## Campaigns` as dispatched, with its slug, targets, workspace and pod sizes.
    The run's `provision` job checks it again before it starts a pod: it refuses a closed issue or one
    without `shepherd:running`, too many campaigns, a `start_from` that is not one of the request's target
@@ -376,9 +379,11 @@ Then update `## Plan` (each target: its slug, branch and pull request number; it
 `running`, `below gate`, `reached gate`, `no gain`, `stopped`, `skipped`, its values from "Task configuration", with one line) and
 `## Campaigns`.
 
-Whenever a pass changes a target's state (its campaign started, returned, was delivered, runs again,
+Whenever a pass changes a target's state (its campaign will start, returned, was delivered, runs again,
 stopped) or its Track links, call `add_comment` on the issue once, with every target of the request, as "Output format" says:
-it rewrites the request's one comment. A pass that changed nothing comments nothing.
+it rewrites the request's one comment. When the request's progress comment is missing, restore it with
+every link you have matched, even when nothing else changed. Otherwise, a pass that changed nothing
+comments nothing.
 
 ## Pull requests
 
@@ -410,8 +415,9 @@ again), `passed` (reached the gate), `stopped` (ended short of the gate, with or
 
 **Track** is where the owner follows the target, always with inline `[label](url)` links: its matched run
 as `[<run id>](<url>)`, and, once its pod is matched, ` · [pod](https://global.primus-safe.amd.com/training/detail?id=<workload id>)`.
-The campaigns of one run share both links. A campaign dispatched this pass, or not matched yet, has
-`queued` and `—`; a later pass that matches its run or pod rewrites the comment with the links, even
+The campaigns of one run share both links. A campaign this pass will dispatch is `planned`, with `—` in
+`Track`; one dispatched earlier but not matched yet keeps its status and `—`. A later pass that matches its
+run or pod rewrites the comment with the links, even
 when nothing else changed. Never invent a run id, workload id or URL, and never write a placeholder.
 
 No pass comes when a pod starts: `run-on-safe` adds its run's links to your comment itself,
@@ -426,7 +432,7 @@ started, and how many campaigns. The table, one row per target:
 
 | Target | Gate | Budget | Status | Track |
 |---|---|---|---|---|
-| `<schema>` | 1.10x over aiter | 1 campaign, 1.5 h | queued | — |
+| `<schema>` | 1.10x over aiter | 1 campaign, 1.5 h | planned | — |
 
 After it, only a limit the owner asked for that you could not set, in one sentence.
 

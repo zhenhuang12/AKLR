@@ -673,13 +673,19 @@ def test_the_shepherd_is_the_members_entry_and_the_one_agent_of_a_request():
     assert lock[True]["issues"]["types"] == ["labeled"] and lock["run-name"] == front["run-name"]
     assert "GH_AW_REQUIRED_ROLES: admin,maintainer,write" in yaml.safe_dump(lock["jobs"]["pre_activation"])
     assert "replace_label" in prompt and "dispatch_workflow" not in prompt
-    # A campaign's check refuses an issue that is not running: the label is set first, and a dispatch waits on it.
+    # gh-aw never confirms a dispatch: progress is commented first, and only dispatches wait on prerequisites.
     kernels = " ".join(page().split())
     assert "Request `shepherd:running` before you start a campaign" in kernels
-    assert (
-        "call `replace_label` first and give every `run_on_safe` call that label's `output_id` in `depends-on`"
-        in kernels
-    )
+    for rule in (
+        "Before the pass's first `run_on_safe` call, call `add_comment` once",
+        "give every `run_on_safe` call `depends-on` with that comment's `output_id`",
+        "the label's and the comment's `output_id`s",
+        "Never put a `run_on_safe` `output_id` in any `depends-on`",
+        "A campaign this pass will dispatch is `planned`, with `—` in `Track`",
+        "When the request's progress comment is missing, restore it",
+    ):
+        assert rule in kernels, rule
+    assert "has `queued` and `—`" not in kernels and "that label's `output_id` in `depends-on`" not in kernels
     assert "From `shepherd`, on a pass a label started. Always" in prompt
     assert "Remove trigger label" not in (WORKFLOWS_DIR / f"{AGENT}.lock.yml").read_text()
     assert '\\"max_links\\":256' in (WORKFLOWS_DIR / f"{AGENT}.lock.yml").read_text()
