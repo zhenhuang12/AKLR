@@ -1856,8 +1856,8 @@ def main() -> int:
                 print(
                     f"- at {flat[0]}" + (f" to {flat[-1]}" if len(flat) > 1 else "") + ", "
                     f"{len(flat)} of {len(stored)} workloads, the stored time is within 1 us of what this timer reads "
-                    f"for one kernel that does nothing ({roofline.KERNEL_US} us here; 3.9-4.5 us across the book's "
-                    "runs, pitfalls/profiled_timer_floor.md): the ratio there says how far the baseline sits above "
+                    f"for one kernel that does nothing ({roofline.KERNEL_US} us here; 3.9-4.5 us on rulers that signal every packet, "
+                    "pitfalls/profiled_timer_floor.md): the ratio there says how far the baseline sits above "
                     "that reading, not how good the kernel is. Time an empty kernel in the same rounds before "
                     "spending a round on those sizes"
                 )
@@ -2220,7 +2220,7 @@ def main() -> int:
             "kernel has to be faster than it, not only than the baseline."
             + (
                 f" Those times are within 1 us of what this timer reads for one kernel that does nothing "
-                f"({roofline.KERNEL_US} us here; 3.9-4.5 us across the book's runs, pitfalls/profiled_timer_floor.md): "
+                f"({roofline.KERNEL_US} us here; 3.9-4.5 us on rulers that signal every packet, pitfalls/profiled_timer_floor.md): "
                 "on this ruler a new kernel cannot read much lower. Time an empty kernel in the same rounds before "
                 "any change, and read what is left from a back-to-back timing."
                 if max(times) < roofline.KERNEL_US + 1.0
