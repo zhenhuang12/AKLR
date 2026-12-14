@@ -68,11 +68,6 @@ class Answered(RuntimeError):
         self.code = code
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
 def available_cpus(cgroup="/sys/fs/cgroup", membership="/proc/self/cgroup"):
     """The CPUs this process may use: those it may run on, capped by the CPU quota of its cgroups, theirs
     and their parents', in cgroup v2 or v1."""
@@ -420,25 +415,24 @@ def check(config, inputs, root, out):
     return specs if several else specs[0]
 
 
-def download(path, most):
-    """The bytes GitHub redirects a path to, fetched from there without the token."""
-    api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
-    url = f"{api}/repos/{os.environ['GITHUB_REPOSITORY']}{path}"
-    request = urllib.request.Request(url)
-    request.add_header("Authorization", f"Bearer {os.environ['GH_TOKEN']}")
-    try:
-        with urllib.request.build_opener(NoRedirect).open(request, timeout=60) as answer:
-            raise RuntimeError(f"GET {url}: {answer.status}, and no redirect to the artifact")
-    except urllib.error.HTTPError as error:
-        if error.code not in (301, 302, 303, 307, 308) or not error.headers.get("Location"):
-            raise Answered(f"GET {url}: {error.code}", error.code) from None
-        location = urllib.parse.urljoin(url, error.headers["Location"])
-    if urllib.parse.urlsplit(location).scheme not in ("http", "https"):
-        raise RuntimeError(f"GET {url}: the artifact is not at an http URL")
-    with urllib.request.urlopen(location, timeout=600) as answer:
-        data = answer.read(most + 1)
-    if len(data) > most:
-        raise ValueError(f"the artifact is larger than {most} bytes")
+def download(artifact, most):
+    """An artifact's zip, through `gh api`, which takes GH_TOKEN from the environment and drops it on
+    the redirect to the storage; no more than `most` bytes are read, in no more than 10 minutes. What
+    gh says on stderr, which may hold the storage's signed URL, is dropped."""
+    path = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{int(artifact)}/zip"
+    with subprocess.Popen(
+        ["timeout", "--kill-after=10", "600", "gh", "api", path],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as fetch:
+        data = fetch.stdout.read(most + 1)
+        if len(data) > most:
+            fetch.terminate()  # timeout passes the signal on to gh
+            raise ValueError(f"the artifact is larger than {most} bytes")
+        code = fetch.wait()
+    if code:
+        raise RuntimeError(f"gh api {path}: exit {code}" + (", timed out" if code in (124, 137) else ""))
     return data
 
 
@@ -509,7 +503,7 @@ def returned(run, out, most, per_gpu):
             return record
         if found[0]["size_in_bytes"] > most * per_gpu:
             raise ValueError(f"the artifact is larger than {most * per_gpu} bytes")
-        packed = download(f"/actions/artifacts/{found[0]['id']}/zip", most * per_gpu)
+        packed = download(found[0]["id"], most * per_gpu)
         record["returned"] = unpack(packed, out, most, per_gpu)
     except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
         record["failed"] = f"{type(error).__name__}: {error}"[:1000]

@@ -11,7 +11,17 @@ on:
   issues:
     types: [labeled]
     names: ["shepherd:needs-diagnose"]
-  schedule: every 15 minutes
+  workflow_run:
+    workflows:
+      - shepherd
+      - shepherd-scheduled-check
+      - maintain-pull-requests
+      - fortnightly-release
+      - fortnightly-stack-upgrade
+      - run-on-safe
+    types: [completed]
+    branches: [main]
+    conclusion: [failure, timed_out]
   workflow_dispatch:
     inputs:
       issue:
@@ -23,7 +33,7 @@ on:
   permissions:
     actions: read
   steps:
-    - name: Find the shepherd runs that failed since the last pass
+    - name: Find the shepherd runs that stopped
       id: failures
       uses: actions/github-script@v9.0.0
       with:
@@ -31,38 +41,60 @@ on:
           const { owner, repo } = context.repo;
           const mine = '.github/workflows/diagnose-stops.lock.yml';
           const campaign = '.github/workflows/run-on-safe.yml';
-          const passes = await github.rest.actions.listWorkflowRuns({
-            owner, repo, workflow_id: mine.split('/').pop(), event: 'schedule', per_page: 5,
-          });
-          const last = passes.data.workflow_runs.find(run => run.id !== context.runId);
-          const day = Date.now() - 24 * 3600 * 1000;
-          const since = Math.max(day, last ? Date.parse(last.created_at) : Date.now() - 3600 * 1000);
-          const shepherds = (await github.paginate(github.rest.actions.listRepoWorkflows, { owner, repo }))
+          const pass = '.github/workflows/shepherd-scheduled-check.yml';
+          const release = '.github/workflows/fortnightly-release.lock.yml';
+          const stopped = ['failure', 'timed_out'];
+          const event = context.eventName === 'workflow_run';
+          const manual = context.eventName === 'workflow_dispatch' && !(context.payload.inputs || {}).issue;
+          let since = 0;
+          let shepherds = [];
+          if (event) {
+            const run = context.payload.workflow_run;
+            if (run.head_branch !== 'main' || !stopped.includes(run.conclusion)) {
+              core.setOutput('has_failure', 'false');
+              core.setOutput('failed_runs', '');
+              return;
+            }
+            shepherds = [{ id: run.workflow_id, path: run.path, run }];
+          } else if (manual) {
+            const passes = await github.rest.actions.listWorkflowRuns({
+              owner, repo, workflow_id: mine.split('/').pop(), event: 'workflow_dispatch', per_page: 5,
+            });
+            const last = passes.data.workflow_runs.find(run => run.id !== context.runId);
+            const day = Date.now() - 24 * 3600 * 1000;
+            since = Math.max(day, last ? Date.parse(last.created_at) : Date.now() - 3600 * 1000);
+            shepherds = (await github.paginate(github.rest.actions.listRepoWorkflows, { owner, repo }));
+          }
+          shepherds = shepherds
             .filter(workflow => workflow.path !== mine)
-            .filter(workflow => workflow.path.endsWith('.lock.yml') || workflow.path === campaign);
+            .filter(workflow => workflow.path.endsWith('.lock.yml') || [campaign, pass].includes(workflow.path));
           const failed = [];
           for (const workflow of shepherds) {
             const stops = [];
-            for (const status of ['failure', 'timed_out']) {
+            for (const status of workflow.run && workflow.path !== campaign ? [] : stopped) {
               const runs = await github.rest.actions.listWorkflowRuns({
                 owner, repo, workflow_id: workflow.id, status, branch: 'main', per_page: 50,
               });
               stops.push(...runs.data.workflow_runs);
             }
-            for (const run of stops) {
+            const candidates = workflow.run ? [workflow.run] : stops;
+            for (const run of candidates) {
+              if (run.head_branch !== 'main' || !stopped.includes(run.conclusion)) continue;
               const again = stops.some(other => other.id !== run.id && other.display_title === run.display_title);
               if (Date.parse(run.updated_at) <= since || (workflow.path === campaign && !again)) continue;
               // A reviewer who rejects a release fails its job `approve`, and nothing else: that is no stop.
-              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
-                owner, repo, run_id: run.id, filter: 'latest',
-              });
-              const broke = jobs.filter(job => ['failure', 'timed_out'].includes(job.conclusion));
-              if (broke.length && broke.every(job => job.name === 'approve')) continue;
+              if (workflow.path === release) {
+                const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+                  owner, repo, run_id: run.id, attempt_number: run.run_attempt,
+                });
+                const broke = jobs.filter(job => stopped.includes(job.conclusion));
+                if (broke.length && broke.every(job => job.name === 'approve')) continue;
+              }
               failed.push(run.id);
             }
           }
           failed.sort((one, other) => one - other);
-          core.info(`since ${new Date(since).toISOString()}: ${failed.join(', ') || 'none'}`);
+          core.info(`${context.eventName}: ${failed.join(', ') || 'none'}`);
           core.setOutput('has_failure', String(failed.length > 0));
           core.setOutput('failed_runs', failed.slice(0, 10).join(', '));
 
@@ -154,9 +186,11 @@ You are the shepherd doctor of ${{ github.repository }}, in workflow run ${{ git
 what is below and end with one report. A request, when one is given, is all you diagnose; otherwise the runs:
 
 - Request: #${{ github.event.issue.number }}${{ github.event.inputs.issue }}
-- Shepherd runs that failed since the last pass: ${{ needs.pre_activation.outputs.failed_runs }}
+- Shepherd runs that failed in this event or since the last manual sweep: ${{ needs.pre_activation.outputs.failed_runs }}
 
-A run that failed is one of the shepherd (the workflow `shepherd`, which does every playbook's work), of
+A run that failed is one of the shepherd (the workflow `shepherd`, which handles issues and routes PR requests,
+or its scheduled-check wrapper `shepherd-scheduled-check`), of
+the pull request maintenance workflow (`maintain-pull-requests`), of
 one of the timed workflows (`fortnightly-stack-upgrade`, `fortnightly-release`), which have no request, or of
 a campaign (the workflow `run-on-safe`); it failed or timed out, and a campaign is listed only once
 it has failed a second time, since a playbook runs a failed one again once. Several runs often stopped for one cause: start from the earliest, see which
@@ -214,6 +248,7 @@ is read as `harness/skills/read-validation/SKILL.md` says.
 | The request itself: a question to its owner, a goal out of reach, its own limit reached | one-off | report what its owner decides |
 | The moment: a pod lost, a queue, a quota, an outage, a flake | one-off | report, unless a check in the shepherd's files would have caught it before it cost a campaign: then that check is the fix |
 | A file of the shepherd's, which you may change (below) | durable | fix it (3) |
+| A workflow source or lock under `.github/workflows/` | durable | report the change for its owner (5) |
 | Anything else in the repository, or upstream, or Primus-SaFE | durable | report the change it needs (5) |
 
 Give the diagnosis a confidence: high, medium or low. Low is a report that says what evidence would settle
@@ -223,10 +258,10 @@ it, never a fix.
 
 You may change anything under `harness/automations/shepherd/` and `harness/tests/shepherd/`, and nothing
 else: a pull request that holds another path is refused whole. A change that loosens a check or a limit
-(a playbook's `limits`, the resource configuration in `workflows/shared/safe-mcp.md`, `campaign.py`, a workflow's permissions) says so in the pull request's first line. A
-playbook's page under `playbooks/` is read as it is and needs no compiling. You cannot compile a workflow:
-change its `.md` under `workflows/`, leave its lock in `.github/workflows/` alone, and say that
-`harness/automations/shepherd/compile_workflows.sh` has to follow.
+(a playbook's `limits`, `campaign.py`) says so in the pull request's first line. A playbook's page under
+`playbooks/` is read as it is and needs no compiling. Workflow sources, shared imports and locks are under
+`.github/workflows/`, outside your pull request's paths: report the change for its owner, including any new
+path, and that it must be compiled; do not edit them.
 
 1. Search pull requests whose body has `gh-aw-workflow-id: diagnose-stops`, and issues titled
    `[shepherd-doctor]`, for the same cause. An open one exists: add one comment there with the new stop and

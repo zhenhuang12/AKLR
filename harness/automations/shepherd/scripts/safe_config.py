@@ -1,4 +1,4 @@
-"""The shepherd's Primus-SaFE configuration, read from workflows/shared/safe-mcp.md: the origin of SaFE's
+"""The shepherd's Primus-SaFE configuration, read from .github/workflows/shared/safe-mcp.md: the origin of SaFE's
 API, from the url its frontmatter gives the primus-safe MCP server, and the pods' resources, the json
 block of its section "Resource configuration".
 

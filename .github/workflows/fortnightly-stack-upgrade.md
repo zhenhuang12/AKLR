@@ -2,8 +2,8 @@
 name: fortnightly-stack-upgrade
 description: >-
   The fortnightly stack upgrade (harness/automations/shepherd). It runs on a timer and on the upgrade pull
-  request's CI, not on a request. Each Monday that no version was released in the seven days before
-  (every second Monday, while each release is published within days), a script checks for newer SGLang and
+  request's CI. Every second Sunday at 00:00 Beijing time (two days after Friday's
+  release), a script checks for newer SGLang and
   vLLM release images and their aiter; when one is newer its agent adapts AKLR to them in full (stack.json
   and all it forces: every route and monokernel spec, the aiter provider, the baselines), opens the upgrade pull
   request as a draft and ends: the pull request's AKLR-CI is what tests the new stack. Each time that CI
@@ -14,7 +14,7 @@ description: >-
 
 on:
   schedule:
-    - cron: "0 1 * * 1"
+    - cron: "0 16 * * 6"
   workflow_run:
     workflows: [AKLR-CI]
     types: [completed]
@@ -24,7 +24,7 @@ on:
   bots: ["aklr-shepherd[bot]"]
   stale-check: false
 
-imports: [shared/agent-base.md]
+imports: [shared/agent-base.md, shared/code-lint.md]
 inlined-imports: true
 
 environment:
@@ -87,17 +87,6 @@ steps:
         fi
       fi
       chmod -R a+rX "$STATE_DIR"
-  - name: Install what code-lint checks with
-    env:
-      LINT_ENV: /tmp/gh-aw/agent/lint-env
-      PRE_COMMIT_HOME: /tmp/gh-aw/agent/lint-env/pre-commit
-    run: |
-      python3 -m venv --clear "$LINT_ENV"
-      "$LINT_ENV/bin/python" -m pip install -r requirements.txt
-      "$LINT_ENV/bin/python" -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-      "$LINT_ENV/bin/python" -m pip install pytest pyyaml
-      "$LINT_ENV/bin/pre-commit" install-hooks
-      chmod -R a+rwX "$LINT_ENV"
 
 tools:
   bash: [":*"]
@@ -256,13 +245,8 @@ Each time it finishes, a run starts from the pull request. Read the upstream sou
 versions in a clone of each release's tag under `/tmp/gh-aw/agent`.
 
 `AKLR-CI` starts with `code-lint`, which needs no GPU, and runs no GPU job when it fails. Before the pull
-request opens and before every push, run what it runs (the skill's Checks Before a Push), and open or push
-only when all of it passes. `/tmp/gh-aw/agent/lint-env/bin` holds the `python`, `pre-commit`, `ruff` and
-`pytest` for that, with what `code-lint` installs, so `aklr` imports under that `python`; the runner's own
-`python3` has none of it, and no `pip`. Put that folder first on `PATH` and set
-`PRE_COMMIT_HOME=/tmp/gh-aw/agent/lint-env/pre-commit`, where the hooks are installed. Run the tests the
-runner can with it too, and say what you could not run. A command has ten minutes; start a longer one in
-the background.
+request opens and before every push, run the skill's Checks Before a Push, and open or push only when all of
+it passes. A command has ten minutes; start a longer one in the background.
 
 ## Who instructs you
 

@@ -9,7 +9,7 @@ does once its agent has ended.
 
 provision and cancel read GitHub at GITHUB_API_URL for GITHUB_REPOSITORY with GH_TOKEN; all three read
 Primus-SaFE with SAFE_API_KEY at the origin of the primus-safe MCP server's url in the frontmatter of
---config, workflows/shared/safe-mcp.md, trusting the PEM CA chain of SHEPHERD_SAFE_CA for SaFE alone
+--config, .github/workflows/shared/safe-mcp.md, trusting the PEM CA chain of SHEPHERD_SAFE_CA for SaFE alone
 when one is given. No key, nor a runner's registration, is ever printed, and a call
 that carries a registration says only its status when it fails.
 
@@ -29,6 +29,7 @@ what SaFE refused and exits 1.
 
 cancel does every cancel_safe_workload call of the agent's output (the file GH_AW_AGENT_OUTPUT names, or
 --agent-output), each naming workload_id, run_id and attempt, one by one: one refused stops no other.
+More than 32 such calls, the job's max, are all refused before anything is read or done, staged or not.
 It acts only on the workload shepherd-<run_id>-<attempt> in an allowed workspace whose phase is Failed or
 Evicted, or Pending, never started, for more than 6 hours; only when that attempt is the latest of a run
 of run-on-safe.yml and its job execute is one no runner has taken. It cancels the run unless it has ended,
@@ -75,6 +76,7 @@ ATTEMPT = re.compile(r"[1-9][0-9]{0,9}")
 SECRET = re.compile(r"shepherd-jit-[0-9a-f]{12}(?:-[a-z0-9]{1,16})?")
 SECRETS = "/etc/secrets"
 JOB = "execute"
+MOST_CALLS = 32
 WAITS = ("queued", "waiting", "pending", "requested")
 STUCK = datetime.timedelta(hours=6)
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -440,6 +442,16 @@ def provision(args, environ):
     except Refused as error:
         print(redact(f"safe_launcher.py: refused: {error}"), file=sys.stderr)
         return 1
+    if environ.get("GITHUB_STEP_SUMMARY"):
+        link = f"{config['url']}/training/detail?id={done['workload_id']}"
+        try:
+            with open(environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                summary.write(f"SaFE pod: [{done['workload_id']}]({link})\n")
+        except OSError as error:
+            print(
+                f"safe_launcher.py: warning: could not write the step summary: {error.strerror}",
+                file=sys.stderr,
+            )
     print(json.dumps(done))
     return 0
 
@@ -577,6 +589,11 @@ def cleanup(args, environ):
 def cancel(args, environ):
     config = read_config(args.config)
     calls = agent_calls(args.agent_output, "cancel_safe_workload", environ)
+    if len(calls) > MOST_CALLS:
+        reason = f"{len(calls)} cancel_safe_workload calls, more than {MOST_CALLS}: none is done"
+        refused = [{"call": place, "reason": reason} for place in range(len(calls))]
+        print(json.dumps({"cancelled": [], "refused": refused}))
+        return 1
     staged = environ.get("GH_AW_SAFE_OUTPUTS_STAGED") == "true"
     apis = None if staged or not calls else Apis(config, environ)
     done, refused = [], []

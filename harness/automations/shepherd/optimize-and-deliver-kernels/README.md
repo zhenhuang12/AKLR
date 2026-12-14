@@ -3,14 +3,14 @@
 The kernel playbook's own code, and how a campaign runs: `campaign.py` checks what a run was dispatched
 with and fetches what campaigns returned, and `campaign/` is what a campaign runs. Of the values named here,
 `runner` is the json block of the section "Resource configuration" of
-[`workflows/shared/safe-mcp.md`](../workflows/shared/safe-mcp.md), which the launcher reads and
+[`.github/workflows/shared/safe-mcp.md`](../../../../.github/workflows/shared/safe-mcp.md), which the launcher reads and
 `campaign.py` does not; the image is `stack.json`'s
 `aiter_image`, and `limits`, `campaign`, `runtime` and `results` are the playbook's own, the `json` block of
 the section "Task configuration" in
 [`playbooks/optimize-and-deliver-kernels.md`](../playbooks/optimize-and-deliver-kernels.md).
 
 The shepherd's agent, following the playbook, starts a run of the workflow `run-on-safe`
-(`.github/workflows/run-on-safe.yml`) with gh-aw's `dispatch-workflow` tool `run_on_safe`, on `main`:
+(`.github/workflows/run-on-safe.yml`) with gh-aw's `dispatch-workflow` tool `run_on_safe`, on `main`, at most 32 a pass:
 `task` `optimize-and-deliver-kernels`, `issue`, `workspace`, optional pod sizes as strings of whole numbers,
 and `payload`, a JSON string `{"slug", "model", "targets"}` with 1 to `limits.campaigns_per_gpu.max`
 targets. The agent chooses the workspace and sizes within `runner`; the image, entry command and runner
@@ -40,10 +40,11 @@ named `shepherd-<run id>-<run attempt>`: one replica with one GPU, in the image,
 No credential is in the pod's `entryPoints`. When the secret cannot be created, no pod starts; when the
 pod cannot mount or read it, the pod may already exist but its runner does not start.
 A step that fails removes what the steps before it made. It writes `runner_label`, `workload_id` and
-`secret_id` as outputs. `execute` runs on that label, checks the inputs again and runs the campaigns.
+`secret_id` as outputs, then adds the pod's SaFE link to the step summary; a summary write failure is
+only a warning. `execute` runs on that label, checks the inputs again and runs the campaigns.
 `cleanup`, on `aklr-shepherd`, deletes the secret once `execute` has ended, however it ended.
-`wake-provisioned` starts a pass of the shepherd after `provision`, so the pass can link the pod, and
-`wake` does when the run ends; each skips when a pass already waits.
+`wake-provisioned` starts `shepherd-scheduled-check` after `provision`, so the scan can link the pod. A completed
+run on `main`, whatever its conclusion, starts another through `shepherd-scheduled-check`'s `workflow_run`.
 
 A pod runs [`run-runner.sh`](../scripts/run-runner.sh) as root: it reads the registration from
 `/etc/secrets/<secret id>/jitconfig`, makes `/etc/secrets` root's alone, downloads GitHub's runner,
@@ -54,10 +55,10 @@ A campaign whose pod is lost fails. One whose pod waits in its workspace's queue
 shepherd's pass finds the pod by its exact `displayName` in `workload_list` (its agent has no
 `workload_get`). Past 6 hours `Pending` (GPUs may be scarce for hours), or once the pod `Failed` or was
 `Evicted`, before its campaign started, the pass calls `cancel_safe_workload` (workload id, run id and
-attempt) and dispatches nothing for those targets. The cancel acts after the agent: it checks the pod's
-name and workspace, and that the attempt is the run's latest and has not started `execute`; it cancels
-the GitHub run first, and only once GitHub shows that attempt `completed` reads the pod from SaFE again
-and deletes it if it still matches. A later pass runs the targets again in another workspace only when
+attempt; at most 32 a pass) and dispatches nothing for those targets. The cancel acts after the agent: it checks the pod's
+name and workspace, and that the attempt is the run's latest and no runner took `execute`; it cancels
+the GitHub run first, then deletes the pod only when that attempt ended `cancelled`, `execute` is still
+untaken, and SaFE still shows the same pod. A later pass runs the targets again in another workspace only when
 its index is complete, has the run `completed`, and the pod is gone or its workload phase is
 `Succeeded`, `Failed`, `Stopped` or `Evicted`; an eviction in the pod's history while the workload is
 `Running` never counts. A refused or failed cancel, an attempt not yet terminal, a pod not ended, an
@@ -141,9 +142,10 @@ The job takes three files the campaign left and keeps them as the artifact `camp
 applies to), `start_from`, `head`, `changed_files`, `checks`, `validate_tail`, `stress_tail`,
 `knowledge_commit` and `report`.
 
-When the run ends, however it ends, its job `wake` starts a pass of the shepherd, unless one already
-waits. Before the agent of such a pass starts, `campaign.py results` lists the workflow's
-runs created within `results.created_within_hours`, downloads each completed run's artifact of its current attempt (`campaign-<attempt>`; an earlier
+When a run on `main` completes, however it ends, `shepherd-scheduled-check` starts a scan. Before the
+agent of such a pass starts, `campaign.py results` uses the REST API to list the workflow's
+runs created within `results.created_within_hours`, which may include many older runs. It downloads each completed run's artifact of its current attempt
+with `timeout --kill-after=10 600 gh api` (`campaign-<attempt>`; an earlier
 attempt's is never read, so a re-run that returned nothing has `failed`) and writes the
 three files, and no other member of it, into `<out>/<run id>/`, or `<out>/<run id>/<n>/` for the nth of
 several. `<out>/index.json` has `complete` and `campaigns`, which has, per run, its

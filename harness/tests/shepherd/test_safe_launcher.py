@@ -12,13 +12,15 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import yaml
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 SHEPHERD = REPOSITORY / "harness/automations/shepherd"
 SCRIPT = SHEPHERD / "scripts/safe_launcher.py"
 SAFE_CONFIG = SHEPHERD / "scripts/safe_config.py"
 RUNNER_SCRIPT = SHEPHERD / "scripts/run-runner.sh"
-CONFIG = SHEPHERD / "workflows/shared/safe-mcp.md"
+CONFIG = REPOSITORY / ".github/workflows/shared/safe-mcp.md"
+RUN_ON_SAFE = REPOSITORY / ".github/workflows/shared/run-on-safe.md"
 IMAGE = "registry.example/aiter@sha256:" + "a" * 64
 TOKEN, KEY = "ghs_github-token-value", "safe-api-key-value"
 REGISTRATION = "ZW5jb2RlZC1qaXQtY29uZmln+/=="
@@ -577,6 +579,27 @@ def test_outputs_that_cannot_be_written_remove_the_pod_and_the_runner(
     ]
 
 
+def test_a_started_pod_is_linked_in_the_step_summary(launcher, fake, capsys, tmp_path, stack):
+    summary = tmp_path / "summary.md"
+    code, said, err, _ = provision(launcher, capsys, tmp_path, stack, GITHUB_STEP_SUMMARY=str(summary))
+    assert code == 0, err
+    assert summary.read_text() == (
+        f"SaFE pod: [{said['workload_id']}]"
+        f"(https://global.primus-safe.amd.com/training/detail?id={said['workload_id']})\n"
+    )
+
+
+def test_a_summary_that_cannot_be_written_does_not_fail_or_undo_the_provision(
+    launcher, fake, capsys, tmp_path, stack
+):
+    code, said, err, output = provision(
+        launcher, capsys, tmp_path, stack, GITHUB_STEP_SUMMARY=str(tmp_path / "no/such")
+    )
+    assert code == 0 and said["workload_id"] in output
+    assert "could not write the step summary" in err
+    assert not fake.sent("DELETE")
+
+
 def test_what_could_not_be_undone_is_said(launcher, fake, capsys, tmp_path, stack):
     fake.answers[("POST", "/api/v1/workloads")] = (500, b"")
     fake.answers[("DELETE", "/actions/runners/7")] = (500, b"gone wrong")
@@ -865,6 +888,44 @@ def test_a_staged_cancel_does_nothing(launcher, fake, capsys, tmp_path):
     code, said, _ = cancel(launcher, capsys, tmp_path, [a_cancel()], GH_AW_SAFE_OUTPUTS_STAGED="true")
     assert code == 0 and said == {"cancelled": [{"staged": True, "workload_id": "w-9"}], "refused": []}
     assert fake.calls == []
+
+
+def test_the_cancel_job_runs_the_launcher_on_a_clean_verdict_with_the_calls_it_counts(launcher):
+    front = yaml.safe_load(RUN_ON_SAFE.read_text().split("---\n")[1])
+    job = front["safe-outputs"]["jobs"]["cancel-safe-workload"]
+    assert job["if"] == "needs.detection.outputs.detection_conclusion == 'success'"
+    assert job["max"] == launcher.MOST_CALLS == 32
+    required = {name for name, given in job["inputs"].items() if given.get("required")}
+    assert required == {"workload_id", "run_id", "attempt"}
+    run = " ".join(job["steps"][-1]["run"].split())
+    script, config = run.split("python3 -I ", 1)[1].split(" cancel --config ")
+    assert (REPOSITORY / script) == SCRIPT and (REPOSITORY / config) == CONFIG and CONFIG.is_file()
+
+
+@pytest.mark.parametrize("staged", ["true", ""], ids=["staged", "live"])
+def test_more_cancels_than_the_job_allows_do_nothing_at_all(launcher, fake, capsys, tmp_path, staged):
+    calls = [a_cancel(workload_id=f"w-{place}") for place in range(33)]
+    code, said, _ = cancel(launcher, capsys, tmp_path, calls, GH_AW_SAFE_OUTPUTS_STAGED=staged)
+    assert code == 1 and said["cancelled"] == [] and len(said["refused"]) == 33
+    assert all("33 cancel_safe_workload calls, more than 32" in each["reason"] for each in said["refused"])
+    assert fake.calls == []
+
+
+def test_only_cancel_calls_count_toward_the_most_the_job_allows(launcher, fake, capsys, tmp_path):
+    calls = [a_cancel(workload_id=f"w-{place}") for place in range(16)]
+    calls += [{**a_cancel(workload_id=f"x-{place}"), "type": "cancel-safe-workload"} for place in range(16)]
+    calls += [{"type": "noop", "message": "m"}, {"type": "run_on_safe", "workload_id": "w-0"}] * 8
+    code, said, _ = cancel(launcher, capsys, tmp_path, calls, GH_AW_SAFE_OUTPUTS_STAGED="true")
+    assert code == 0 and said["refused"] == [] and len(said["cancelled"]) == 32
+    assert [each["workload_id"] for each in said["cancelled"]][15:17] == ["w-15", "x-0"]
+    assert fake.calls == []
+
+
+def test_as_many_cancels_as_the_job_allows_are_each_tried(launcher, fake, capsys, tmp_path):
+    code, said, _ = cancel(launcher, capsys, tmp_path, [a_cancel()] * 32)
+    assert len(said["cancelled"]) + len(said["refused"]) == 32 and len(said["cancelled"]) >= 1
+    assert not any("more than 32" in each["reason"] for each in said["refused"])
+    assert fake.steps()[: len(ONE_CANCEL)] == ONE_CANCEL
 
 
 def test_the_launcher_runs_isolated_with_its_config_page_and_nothing_to_cancel(tmp_path):

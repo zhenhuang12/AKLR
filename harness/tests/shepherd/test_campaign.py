@@ -33,7 +33,7 @@ CONFIG = {
     },
     "results": {"created_within_hours": 72, "artifact_max_mb": 1},
 }
-RESOURCES = SHEPHERD / "workflows/shared/safe-mcp.md"
+RESOURCES = REPO / ".github/workflows/shared/safe-mcp.md"
 PLAYBOOK = SHEPHERD / "playbooks/optimize-and-deliver-kernels.md"
 TIP = "c" * 40
 TASK = "optimize-and-deliver-kernels"
@@ -58,7 +58,7 @@ def schema_text(*ms):
 
 class Fake(BaseHTTPRequestHandler):
     """GitHub's REST API for one repository, r/r: an issue, branch refs, the campaign workflow's runs and
-    their artifacts, whose zip is at a second URL that must be fetched without the token."""
+    their artifacts, whose zip only the `gh` CLI fetches."""
 
     def log_message(self, *args):
         pass
@@ -82,10 +82,6 @@ class Fake(BaseHTTPRequestHandler):
         path, query = unquote(url.path), parse_qs(url.query)
         token = self.headers.get("Authorization")
         state["calls"].append((path, query, token))
-        if path.startswith("/blob/"):
-            if token is not None:
-                return self.answer(400, {"message": "the storage takes no token"})
-            return self.answer(200, state["zips"][path.removeprefix("/blob/")])
         if token != f"Bearer {TOKEN}":
             return self.answer(401, {"message": "Bad credentials"})
         path = path.removeprefix("/repos/r/r")
@@ -123,13 +119,31 @@ class Fake(BaseHTTPRequestHandler):
                      for place, name in enumerate(state["artifacts"].get(run, []))]  # fmt: skip
             return self.page("artifacts", found, query)
         if path.startswith("/actions/artifacts/") and path.endswith("/zip"):
-            host = f"http://127.0.0.1:{self.server.server_port}"
-            return self.answer(302, b"", [("Location", f"{host}/blob/{int(path.split('/')[3]) // 1000}")])
+            if self.headers.get("User-Agent") != "fake-gh":
+                return self.answer(403, {"message": "an artifact's zip is fetched through gh"})
+            return self.answer(200, state["zips"][str(int(path.split("/")[3]) // 1000)])
         return self.answer(404, {"message": path})
 
 
+GH = """#!{python}
+import json, os, sys, urllib.request
+with open({log!r}, "a") as log:
+    log.write(json.dumps({{"argv": sys.argv[1:], "token": os.environ.get("GH_TOKEN")}}) + "\\n")
+if sys.argv[1:2] != ["api"] or len(sys.argv) != 3 or sys.argv[2].startswith("/"):
+    sys.exit("fake gh: not `gh api <path>`")
+request = urllib.request.Request(os.environ["GITHUB_API_URL"] + "/" + sys.argv[2])
+request.add_header("Authorization", "Bearer " + os.environ["GH_TOKEN"])
+request.add_header("User-Agent", "fake-gh")
+try:
+    with urllib.request.urlopen(request) as answer:
+        sys.stdout.buffer.write(answer.read())
+except urllib.error.HTTPError as error:
+    sys.exit("gh: HTTP " + str(error.code))
+"""
+
+
 @pytest.fixture
-def fake():
+def fake(tmp_path):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
     server.state = {
         "calls": [],
@@ -140,6 +154,11 @@ def fake():
         "artifacts": {},
         "zips": {},
     }
+    server.bin = tmp_path / "bin"
+    server.bin.mkdir()
+    server.gh_log = tmp_path / "gh.log"
+    (server.bin / "gh").write_text(GH.format(python=sys.executable, log=str(server.gh_log)))
+    (server.bin / "gh").chmod(0o755)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server
     server.shutdown()
@@ -197,6 +216,7 @@ def run(fake, repo, command, out, given=None, one_cpu=False):
         "GITHUB_REPOSITORY": "r/r",
         "GITHUB_RUN_ID": "77",
         "GH_TOKEN": TOKEN,
+        "PATH": f"{fake.bin}{os.pathsep}{os.environ.get('PATH', '')}",
         "SHEPHERD_INPUTS": json.dumps(inputs() if given is None else given),
     }
     # On one CPU, a launcher pins itself to it and becomes the script, which keeps the pin.
@@ -692,6 +712,33 @@ def test_results_write_what_each_completed_campaign_returned_and_index_every_run
     (query,) = [query for path, query, _ in fake.state["calls"] if path.endswith("/runs")]
     assert query["created"][0].startswith(">=20")
     assert json.loads((out / "index.json").read_text())["complete"] is True
+
+
+def test_results_fetch_each_artifacts_zip_with_gh_api_and_the_token_only_in_its_environment(
+    fake, repo, tmp_path
+):
+    fake.state["runs"] = [a_run(70), a_run(71, attempt=2)]
+    fake.state["artifacts"] = {"70": ["campaign-1"], "71": ["campaign-1", "campaign-2"]}
+    fake.state["zips"] = {"70": zipped({"result.json": "{}"}), "71": zipped({"log_tail.txt": "x\n"})}
+    assert run(fake, repo, "results", tmp_path / "out").returncode == 0
+    calls = [json.loads(line) for line in fake.gh_log.read_text().splitlines()]
+    assert sorted(call["argv"] for call in calls) == [
+        ["api", "repos/r/r/actions/artifacts/70000/zip"],
+        ["api", "repos/r/r/actions/artifacts/71001/zip"],
+    ]
+    assert all(call["token"] == TOKEN for call in calls)
+    index = json.loads((tmp_path / "out/index.json").read_text())["campaigns"]
+    assert (index["70"]["returned"], index["71"]["returned"]) == (["result.json"], ["log_tail.txt"])
+
+
+def test_an_artifact_gh_cannot_fetch_fails_its_run_alone(fake, repo, tmp_path):
+    fake.state["runs"] = [a_run(70), a_run(71)]
+    fake.state["artifacts"] = {"70": ["campaign-1"], "71": ["campaign-1"]}
+    fake.state["zips"] = {"71": zipped({"result.json": "{}"})}
+    assert run(fake, repo, "results", tmp_path / "out").returncode == 0
+    index = json.loads((tmp_path / "out/index.json").read_text())["campaigns"]
+    assert "gh api" in index["70"]["failed"] and TOKEN not in index["70"]["failed"]
+    assert (index["71"]["failed"], index["71"]["returned"]) == (None, ["result.json"])
 
 
 def test_results_read_every_page_of_jobs_and_artifacts_and_no_jobs_of_a_completed_run(fake, repo, tmp_path):

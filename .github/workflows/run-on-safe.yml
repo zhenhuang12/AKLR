@@ -85,7 +85,7 @@ jobs:
     steps:
       - name: Start from an empty workspace
         run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
@@ -107,7 +107,7 @@ jobs:
           --playbook harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md
           --out "$RUNNER_TEMP/check"
       - id: app
-        uses: actions/create-github-app-token@v3.3.0
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ vars.SHEPHERD_APP_ID }}
           private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
@@ -123,12 +123,13 @@ jobs:
           SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
         run: >-
           python3 -I harness/automations/shepherd/scripts/safe_launcher.py provision
-          --config harness/automations/shepherd/workflows/shared/safe-mcp.md --stack stack.json
+          --config .github/workflows/shared/safe-mcp.md --stack stack.json
           --runner-script harness/automations/shepherd/scripts/run-runner.sh
       - name: Remove what the check wrote
         if: always()
         run: rm -rf "$RUNNER_TEMP/check"
-  # The shepherd learns the run's pod as soon as it is started, to link it on the request.
+  # The shepherd learns the run's pod as soon as it is started, to link it on the request; shepherd-scheduled-check
+  # starts the pass again once this run ends, however it ended.
   wake-provisioned:
     needs: [provision]
     if: needs.provision.result == 'success'
@@ -138,43 +139,19 @@ jobs:
       deployment: false
     timeout-minutes: 10
     permissions: {}
-    steps: &wake
+    steps:
       - id: app
-        uses: actions/create-github-app-token@v3.3.0
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ vars.SHEPHERD_APP_ID }}
           private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-actions: write
-      - name: Start a pass of the shepherd, unless one already waits
-        uses: actions/github-script@v9.0.0
-        with:
-          github-token: ${{ steps.app.outputs.token }}
-          script: |
-            const workflow = { ...context.repo, workflow_id: 'shepherd.lock.yml' };
-            const runs = await github.rest.actions.listWorkflowRuns({ ...workflow, per_page: 30 });
-            const waits = ['queued', 'pending', 'requested', 'waiting'];
-            const every = run => (run.display_title || '').trim() === 'shepherd';
-            // GitHub can report queued between jobs, after the agent has already read the campaign index.
-            const unstarted = async run => {
-              try {
-                const { data } = await github.rest.actions.listJobsForWorkflowRun({
-                  ...context.repo, run_id: run.id, filter: 'latest', per_page: 100,
-                });
-                return data.jobs.every(job => job.name === 'pre_activation' && waits.includes(job.status));
-              } catch (error) {
-                core.info(`jobs of run ${run.id} unread: ${error.message}`);
-                return false;
-              }
-            };
-            for (const run of runs.data.workflow_runs) {
-              if (waits.includes(run.status) && every(run) && await unstarted(run)) {
-                core.info(`pass ${run.id} over every request has not begun; it reads this campaign too`);
-                return;
-              }
-            }
-            await github.rest.actions.createWorkflowDispatch({ ...workflow, ref: 'main' });
+      - name: Start a pass of the shepherd
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: gh workflow run shepherd-scheduled-check.yml --repo "$GITHUB_REPOSITORY" --ref main
   # The campaign runs on the one runner its attempt's provision registered. A rerun of it alone has the
   # last attempt's runner, which is gone, and a provision that gave no label has none: either fails at
   # once, on a hosted runner, and says what to do.
@@ -195,7 +172,7 @@ jobs:
         run: |
           echo "::error::this attempt has no runner of its own: Re-run all jobs"
           exit 1
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
@@ -274,7 +251,7 @@ jobs:
           exit "$code"
       - name: Keep what the campaign returned
         if: always()
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: campaign-${{ github.run_attempt }}
           path: ${{ runner.temp }}/campaign/out/
@@ -295,7 +272,7 @@ jobs:
     steps:
       - name: Start from an empty workspace
         run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
@@ -306,15 +283,4 @@ jobs:
           SECRET_ID: ${{ needs.provision.outputs.secret_id }}
         run: >-
           python3 -I harness/automations/shepherd/scripts/safe_launcher.py cleanup
-          --config harness/automations/shepherd/workflows/shared/safe-mcp.md
-  # And again when the campaign ends, or the run fails before it starts.
-  wake:
-    needs: [provision, execute]
-    if: always()
-    runs-on: aklr-shepherd
-    environment:
-      name: shepherd
-      deployment: false
-    timeout-minutes: 10
-    permissions: {}
-    steps: *wake
+          --config .github/workflows/shared/safe-mcp.md
