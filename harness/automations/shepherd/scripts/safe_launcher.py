@@ -42,6 +42,17 @@ run whose cancel GitHub has accepted but not yet done is refused, its workload k
 again and deletes it. It prints one line of JSON, what it did and what it refused, and exits 1 when it
 refused anything.
 
+publish-track puts the run's and the pod's links, `[<run id>](<url>) · [pod](<url>)`, in the Track cell of
+each target of CAMPAIGN_PAYLOAD (the run's input payload) in the shepherd's progress comment, and turns
+its Status `planned` into `queued`. A target's row is the one row of a table with a Track column whose first
+cell's first code span is the target's schema path, or a suffix of it after a `/`. When a path begins more
+than one row, each must carry the code span `run:<payload slug>`, and only rows with this payload's tag are
+its own; a payload's targets of one schema need as many rows. It writes over only a
+Track that is empty, `—`, this run's, or that of a target still `planned` or `reworking`; it removes the
+Track line that an earlier version appended after the table for this same attempt. A target with no such
+row, rows that do not match its count or are untagged, a row that names two targets, or a Track of
+another run edits nothing and exits 1.
+
 Each exits 2 when its configuration or environment is wrong, having done nothing.
 """
 
@@ -89,6 +100,13 @@ REACTION_MARKER = "<!-- gh-aw-comment-type: reaction -->"
 APP_SLUG_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 COMMENT_PAGE_SIZE = 100
 MAX_COMMENT_LENGTH = 65536
+SCHEMA_PATH_PATTERN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*\.json")
+CAMPAIGN_SLUG_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+TABLE_CELL_SEPARATOR = re.compile(r"(?<!\\)\|")
+TABLE_DELIMITER_CELL = re.compile(r"\s*:?-+:?\s*")
+CODE_SPAN = re.compile(r"`([^`]+)`")
+EMPTY_TRACKS = ("", "—", "-")
+RELAUNCHED_STATUSES = ("planned", "reworking")
 REPOSITORY_PATTERN = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 REDACTED_VALUES = set()
 
@@ -216,7 +234,11 @@ def track_line(environ, safe_origin, run_id, workload_id):
     server = environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
     run_url = f"{server}/{environ['GITHUB_REPOSITORY']}/actions/runs/{run_id}"
     pod_url = f"{safe_origin}/training/detail?id={workload_id}"
-    return f"Track: [{run_id}]({run_url}) · [pod]({pod_url})", run_url, pod_url
+    return f"Track: {track_links(run_id, run_url, pod_url)}", run_url, pod_url
+
+
+def track_links(run_id, run_url, pod_url):
+    return f"[{run_id}]({run_url}) · [pod]({pod_url})"
 
 
 def parse_integral_value(value):
@@ -671,9 +693,104 @@ def find_progress_comment(apis, issue, bot_login):
         page += 1
 
 
+def campaign_schemas(environ):
+    """The slug of CAMPAIGN_PAYLOAD and the schema path of each of its targets, in order."""
+    try:
+        payload = json.loads(environ.get("CAMPAIGN_PAYLOAD", ""))
+    except json.JSONDecodeError as error:
+        raise ValueError(f"CAMPAIGN_PAYLOAD is not JSON: {error}") from None
+    targets = payload.get("targets") if isinstance(payload, dict) else None
+    if not isinstance(targets, list) or not targets:
+        raise ValueError("CAMPAIGN_PAYLOAD has no targets")
+    slug = payload.get("slug")
+    if not isinstance(slug, str) or not CAMPAIGN_SLUG_PATTERN.fullmatch(slug):
+        raise ValueError("CAMPAIGN_PAYLOAD has no slug")
+    schemas = []
+    for target in targets:
+        schema = target.get("schema") if isinstance(target, dict) else None
+        if not isinstance(schema, str) or not SCHEMA_PATH_PATTERN.fullmatch(schema):
+            raise ValueError(f"CAMPAIGN_PAYLOAD target {target!r} has no schema path")
+        schemas.append(schema)
+    return slug, schemas
+
+
+def table_cells(line):
+    """The cells of a Markdown table row between its outer pipes, or None for a line that is no row."""
+    stripped = line.strip()
+    if len(stripped) < 2 or not stripped.startswith("|") or not stripped.endswith("|"):
+        return None
+    return TABLE_CELL_SEPARATOR.split(line[line.index("|") + 1 : line.rindex("|")])
+
+
+def track_rows(lines):
+    """(line index, cells, Track column, Status column or None) of each body row of a table with a Track
+    column."""
+    rows, header, columns = [], None, None
+    for index, line in enumerate(lines):
+        cells = table_cells(line)
+        if cells is None:
+            header = columns = None
+        elif columns is not None:
+            if columns and len(cells) == len(header):
+                rows.append((index, cells, *columns))
+        elif (
+            header is not None
+            and len(cells) == len(header)
+            and all(TABLE_DELIMITER_CELL.fullmatch(cell) for cell in cells)
+        ):
+            names = [cell.strip() for cell in header]
+            status = names.index("Status") if "Status" in names else None
+            columns = (names.index("Track"), status) if "Track" in names else ()
+        else:
+            header = cells
+    return rows
+
+
+def place_track_links(body, slug, schemas, links, run_url, legacy_block):
+    """The comment's body with the links in the Track cell of each target's row."""
+    lines = body.split("\n")
+    rows_by_schema = {schema: [] for schema in schemas}
+    unique_schemas = list(rows_by_schema)
+    for row in track_rows(lines):
+        codes = CODE_SPAN.findall(row[1][0])
+        path = codes[0] if codes else None
+        tag = next((code for code in codes[1:] if code.startswith("run:")), None)
+        named = [
+            schema for schema in unique_schemas if path and (schema == path or schema.endswith(f"/{path}"))
+        ]
+        if len(named) > 1:
+            raise SafeRequestError(f"the row of `{path}` names {len(named)} targets of the campaign")
+        for schema in named:
+            rows_by_schema[schema].append((row, tag))
+    edits = []
+    for schema, rows in rows_by_schema.items():
+        if len(rows) > 1 and any(tag is None for _, tag in rows):
+            raise SafeRequestError(f"{schema} begins {len(rows)} rows, some untagged by `run:<slug>`")
+        own = [row for row, tag in rows if tag in (None, f"run:{slug}")]
+        if len(own) != schemas.count(schema):
+            raise SafeRequestError(
+                f"the progress comment has {len(own) or 'no'} rows for {schema}, not {schemas.count(schema)}"
+            )
+        edits.extend((schema, row) for row in own)
+    for schema, (index, cells, track, status) in edits:
+        state = cells[status].strip() if status is not None else ""
+        current = cells[track].strip()
+        if not (current in EMPTY_TRACKS or f"({run_url})" in current or state in RELAUNCHED_STATUSES):
+            raise SafeRequestError(f"the Track of {schema} is another run's: {current}")
+        cells[track] = f" {links} "
+        if state == "planned":
+            cells[status] = cells[status].replace("planned", "queued")
+        line = lines[index]
+        lines[index] = f"{line[: line.index('|')]}|{'|'.join(cells)}|{line[line.rindex('|') + 1 :]}"
+    edited = "\n".join(lines)
+    return edited.removesuffix(f"\n\n{legacy_block}")
+
+
 def publish_track(args, environ):
     safe_origin = safe_config.safe_origin(args.config)
-    require_env_vars(environ, "ISSUE", "WORKLOAD_ID", "PROVISION_ATTEMPT", "GITHUB_RUN_ID", "APP_SLUG")
+    require_env_vars(
+        environ, "ISSUE", "WORKLOAD_ID", "PROVISION_ATTEMPT", "GITHUB_RUN_ID", "APP_SLUG", "CAMPAIGN_PAYLOAD"
+    )
     issue, workload_id = environ["ISSUE"], environ["WORKLOAD_ID"]
     run_id, attempt, slug = environ["GITHUB_RUN_ID"], environ["PROVISION_ATTEMPT"], environ["APP_SLUG"]
     if not ISSUE_PATTERN.fullmatch(issue):
@@ -684,17 +801,19 @@ def publish_track(args, environ):
         raise ValueError("GITHUB_RUN_ID or PROVISION_ATTEMPT is not a whole number of at least 1")
     if not APP_SLUG_PATTERN.fullmatch(slug):
         raise ValueError("APP_SLUG is not a GitHub App's slug")
+    campaign_slug, schemas = campaign_schemas(environ)
     apis = GitHubAndSafeClient({}, environ, enable_safe=False)
     line, run_url, pod_url = track_line(environ, safe_origin, run_id, workload_id)
-    block_marker = f"<!-- aklr-shepherd-track: {run_id}-{attempt} -->"
+    legacy_block = f"<!-- aklr-shepherd-track: {run_id}-{attempt} -->\n{line}"
     try:
         comment = find_progress_comment(apis, issue, f"{slug}[bot]")
         if comment is None:
             raise SafeRequestError(f"issue {issue} has no progress comment of {slug}[bot]")
         body = comment["body"]
+        links = track_links(run_id, run_url, pod_url)
+        edited = place_track_links(body, campaign_slug, schemas, links, run_url, legacy_block)
         result = {"issue": int(issue), "comment_id": comment["id"], "track": "present"}
-        if block_marker not in body and not (f"({run_url})" in body and f"({pod_url})" in body):
-            edited = f"{body}\n\n{block_marker}\n{line}"
+        if edited != body:
             if len(edited) > MAX_COMMENT_LENGTH:
                 raise SafeRequestError(f"comment {comment['id']} would be longer than {MAX_COMMENT_LENGTH}")
             apis.github("PATCH", f"/issues/comments/{comment['id']}", {"body": edited})

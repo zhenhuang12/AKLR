@@ -682,10 +682,19 @@ def test_the_shepherd_is_the_members_entry_and_the_one_agent_of_a_request():
         "the label's and the comment's `output_id`s",
         "Never put a `run_on_safe` `output_id` in any `depends-on`",
         "A campaign this pass will dispatch is `planned`, with `—` in `Track`",
+        "the first cell of every row is the target's exact `schema` path in backticks",
+        "in the `Kernel` table of a later round too",
+        "Every target of every run this pass dispatches has its own row",
+        "each of them has `run:<slug>` in its own backticks after the path",
+        "the `slug` of the payload of the run that carries its target",
+        "the rows of one run have the same tag, and the rows of different runs different tags",
+        "keep each row's `Track` links as they are",
         "When the request's progress comment is missing, restore it",
     ):
         assert rule in kernels, rule
     assert "has `queued` and `—`" not in kernels and "that label's `output_id` in `depends-on`" not in kernels
+    assert "Track: [<run id>]" not in kernels and "aklr-shepherd-track" not in kernels
+    assert "Two targets of one schema never go into different runs" not in kernels
     assert "From `shepherd`, on a pass a label started. Always" in prompt
     assert "Remove trigger label" not in (WORKFLOWS_DIR / f"{AGENT}.lock.yml").read_text()
     assert '\\"max_links\\":256' in (WORKFLOWS_DIR / f"{AGENT}.lock.yml").read_text()
@@ -932,8 +941,8 @@ def test_the_kernel_playbook_starts_campaigns_and_delivers_through_the_shepherds
     assert "`workload_name` (`shepherd-<run id>-<attempt>`)" in prompt and "ambiguous match" in prompt
     assert "`displayName` is exactly the run's `workload_name`" in prompt
     track = "[pod](https://global.primus-safe.amd.com/training/detail?id=<workload id>)"
-    assert (
-        track in prompt and "rewrites the comment with the links, even\nwhen nothing else changed" in prompt
+    assert track in prompt and "rewrites the comment with them, even when nothing else changed" in " ".join(
+        prompt.split()
     )
     assert "never write a placeholder" in prompt and "actions/workflows/" not in prompt
     # The agent chooses each pod from what SaFE shows, and clears the pods that never ran.
@@ -1360,7 +1369,7 @@ def test_a_run_on_safe_links_its_pod_itself_and_starts_no_pass():
     )
     assert "gh workflow run" not in text and "shepherd-scheduled-check" not in text
     environment = {"name": "shepherd", "deployment": False}
-    # No pass comes when a pod starts, so the run appends its links to the request's one comment itself, in
+    # No pass comes when a pod starts, so the run puts its links in its targets' rows itself, in
     # the shepherd's own group, so that no pass rewrites the comment while it does.
     track = jobs["publish-track"]
     assert track["needs"] == ["provision"]
@@ -1374,6 +1383,7 @@ def test_a_run_on_safe_links_its_pod_itself_and_starts_no_pass():
     assert {key for key in steps["app"]["with"] if key.startswith("permission-")} == {"permission-issues"}
     add = steps["Add the Track links to the progress comment"]
     assert add["env"]["GH_TOKEN"] == "${{ steps.app.outputs.token }}"
+    assert add["env"]["CAMPAIGN_PAYLOAD"] == "${{ inputs.payload }}"
     assert add["env"]["WORKLOAD_ID"] == "${{ needs.provision.outputs.workload_id }}"
     assert add["env"]["PROVISION_ATTEMPT"] == "${{ needs.provision.outputs.attempt }}"
     assert "safe_launcher.py publish-track" in add["run"] and "${{" not in add["run"]

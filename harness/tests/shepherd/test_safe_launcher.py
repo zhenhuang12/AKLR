@@ -322,19 +322,53 @@ def test_provision_registers_runner_and_starts_pod(launcher, fake, capsys, tmp_p
 
 
 CALLER_MARKER = "<!-- gh-aw-workflow-call-id: r/r/shepherd -->"
-TRACK_BLOCK = (
-    f"<!-- aklr-shepherd-track: {RUN_ID}-2 -->\n"
-    f"Track: [{RUN_ID}]({SERVER}/r/r/actions/runs/{RUN_ID}) · "
-    "[pod](https://global.primus-safe.amd.com/training/detail?id=w-1)"
+SCHEMA = "aklr/plugins/aiter/provider/gemm/impls/flydsl/gemm_n256_k6144/3c141b55f849fbfe.json"
+SIBLING = "aklr/plugins/aiter/provider/gemm/impls/flydsl/gemm_n512_k7168/0123456789abcdef.json"
+RUN_URL = f"{SERVER}/r/r/actions/runs/{RUN_ID}"
+POD_URL = "https://global.primus-safe.amd.com/training/detail?id=w-1"
+LINKS = f"[{RUN_ID}]({RUN_URL}) · [pod]({POD_URL})"
+TRACK_BLOCK = f"<!-- aklr-shepherd-track: {RUN_ID}-2 -->\nTrack: {LINKS}"
+OTHER_LINKS = (
+    f"[987654321]({SERVER}/r/r/actions/runs/987654321) · "
+    "[pod](https://global.primus-safe.amd.com/training/detail?id=w-9)"
+)
+METADATA = (
+    f'{CALLER_MARKER}\n\n<!-- gh-aw-execution: {{"version":1,"run_id":"49232157658","run_attempt":"1"}} -->'
 )
 
 
-def a_comment(comment_id, body=f"Working.\n\n{CALLER_MARKER}", login="aklr-shepherd[bot]", kind="Bot"):
-    return {"id": comment_id, "body": body, "user": {"login": login, "type": kind}}
+def a_row(target=f"`{SCHEMA}` (m=6)", status="planned", track="—"):
+    return f"| {target} | 1.10x over aiter | 1 campaign, 1.5 h | {status} | {track} |"
+
+
+def a_body(*rows, after=""):
+    rows = rows or (a_row(),)
+    table = "\n".join(
+        ["| Target | Gate | Budget | Status | Track |", "| --- | --- | --- | --- | --- |", *rows]
+    )
+    return f"`optimize-and-deliver-kernels` started 1 campaign on 1 GPU.\n\n{table}\n\n{METADATA}{after}"
+
+
+def a_comment(comment_id, body=None, login="aklr-shepherd[bot]", kind="Bot"):
+    return {
+        "id": comment_id,
+        "body": a_body() if body is None else body,
+        "user": {"login": login, "type": kind},
+    }
+
+
+def a_payload(*schemas, slug="gemm"):
+    return json.dumps({"slug": slug, "targets": [{"schema": schema} for schema in schemas or (SCHEMA,)]})
 
 
 def publish_track(launcher, capsys, tmp_path, **env):
-    track = {"ISSUE": "5", "WORKLOAD_ID": "w-1", "PROVISION_ATTEMPT": "2", "APP_SLUG": "aklr-shepherd"}
+    track = {
+        "ISSUE": "5",
+        "WORKLOAD_ID": "w-1",
+        "PROVISION_ATTEMPT": "2",
+        "APP_SLUG": "aklr-shepherd",
+        "CAMPAIGN_PAYLOAD": a_payload(),
+    }
     environ = environment(**{**track, **env})
     code = launcher.main(["publish-track", "--config", str(a_config(tmp_path))], environ)
     printed = capsys.readouterr()
@@ -342,7 +376,9 @@ def publish_track(launcher, capsys, tmp_path, **env):
     return code, json.loads(printed.out) if printed.out.strip() else None, printed.err
 
 
-def test_the_track_links_join_the_shepherds_own_progress_comment(launcher, fake, capsys, tmp_path):
+def test_the_track_links_go_into_the_targets_cell_of_the_shepherds_own_progress_comment(
+    launcher, fake, capsys, tmp_path
+):
     fake.comments = [
         a_comment(1),
         a_comment(2, login="someone", kind="User"),
@@ -357,9 +393,148 @@ def test_the_track_links_join_the_shepherds_own_progress_comment(launcher, fake,
     assert response_json == {"issue": 5, "comment_id": 5, "track": "added"}
     (edited,) = fake.sent("PATCH")
     assert edited["url"] == f"{GITHUB}/repos/r/r/issues/comments/5"
-    assert edited["body"] == {"body": f"Working.\n\n{CALLER_MARKER}\n\n{TRACK_BLOCK}"}
+    assert edited["body"] == {"body": a_body(a_row(status="queued", track=LINKS))}
     assert edited["headers"]["Authorization"] == f"Bearer {TOKEN}"
     assert not fake.sent("GET", "/api/v1") and not fake.sent("POST")
+
+
+def test_the_links_appended_after_the_table_for_this_attempt_move_into_its_cell(
+    launcher, fake, capsys, tmp_path
+):
+    fake.comments = [a_comment(1, body=a_body(after=f"\n\n{TRACK_BLOCK}"))]
+    code, response_json, err = publish_track(launcher, capsys, tmp_path)
+    assert code == 0 and response_json["track"] == "added", err
+    assert fake.comments[0]["body"] == a_body(a_row(status="queued", track=LINKS))
+
+
+def test_links_appended_for_another_attempt_are_kept(launcher, fake, capsys, tmp_path):
+    other = TRACK_BLOCK.replace(f"{RUN_ID}-2", f"{RUN_ID}-1")
+    fake.comments = [a_comment(1, body=a_body(after=f"\n\n{other}"))]
+    code, _, err = publish_track(launcher, capsys, tmp_path)
+    assert code == 0, err
+    assert fake.comments[0]["body"] == a_body(a_row(status="queued", track=LINKS), after=f"\n\n{other}")
+
+
+@pytest.mark.parametrize(
+    ("payload", "rows", "expected"),
+    [
+        (
+            a_payload(SCHEMA),
+            [a_row(), a_row(f"`{SIBLING}`")],
+            [a_row(status="queued", track=LINKS), a_row(f"`{SIBLING}`")],
+        ),
+        (
+            a_payload(SCHEMA, SIBLING),
+            [a_row(), a_row(f"`{SIBLING}`", status="reworking", track=OTHER_LINKS)],
+            [a_row(status="queued", track=LINKS), a_row(f"`{SIBLING}`", status="reworking", track=LINKS)],
+        ),
+        (
+            a_payload(SCHEMA),
+            [
+                a_row("`gemm_n256_k6144/3c141b55f849fbfe.json` (m=6)"),
+                a_row("`gemm_n512_k7168/0123456789abcdef.json`"),
+            ],
+            [
+                a_row("`gemm_n256_k6144/3c141b55f849fbfe.json` (m=6)", status="queued", track=LINKS),
+                a_row("`gemm_n512_k7168/0123456789abcdef.json`"),
+            ],
+        ),
+        (
+            a_payload(SCHEMA),
+            [a_row(status="planned", track=OTHER_LINKS)],
+            [a_row(status="queued", track=LINKS)],
+        ),
+        (
+            a_payload(SCHEMA),
+            [a_row(status="running", track=LINKS.replace("id=w-1", "id=w-0"))],
+            [a_row(status="running", track=LINKS)],
+        ),
+        (
+            a_payload(SCHEMA, SCHEMA),
+            [a_row(f"`{SCHEMA}` `run:gemm` (m=6)"), a_row(f"`{SCHEMA}` `run:gemm` (m=4096)")],
+            [
+                a_row(f"`{SCHEMA}` `run:gemm` (m=6)", status="queued", track=LINKS),
+                a_row(f"`{SCHEMA}` `run:gemm` (m=4096)", status="queued", track=LINKS),
+            ],
+        ),
+        (
+            a_payload(SCHEMA, slug="gemm-large"),
+            [a_row(f"`{SCHEMA}` `run:gemm` (m=6)"), a_row(f"`{SCHEMA}` `run:gemm-large` (m=4096)")],
+            [
+                a_row(f"`{SCHEMA}` `run:gemm` (m=6)"),
+                a_row(f"`{SCHEMA}` `run:gemm-large` (m=4096)", "queued", LINKS),
+            ],
+        ),
+    ],
+    ids=[
+        "sibling-untouched",
+        "grouped-rows",
+        "suffix",
+        "previous-run",
+        "same-run-retry",
+        "regimes-in-one-pod",
+        "regimes-in-two-pods",
+    ],
+)
+def test_the_links_go_into_each_row_of_the_campaigns_targets_alone(
+    launcher, fake, capsys, tmp_path, payload, rows, expected
+):
+    fake.comments = [a_comment(1, body=a_body(*rows))]
+    code, response_json, err = publish_track(launcher, capsys, tmp_path, CAMPAIGN_PAYLOAD=payload)
+    assert code == 0 and response_json["track"] == "added", err
+    assert fake.comments[0]["body"] == a_body(*expected)
+
+
+def test_track_links_already_in_their_cell_are_not_written_again(launcher, fake, capsys, tmp_path):
+    fake.comments = [a_comment(1, body=a_body(a_row(status="running", track=LINKS)))]
+    code, response_json, err = publish_track(launcher, capsys, tmp_path)
+    assert code == 0 and response_json == {"issue": 5, "comment_id": 1, "track": "present"}, err
+    assert not fake.sent("PATCH")
+
+
+@pytest.mark.parametrize(
+    ("rows", "payload", "reason"),
+    [
+        ([a_row(f"`{SIBLING}`")], a_payload(), "no row"),
+        ([a_row(), a_row()], a_payload(), "untagged"),
+        ([a_row(status="running", track=OTHER_LINKS)], a_payload(), "another run"),
+        (
+            [a_row(), a_row(f"`{SIBLING}`", status="passed", track=OTHER_LINKS)],
+            a_payload(SCHEMA, SIBLING),
+            "another run",
+        ),
+        (
+            [a_row("`gemm_n256_k6144/3c141b55f849fbfe.json`")],
+            a_payload(SCHEMA, SCHEMA.replace("/aiter/", "/vllm/")),
+            "2 targets",
+        ),
+        ([a_row(), a_row("`gemm_n256_k6144/3c141b55f849fbfe.json`")], a_payload(), "untagged"),
+        ([a_row("`n256_k6144/3c141b55f849fbfe.json`")], a_payload(), "no row"),
+        ([a_row(f"`{SCHEMA}` `run:gemm`"), a_row()], a_payload(), "untagged"),
+        ([a_row(f"`{SCHEMA}` `run:gemm`")], a_payload(SCHEMA, SCHEMA), "1 rows for"),
+        ([a_row(f"`{SCHEMA}` `run:other`"), a_row(f"`{SCHEMA}` `run:gemm-2`")], a_payload(), "no row"),
+    ],
+    ids=[
+        "missing",
+        "duplicate",
+        "live-run",
+        "one-of-two",
+        "ambiguous-suffix",
+        "exact-and-suffix",
+        "partial-name",
+        "tagged-and-untagged",
+        "fewer-rows-than-targets",
+        "other-runs-tags",
+    ],
+)
+def test_a_target_whose_cell_is_not_certain_writes_nothing(
+    launcher, fake, capsys, tmp_path, rows, payload, reason
+):
+    fake.comments = [a_comment(1, body=a_body(*rows, after=f"\n\n{TRACK_BLOCK}"))]
+    code, response_json, err = publish_track(launcher, capsys, tmp_path, CAMPAIGN_PAYLOAD=payload)
+    assert code == 1 and response_json is None
+    assert err.startswith("safe_launcher.py: refused: ") and reason in err
+    assert not fake.sent("PATCH")
 
 
 def test_the_progress_comment_is_found_on_any_page(launcher, fake, capsys, tmp_path):
@@ -368,22 +543,6 @@ def test_the_progress_comment_is_found_on_any_page(launcher, fake, capsys, tmp_p
     assert code == 0 and response_json["comment_id"] == 101, err
     pages = [parse_qs(urlsplit(call["url"]).query) for call in fake.sent("GET", "/comments")]
     assert pages == [{"per_page": ["100"], "page": ["1"]}, {"per_page": ["100"], "page": ["2"]}]
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        f"Working.\n{CALLER_MARKER}\n\n{TRACK_BLOCK}",
-        f"| t | [{RUN_ID}]({SERVER}/r/r/actions/runs/{RUN_ID}) · "
-        f"[pod](https://global.primus-safe.amd.com/training/detail?id=w-1) |\n{CALLER_MARKER}",
-    ],
-    ids=["ours", "the-agents"],
-)
-def test_track_links_already_in_the_comment_are_not_added_again(launcher, fake, capsys, tmp_path, body):
-    fake.comments = [a_comment(1, body=body)]
-    code, response_json, err = publish_track(launcher, capsys, tmp_path)
-    assert code == 0 and response_json == {"issue": 5, "comment_id": 1, "track": "present"}, err
-    assert not fake.sent("PATCH")
 
 
 def test_without_a_progress_comment_nothing_is_written_and_the_job_fails(launcher, fake, capsys, tmp_path):
@@ -411,8 +570,26 @@ def test_a_track_edit_github_refuses_is_said(launcher, fake, capsys, tmp_path):
         {"APP_SLUG": "aklr shepherd"},
         {"APP_SLUG": ""},
         {"GH_TOKEN": ""},
+        {"CAMPAIGN_PAYLOAD": ""},
+        {"CAMPAIGN_PAYLOAD": "{"},
+        {"CAMPAIGN_PAYLOAD": json.dumps({"targets": []})},
+        {"CAMPAIGN_PAYLOAD": json.dumps({"slug": "s", "targets": [{"schema": "a`b.json"}]})},
+        {"CAMPAIGN_PAYLOAD": json.dumps({"slug": "S`", "targets": [{"schema": f"{SCHEMA}"}]})},
     ],
-    ids=["issue", "issue-newline", "workload", "attempt", "slug", "no-slug", "no-token"],
+    ids=[
+        "issue",
+        "issue-newline",
+        "workload",
+        "attempt",
+        "slug",
+        "no-slug",
+        "no-token",
+        "no-payload",
+        "payload-json",
+        "no-targets",
+        "schema",
+        "payload-slug",
+    ],
 )
 def test_track_links_with_a_wrong_environment_write_nothing(launcher, fake, capsys, tmp_path, env):
     code, response_json, err = publish_track(launcher, capsys, tmp_path, **env)

@@ -108,8 +108,8 @@ workflow.
    launch, `provision` adds the pod's SaFE link to its Actions step summary; that best-effort write never fails
    the job, and `provision` writes nothing to the issue.
    Its job `execute` runs on that label alone, and its job `cleanup` deletes the secret however the run
-   ends. `run-on-safe`'s job `publish-track` appends the run's and the pod's links to the request's comment;
-   the next pass matches the run and its pod exactly and moves both links into the comment's table.
+   ends. `run-on-safe`'s job `publish-track` puts the run's and the pod's links in the `planned` rows of the
+   run's targets in the request's comment and marks them `queued`; later passes keep those links.
    A pod `Pending` for more than 6 hours, or `Failed` or `Evicted` before its campaign started, is
    cancelled by one pass and its targets run again only on a later pass that sees the run cancelled before its campaign began and the pod gone or ended.
    [`optimize-and-deliver-kernels/README.md`](optimize-and-deliver-kernels/README.md) says how.
@@ -145,7 +145,8 @@ GitHub holds the one queue deadline a run has.
 
 1. Once SaFE has taken a run's pod, `provision`'s launcher dispatches `shepherd-wake.yml` on `main` with the
    inputs `run_id` and `run_attempt` (strings), with the token that registered the runner, which also has
-   `Actions` write. `publish-track` then adds the run's and the pod's links to the request's comment.
+   `Actions` write. `publish-track` then puts the run's and the pod's links in its targets' rows of the
+   request's comment.
 2. A dispatched wake's job `queue_timeout` is in the environment `shepherd-queue-timeout`, whose 360-minute
    wait timer holds it before any runner takes it (`deployment: false`, so it leaves no deployment record).
    No runner, service or agent waits meanwhile. The run's end (`workflow_run` completed) starts another
@@ -247,7 +248,7 @@ times out on `main` starts the doctor.
 | [`scripts/safe_config.py`](scripts/safe_config.py), [`scripts/safe_launcher.py`](scripts/safe_launcher.py), [`scripts/start_jit_runner.sh`](scripts/start_jit_runner.sh) | `safe_config.py` names the pod sizes (`RESOURCE_FIELDS`) and reads the resource configuration; only its `safe_origin` parses the frontmatter, with PyYAML imported there, so `campaign.py` and the pods need no PyYAML. `run-on-safe`'s job `provision` runs the launcher to check the call, register a one-time runner, store its secret and start its pod, undoing each step when a later one fails; its job `cleanup` runs it to delete the secret; the safe-output job `cancel-safe-workload` runs it to delete the exact pod of a run attempt; `start_jit_runner.sh` is what the pod runs. |
 | [`playbooks/`](playbooks) | Each agent reads its task instructions from `main`. The kernel playbook also defines campaign limits under `## Task configuration`. [`example.md`](playbooks/example.md) is a template for issue playbooks. |
 | [`optimize-and-deliver-kernels/`](optimize-and-deliver-kernels) | The kernel playbook's own code, and its `README.md` on how a campaign runs and what it returns: `campaign.py` (checks a campaign, fetches what campaigns returned) and `campaign/` (what a campaign runs, with its agent's prompt `campaign.md`). |
-| [`.github/workflows/run-on-safe.yml`](../../../.github/workflows/run-on-safe.yml) | The campaign's workflow, written by hand: it has no agent of gh-aw's. `provision` checks the call and starts the pod, `execute` runs the campaigns on its one-time runner, `cleanup` deletes the runner's secret, and `publish-track` adds the run's and the pod's links to the request's comment. `provision` dispatches the run's queue deadline to `shepherd-wake` and links a started pod in its step summary; `shepherd-wake` also handles completion. |
+| [`.github/workflows/run-on-safe.yml`](../../../.github/workflows/run-on-safe.yml) | The campaign's workflow, written by hand: it has no agent of gh-aw's. `provision` checks the call and starts the pod, `execute` runs the campaigns on its one-time runner, `cleanup` deletes the runner's secret, and `publish-track` puts the run's and the pod's links in its targets' rows of the request's comment. `provision` dispatches the run's queue deadline to `shepherd-wake` and links a started pod in its step summary; `shepherd-wake` also handles completion. |
 | [`.github/workflows/shared/run-on-safe.md`](../../../.github/workflows/shared/run-on-safe.md) | Grants the issue agent the `run_on_safe` and `cancel_safe_workload` tools, each at most 32 calls a pass. The kernel playbook decides when to use them and how to choose a workspace. |
 | [`scripts/pr_maintenance.py`](scripts/pr_maintenance.py) | Checks the requester and the pull request for `shepherd` and `maintain-pull-requests`. Maintenance and stack upgrades share the checks in `.github/workflows/shared/code-lint.md`. |
 | [`scripts/release.py`](scripts/release.py) | What the two fortnightly workflows run without a model: which phase a run is in, the build, the draft, the report, the publishing. |

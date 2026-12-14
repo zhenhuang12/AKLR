@@ -43,7 +43,8 @@ A step that fails removes what the steps before it made. It writes `runner_label
 `secret_id` as outputs, then adds the pod's SaFE link to the step summary; a summary write failure is
 only a warning. `execute` runs on that label, checks the inputs again and runs the campaigns.
 `cleanup`, on `aklr-shepherd`, deletes the secret once `execute` has ended, however it ended.
-`publish-track` adds the run's and the pod's links to the request's comment after `provision`. Once SaFE has
+`publish-track` puts the run's and the pod's links in its targets' `planned` rows of the request's comment
+after `provision`, and marks those rows `queued`. Once SaFE has
 taken the pod, `provision` also dispatches `shepherd-wake` with the run's id and attempt, its queue deadline,
 which waits 6 hours on the environment `shepherd-queue-timeout`. A completed run on `main`, whatever its
 conclusion, starts a wake at once through `shepherd-wake`'s `workflow_run`.

@@ -132,8 +132,9 @@ jobs:
       - name: Clean up campaign validation files
         if: always()
         run: rm -rf "$RUNNER_TEMP/check"
-  # No pass comes when a pod starts: this job adds the run's and the pod's links to the shepherd's own
-  # progress comment, the one gh-aw's add-comment rewrites. It takes the shepherd's concurrency group, so
+  # No pass comes when a pod starts: this job puts the run's and the pod's links in the rows of the run's
+  # targets in the shepherd's own progress comment, the one gh-aw's add-comment rewrites. It takes the
+  # shepherd's concurrency group, so
   # it never edits the comment while a pass may rewrite it; no job waits for it.
   publish-track:
     needs: [provision]
@@ -169,6 +170,7 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           ISSUE: ${{ inputs.issue }}
+          CAMPAIGN_PAYLOAD: ${{ inputs.payload }}
           WORKLOAD_ID: ${{ needs.provision.outputs.workload_id }}
           PROVISION_ATTEMPT: ${{ needs.provision.outputs.attempt }}
         run: >-

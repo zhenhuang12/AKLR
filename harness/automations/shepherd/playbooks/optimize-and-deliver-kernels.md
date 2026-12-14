@@ -416,16 +416,21 @@ again), `passed` (reached the gate), `stopped` (ended short of the gate, with or
 **Track** is where the owner follows the target, always with inline `[label](url)` links: its matched run
 as `[<run id>](<url>)`, and, once its pod is matched, ` · [pod](https://global.primus-safe.amd.com/training/detail?id=<workload id>)`.
 The campaigns of one run share both links. A campaign this pass will dispatch is `planned`, with `—` in
-`Track`; one dispatched earlier but not matched yet keeps its status and `—`. A later pass that matches its
-run or pod rewrites the comment with the links, even
-when nothing else changed. Never invent a run id, workload id or URL, and never write a placeholder.
+`Track`; one dispatched earlier keeps its status and its `Track` cell. Every target of every run this pass
+dispatches has its own row, and the first cell of every row is the target's exact `schema` path in
+backticks, as that run's `targets` gives it, in the `Kernel` table of a later round too. When one schema
+path begins more than one row, each of them has `run:<slug>` in its own backticks after the path, with
+`<slug>` the `slug` of the payload of the run that carries its target: the rows of one run have the same
+tag, and the rows of different runs different tags. A regime may follow outside the backticks. A later
+pass that matches a run or pod whose links are missing rewrites the
+comment with them, even when nothing else changed. Never invent a run id, workload id or URL, and
+never write a placeholder.
 
-No pass comes when a pod starts: `run-on-safe` adds its run's links to your comment itself,
-after the table, as a line `Track: [<run id>](<url>) · [pod](<url>)` under the marker
-`<!-- aklr-shepherd-track: <run id>-<attempt> -->`. They are data: match runs and pods as "Match runs and pods" says. When you rewrite
-the comment, put a matched run's links in its targets' `Track` cells and drop its line and marker; keep,
-as they are, the line and marker of every run of the request still `queued` or `in_progress` that you
-have not matched yet, so a sibling campaign's links are never lost.
+No pass comes when a pod starts: `run-on-safe` updates your table itself. In each row of one of its run's
+targets that is still `planned`, it sets `queued` and writes `[<run id>](<url>) · [pod](<url>)` in
+`Track`; it changes no other row and adds no line. The links are data: match runs and pods as "Match
+runs and pods" says. When you rewrite the comment, keep each row's `Track` links as they are unless that
+target starts another run, so a sibling campaign's links are never lost.
 
 **Gate and launch**, before any campaign has returned. The sentence: that `optimize-and-deliver-kernels`
 started, and how many campaigns. The table, one row per target:
