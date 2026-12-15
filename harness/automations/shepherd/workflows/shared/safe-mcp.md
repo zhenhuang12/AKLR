@@ -23,7 +23,7 @@ mcp-servers:
 steps:
   - name: Write the CA the MCP gateway trusts SaFE with
     env:
-      SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
+      SHEPHERD_SAFE_CA: ${{ secrets.SHEPHERD_SAFE_CA }}
     run: |
       if [ -n "$SHEPHERD_SAFE_CA" ]; then
         printf '%s\n' "$SHEPHERD_SAFE_CA" > "$RUNNER_TEMP/shepherd-safe-ca.pem"

@@ -321,17 +321,17 @@ Then:
     the campaigns), `SHEPHERD_APP_PRIVATE_KEY`, and `SHEPHERD_SAFE_API_KEY` (a Primus-SaFE API key of an
     account that may read, start and delete workloads in `allowed_workspaces`; the pods are that account's).
     The MCP gateway reads it; the SaFE runner uses it only where the platform injects no `USER_APIKEY`.
-    `shepherd-wake` passes exactly these three named secrets to `shepherd.lock.yml`, not `secrets: inherit`.
+    `shepherd-wake` passes these three secrets and the optional `SHEPHERD_SAFE_CA` to `shepherd.lock.yml`, not `secrets: inherit`.
   - Variables: `SHEPHERD_ALLOWED_USERS` (a JSON list of logins for PR maintenance), `SHEPHERD_SAFE_RUNNER`
     (optional: the dedicated SaFE runner's label, `aklr-shepherd-safe` without it; see
     [The SaFE runner](#the-safe-runner) for where it must be set),
     `SHEPHERD_APP_ID`, `SHEPHERD_LLM_MODEL` and `SHEPHERD_LLM_BASE_URL` (the model gateway's
-    URL for a campaign). `SHEPHERD_SAFE_CA`, optional: the PEM chain of the CA that signs SaFE's certificate,
+    URL for a campaign).
+  - Optional secret `SHEPHERD_SAFE_CA` holds the PEM chain of the CA that signs SaFE's certificate,
     when the system's trust lacks it. The MCP gateway trusts SaFE with it (`ca-cert-file` in
     `workflows/shared/safe-mcp.md`, whose step writes it, or the system's bundle without it); `scripts/safe/`, on
     the SaFE runner, adds it to the system's trust for SaFE's calls alone, never GitHub's.
-  - Variable `SHEPHERD_SAFE_KNOWN_HOSTS`, required, in the environment or the repository (Settings → Secrets and
-    variables → Actions → Variables): the OpenSSH `known_hosts` line of SaFE's SSH gateway,
+  - Required secret `SHEPHERD_SAFE_KNOWN_HOSTS` holds the OpenSSH `known_hosts` line of SaFE's SSH gateway,
     `[global.primus-safe.amd.com]:2222 ssh-rsa <public key>`, one line per key. Take the key from a source
     you trust, such as SaFE's administrators, and check it against that source; do not trust whatever
     `ssh-keyscan` returns unchecked. `provision`'s step `Check the task` fails the run before a pod starts
@@ -359,7 +359,7 @@ Before the first real dispatch, and after a change to the SaFE account, the imag
 1. On each `aklr-shepherd` runner and on the SaFE runner, `python3 -I -c 'import yaml'` succeeds.
 2. `SHEPHERD_APP_PRIVATE_KEY`, `SHEPHERD_SAFE_API_KEY` and `SHEPHERD_LLM_API_KEY` are each set in the
    `shepherd` environment or as repository secrets; in a fork, repository secrets are enough.
-   `SHEPHERD_SAFE_KNOWN_HOSTS` is set in the `shepherd` environment or as a repository variable, with a host
+   `SHEPHERD_SAFE_KNOWN_HOSTS` is set in the `shepherd` environment or as a repository secret, with a host
    key checked against SaFE's own.
 3. The dedicated SaFE runner is online with its label (`SHEPHERD_SAFE_RUNNER`, or `aklr-shepherd-safe`),
    and its runner group is restricted as [The SaFE runner](#the-safe-runner) says.

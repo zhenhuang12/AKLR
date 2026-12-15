@@ -87,7 +87,7 @@ jobs:
       - name: Check the task
         env:
           TASK: ${{ inputs.task }}
-          SHEPHERD_SAFE_KNOWN_HOSTS: ${{ vars.SHEPHERD_SAFE_KNOWN_HOSTS }}
+          SHEPHERD_SAFE_KNOWN_HOSTS: ${{ secrets.SHEPHERD_SAFE_KNOWN_HOSTS }}
         run: |
           if [[ $TASK != optimize-and-deliver-kernels ]]; then
             echo "::error::no campaign does the task $TASK"
@@ -111,7 +111,7 @@ jobs:
         env:
           SHEPHERD_INPUTS_JSON: ${{ toJSON(inputs) }}
           SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
-          SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
+          SHEPHERD_SAFE_CA: ${{ secrets.SHEPHERD_SAFE_CA }}
         run: >-
           python3 -I harness/automations/shepherd/scripts/safe/workload.py provision
           --config harness/automations/shepherd/workflows/shared/safe-mcp.md --stack stack.json
@@ -211,9 +211,9 @@ jobs:
         timeout-minutes: 360
         env:
           SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
-          SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
+          SHEPHERD_SAFE_CA: ${{ secrets.SHEPHERD_SAFE_CA }}
           WORKLOAD_ID: ${{ needs.provision.outputs.workload_id }}
-          SHEPHERD_SAFE_KNOWN_HOSTS: ${{ vars.SHEPHERD_SAFE_KNOWN_HOSTS }}
+          SHEPHERD_SAFE_KNOWN_HOSTS: ${{ secrets.SHEPHERD_SAFE_KNOWN_HOSTS }}
         run: >-
           python3 -I harness/automations/shepherd/scripts/safe/ssh.py wait
           --config harness/automations/shepherd/workflows/shared/safe-mcp.md
@@ -221,9 +221,9 @@ jobs:
         timeout-minutes: 320
         env:
           SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
-          SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
+          SHEPHERD_SAFE_CA: ${{ secrets.SHEPHERD_SAFE_CA }}
           WORKLOAD_ID: ${{ needs.provision.outputs.workload_id }}
-          SHEPHERD_SAFE_KNOWN_HOSTS: ${{ vars.SHEPHERD_SAFE_KNOWN_HOSTS }}
+          SHEPHERD_SAFE_KNOWN_HOSTS: ${{ secrets.SHEPHERD_SAFE_KNOWN_HOSTS }}
           ANTHROPIC_API_KEY: ${{ secrets.SHEPHERD_LLM_API_KEY }}
           ANTHROPIC_BASE_URL: ${{ vars.SHEPHERD_LLM_BASE_URL }}
         run: >-
@@ -257,7 +257,7 @@ jobs:
       - name: Delete SaFE workload
         env:
           SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
-          SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
+          SHEPHERD_SAFE_CA: ${{ secrets.SHEPHERD_SAFE_CA }}
           WORKLOAD_ID: ${{ needs.provision.outputs.workload_id }}
           PROVISION_ATTEMPT: ${{ needs.provision.outputs.attempt }}
         run: >-
@@ -267,7 +267,7 @@ jobs:
         if: always()
         env:
           SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
-          SHEPHERD_SAFE_CA: ${{ vars.SHEPHERD_SAFE_CA }}
+          SHEPHERD_SAFE_CA: ${{ secrets.SHEPHERD_SAFE_CA }}
           WORKLOAD_ID: ${{ needs.provision.outputs.workload_id }}
           PROVISION_ATTEMPT: ${{ needs.provision.outputs.attempt }}
         run: >-

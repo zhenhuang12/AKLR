@@ -41,7 +41,12 @@ ORDINARY = "ordinary-task"
 APP = "aklr-shepherd[bot]"
 RUN_ON_SAFE_WORKFLOW = "run-on-safe"
 WAKE_WORKFLOW = "shepherd-wake"
-PASSED_SECRETS = ("SHEPHERD_APP_PRIVATE_KEY", "SHEPHERD_SAFE_API_KEY", "SHEPHERD_LLM_API_KEY")
+PASSED_SECRETS = (
+    "SHEPHERD_APP_PRIVATE_KEY",
+    "SHEPHERD_SAFE_API_KEY",
+    "SHEPHERD_SAFE_CA",
+    "SHEPHERD_LLM_API_KEY",
+)
 RESULTS = "Download campaign artifacts"
 BASE, STYLE, SAFE_MCP = "shared/agent-base.md", "shared/output-style.md", "shared/safe-mcp.md"
 RUN_ON_SAFE_IMPORT = "shared/run-on-safe.md"
@@ -394,14 +399,14 @@ def test_the_shepherds_own_code_is_the_campaign_and_its_safe_scripts():
 
 SAFE_SECRET = "SHEPHERD_SAFE_API_KEY"
 RETIRED_SAFE_KEYS = ("SHEPHERD_SAFE_URL", "SHEPHERD_SAFE_HOST", "SHEPHERD_SAFE_KEY_FILE")
-SAFE_CA = {"SHEPHERD_SAFE_CA": "${{ vars.SHEPHERD_SAFE_CA }}"}
+SAFE_CA = {"SHEPHERD_SAFE_CA": "${{ secrets.SHEPHERD_SAFE_CA }}"}
 SAFE_CA_FILE = "${{ runner.temp }}/shepherd-safe-ca.pem"
 WRITE_SAFE_CA = "Write the CA the MCP gateway trusts SaFE with"
 SAFE_RUNNER = "${{ vars.SHEPHERD_SAFE_RUNNER || 'aklr-shepherd-safe' }}"
 RUN_GATE = f"github.ref == 'refs/heads/main' && github.actor == '{APP}'"
 SAFE_KEY = {"SAFE_API_KEY": "${{ secrets.SHEPHERD_SAFE_API_KEY }}", **SAFE_CA}
 WORKLOAD = {"WORKLOAD_ID": "${{ needs.provision.outputs.workload_id }}"}
-KNOWN_HOSTS = {"SHEPHERD_SAFE_KNOWN_HOSTS": "${{ vars.SHEPHERD_SAFE_KNOWN_HOSTS }}"}
+KNOWN_HOSTS = {"SHEPHERD_SAFE_KNOWN_HOSTS": "${{ secrets.SHEPHERD_SAFE_KNOWN_HOSTS }}"}
 SSH = "python3 -I harness/automations/shepherd/scripts/safe/ssh.py"
 EXECUTE = "python3 -I harness/automations/shepherd/scripts/campaign/execute.py"
 WAIT_STEP, RUN_STEP = "Wait for SaFE pod", "Run campaigns as UID 65534"
@@ -538,6 +543,16 @@ def test_primus_safe_is_read_through_its_mcp_server_with_its_reading_tools_alone
         assert "gpu-runner" not in prompt and "workload_get" not in prompt, name
     _, diagnosis = source(DIAGNOSE_STOPS)
     assert "launch_safe_campaign" not in diagnosis and "cancel_safe_workload" not in diagnosis
+
+
+def test_safes_ca_and_host_keys_are_read_from_secrets_alone():
+    workflows = [*SOURCE_DIR.rglob("*.md"), *WORKFLOWS_DIR.glob("*.y*ml")]
+    reads = {
+        read
+        for path in workflows
+        for read in re.findall(r"\b(\w+)\.(SHEPHERD_SAFE_(?:CA|KNOWN_HOSTS))\b", path.read_text())
+    }
+    assert reads == {("secrets", "SHEPHERD_SAFE_CA"), ("secrets", "SHEPHERD_SAFE_KNOWN_HOSTS")}
 
 
 def blocked_domains(lock):
