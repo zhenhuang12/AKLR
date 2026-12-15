@@ -24,6 +24,16 @@ from fake_safe import (
 )
 
 SAFE_SCRIPTS = Path(__file__).resolve().parents[3] / "harness/automations/shepherd/scripts/safe"
+PENDING_TIMEOUT_MESSAGE = "the workload has been pending longer than its pending timeout"
+
+
+def stopped_workload(
+    condition_type="AdminStopped", status="True", message=PENDING_TIMEOUT_MESSAGE, reason=None, start_time=""
+):
+    condition = {"type": condition_type, "status": status, "message": message}
+    if reason is not None:
+        condition["reason"] = reason
+    return make_workload(phase="Stopped", pod_phase=None, startTime=start_time, conditions=[condition])
 
 
 @pytest.fixture
@@ -75,7 +85,45 @@ def test_wait_fails_when_pod_ends_early(ssh, safe, capsys, tmp_path, phase):
         make_workload(phase=phase, pod_phase=None),
     ]
     code, _, err = run(ssh, capsys, tmp_path, "wait")
-    assert code == 1 and phase in err
+    assert code == 1 and phase in err and "pending timeout" not in err
+
+
+@pytest.mark.parametrize("reason", ["run_0_times", "run_1_times", None])
+def test_wait_reports_safe_pending_timeout(ssh, safe, capsys, tmp_path, reason):
+    safe.workloads = [make_workload(phase="Pending", pod_phase=None), stopped_workload(reason=reason)]
+    code, _, err = run(ssh, capsys, tmp_path, "wait")
+    assert code == 1
+    assert f"{NAME} waited in SaFE's queue longer than its pending timeout of 21600 seconds" in err
+    assert len(safe.sent("GET", f"/workloads/{WORKLOAD_ID}")) == 2
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        {"message": "the workload has timed out"},
+        {"status": "False"},
+        {"condition_type": "Pending"},
+        {"message": f"{PENDING_TIMEOUT_MESSAGE} SECRET-TAIL"},
+        {"start_time": "2026-12-15T08:00:00"},
+    ],
+    ids=["runtime-timeout", "not-true", "other-type", "other-message", "started"],
+)
+def test_wait_reports_other_stops_as_stopped(ssh, safe, capsys, tmp_path, condition):
+    safe.workloads = [stopped_workload(**condition)]
+    code, _, err = run(ssh, capsys, tmp_path, "wait")
+    assert code == 1 and "Stopped" in err
+    assert "pending timeout" not in err and "SECRET-TAIL" not in err and "timed out" not in err
+
+
+@pytest.mark.parametrize("answer", [None, (503, {"message": "busy"})], ids=["pending", "unavailable"])
+def test_wait_gives_up_after_365_minutes(ssh, safe, capsys, tmp_path, monkeypatch, answer):
+    clock = iter(range(0, 10**6, 60 * 60))
+    monkeypatch.setattr(ssh.time, "monotonic", lambda: next(clock))
+    safe.workloads = [make_workload(phase="Pending", pod_phase=None)]
+    safe.answers[("GET", "/workloads/")] = answer
+    code, _, err = run(ssh, capsys, tmp_path, "wait")
+    assert code == 1 and f"{NAME} did not run with SSH within 365 minutes" in err
+    assert len(safe.sent("GET", f"/workloads/{WORKLOAD_ID}")) == 6
 
 
 def test_wait_rejects_other_attempt_workload(ssh, safe, capsys, tmp_path):

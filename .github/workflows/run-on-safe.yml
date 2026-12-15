@@ -208,7 +208,6 @@ jobs:
           --out "$RUNNER_TEMP/campaign"
           | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Wait for SaFE pod
-        timeout-minutes: 360
         env:
           SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
           SHEPHERD_SAFE_CA: ${{ secrets.SHEPHERD_SAFE_CA }}

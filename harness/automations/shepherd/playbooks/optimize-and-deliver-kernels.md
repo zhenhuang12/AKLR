@@ -112,8 +112,9 @@ never stops or deletes a pod. While SaFE still lists the matched pod, read its p
 `workload_list`, and its `workload_events`, and record what they say under `## Campaigns`; once its run
 has ended, its pod is deleted, and its run's logs say what happened.
 
-The run bounds the wait itself: `Wait for SaFE pod` fails after 360 minutes, or as soon as the workload is
-`Failed`, `Evicted` or `Stopped`; the run's job `cleanup` removes the pod, and the run's completion wakes
+The run bounds the wait itself: SaFE stops a pod still queued 6 hours after its submission, and `Wait for
+SaFE pod` fails as soon as the workload is `Failed`, `Evicted` or `Stopped`, or after 365 minutes; the
+run's job `cleanup` removes the pod, and the run's completion wakes
 the request. Before that, `execute` may wait for the shepherd's SaFE runner, which runs one job at a time;
 GitHub cancels a job that waits 24 hours for a runner, and a run that comes while 100 others wait to
 provision. Either ends the run and wakes the request. On that pass, a completed run whose step `Run

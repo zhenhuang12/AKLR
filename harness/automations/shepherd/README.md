@@ -123,8 +123,9 @@ workflow.
    however the run ends. `run-on-safe`'s job `publish-track` puts the run's and the pod's links in the
    `planned` rows of the run's targets in the request's comment, with the status its campaign has when it
    writes (see [Kernel campaigns](#kernel-campaigns)); later passes keep those links.
-   A pod that never starts ends its run: `Wait for SaFE pod` fails after 360 minutes, or once the workload
-   is `Failed`, `Evicted` or `Stopped`, `cleanup` stops the pod, and the pass the run's end starts runs its
+   A pod that never starts ends its run: SaFE stops a workload still queued 6 hours after `provision`
+   submitted it (`pendingTimeout`), and `Wait for SaFE pod` fails once the workload is `Failed`, `Evicted`
+   or `Stopped`, or after 365 minutes; `cleanup` stops the pod, and the pass the run's end starts runs its
    targets again in another workspace. No agent stops or deletes a pod.
    [Kernel campaigns](#kernel-campaigns) says how.
 6. **Judge.** `shepherd-wake` starts a pass when the run completes on `main`, however it ended. Before the
@@ -160,9 +161,10 @@ its own: `shepherd-wake.yml` has one trigger, `workflow_run` `completed` of `run
 1. `publish-track` puts the run's and the pod's links in its targets' rows of the request's comment, as
    `queued` or `running` by what it reads of `execute` then. The campaign starting later wakes nothing: the
    row says `queued` until a later pass rewrites the comment.
-2. A pod that never starts needs no timer and no agent: `execute`'s step `Wait for SaFE pod` fails after
-   its 360 minutes, or as soon as the workload is `Failed`, `Evicted` or `Stopped`, `cleanup` stops the
-   pod, and the run completes. Every run attempt on `main` that ends, however it ended, starts a wake.
+2. A pod that never starts needs no timer and no agent: SaFE stops a workload queued longer than its
+   6-hour `pendingTimeout`, `execute`'s step `Wait for SaFE pod` fails as soon as the workload is
+   `Failed`, `Evicted` or `Stopped`, or after 365 minutes, `cleanup` stops the pod, and the run completes.
+   Every run attempt on `main` that ends, however it ended, starts a wake.
 3. `preflight` runs `scripts/wake_preflight.py preflight` with no agent. It takes the request's issue from the
    completed run's title (`campaign #<issue> ...`) and routes by the run's attempt. It drops stale attempts,
    requests that have lost the `shepherd:running` label, wakes already handled and anything started by a
@@ -455,8 +457,10 @@ records), from the pod link `publish-track` wrote beside that run in `Track`. It
 it. It never waits for SaFE to list a pod, which `cleanup` has deleted once the run ended, and keeps
 both links in `Track`. It records run id, attempt, workload id and workspace in the request's file; an
 ambiguous match is left for a later pass. GPUs may be scarce for hours,
-so a pod may stay `Pending` as long as `execute`'s step `Wait for SaFE pod` lasts, 360 minutes; that step
-fails sooner when the workload is `Failed`, `Evicted` or `Stopped`. The run then ends, `cleanup` deletes
+so a pod may stay `Pending` for 6 hours from its submission: `provision` gives every workload SaFE's
+`pendingTimeout` of 21600 seconds, apart from its running `timeout`, and SaFE then stops it. `Wait for
+SaFE pod` fails as soon as the workload is `Failed`, `Evicted` or `Stopped`, and after 365 minutes in any
+case. The run then ends, `cleanup` deletes
 the pod, and the run's end wakes the request. A pass never stops or deletes a pod. The pass that wakes
 runs the targets of a completed run whose step `Run campaigns as UID 65534` never started again, in
 another workspace; a run whose campaigns started is harvested instead. An index with
@@ -523,8 +527,13 @@ dispatches nothing and registers no runner.
 
 `execute` checks that `provision` gave a pod for this very attempt, checks the campaign again into
 `$RUNNER_TEMP/campaign`, then runs two steps. `Wait for SaFE pod` (`scripts/safe/ssh.py wait`, at most
-360 minutes) waits until the pod runs, and fails at once when the workload is `Failed`, `Evicted` or
-`Stopped`. `Run campaigns as UID 65534` (`scripts/campaign/execute.py`, at most 320 minutes)
+365 minutes) waits until the pod runs, and fails at once when the workload is `Failed`, `Evicted` or
+`Stopped`; it names SaFE's pending timeout only when a `Stopped` workload never started (no
+`startTime`) and its `AdminStopped` condition is `True` with SaFE's message `the workload has been
+pending longer than its pending timeout`. The step has no `timeout-minutes`, whose maximum is 360:
+`ssh.py` sends no request, a retry included, once 365 minutes have passed, a little past the 6 hours SaFE
+counts from `provision`, and the job's 720 minutes cover it, the 320 of the next step and the rest.
+`Run campaigns as UID 65534` (`scripts/campaign/execute.py`, at most 320 minutes)
 reaches the pod over SSH, copies the checked specs and the runtime into it, runs the
 campaigns there as UID 65534 (see [The campaign](#the-campaign)), and brings their outputs back for the
 artifact `campaign-<run attempt>`. Only that step has the model gateway's key and URL. Both steps trust only the
@@ -553,7 +562,8 @@ A campaign whose pod is lost fails. One whose pod waits in its workspace's queue
 shepherd's pass knows the pod from the index or its `Track` link and, while SaFE still lists it, reads its
 phase and events with `workload_list` and `workload_events` (its agent has no `workload_get`), and changes
 nothing there. The run bounds the wait: past
-`Wait for SaFE pod`'s 360 minutes, or once the workload is `Failed`, `Evicted` or `Stopped`, `execute`
+SaFE's 6-hour pending timeout or `Wait for SaFE pod`'s 365 minutes, or once the workload is `Failed`,
+`Evicted` or `Stopped`, `execute`
 fails, `cleanup` deletes the pod, and the run's end wakes the request. That pass runs the targets again in
 another workspace when the step `Run campaigns as UID 65534` never started, its index is complete and the
 match is exact; an ambiguous match or an index with `complete: false` dispatches nothing.

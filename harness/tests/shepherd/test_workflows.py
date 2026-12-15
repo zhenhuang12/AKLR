@@ -1632,8 +1632,9 @@ def test_a_campaign_waits_for_its_pod_then_runs_in_it_over_ssh_and_returns_its_f
     assert f"--playbook {ROUTE}" in check["run"] and "--runner " not in check["run"]
     assert "safe-mcp" not in check["run"], "the check reads nothing of SaFE"
     wait, run = steps[WAIT_STEP], steps[RUN_STEP]
-    assert wait["timeout-minutes"] == 360 and run["timeout-minutes"] == 320
-    assert campaign["timeout-minutes"] >= 15 + wait["timeout-minutes"] + run["timeout-minutes"]
+    assert "timeout-minutes" not in wait, "ssh.py wait bounds itself past GitHub's 360-minute step maximum"
+    assert run["timeout-minutes"] == 320
+    assert campaign["timeout-minutes"] == 720 >= 15 + 365 + run["timeout-minutes"]
     assert wait["run"] == f"{SSH} wait --config {SAFE_CONFIG}"
     assert run["run"] == f"{EXECUTE} --config {SAFE_CONFIG}"
     assert wait["env"] == {**SAFE_KEY, **WORKLOAD, **KNOWN_HOSTS}

@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from safe import workload
 
 POD_POLL_INTERVAL_SECONDS = 30
+POD_WAIT_SECONDS = workload.PENDING_TIMEOUT_SECONDS + 5 * 60
+PENDING_TIMEOUT_MESSAGE = "the workload has been pending longer than its pending timeout"
 MAX_RETRY_ATTEMPTS = 20
 SSH_TIMEOUT_SECONDS = 600
 KEY_MARKER_PREFIX = "aklr-shepherd:"
@@ -110,8 +112,29 @@ def parse_ssh_command(text, pod_id, workspace, safe_host, gateways):
     return match["user"], host, port
 
 
+def stopped_for_pending_timeout(workload_details):
+    conditions = workload_details.get("conditions")
+    return (
+        workload_details.get("phase") == "Stopped"
+        and not workload_details.get("startTime")
+        and isinstance(conditions, list)
+        and any(
+            isinstance(condition, dict)
+            and condition.get("type") == "AdminStopped"
+            and condition.get("status") == "True"
+            and condition.get("message") == PENDING_TIMEOUT_MESSAGE
+            for condition in conditions
+        )
+    )
+
+
 def resolve_ssh_target(workload_details, workload_id, config, gateways):
     phase = workload_details.get("phase")
+    if stopped_for_pending_timeout(workload_details):
+        raise workload.SafeRequestError(
+            f"{workload_details['displayName']} waited in SaFE's queue longer than its pending timeout of "
+            f"{workload.PENDING_TIMEOUT_SECONDS} seconds: its pod never started"
+        )
     if phase in workload.TERMINAL_WORKLOAD_PHASES:
         raise workload.SafeRequestError(f"workload {workload_id} is {phase}: its pod will not run")
     pods = workload_details.get("pods") or []
@@ -131,12 +154,19 @@ def wait_for_pod(args, environ):
     workload_id, workload_name = workload_identity_from_env(environ)
     gateways = load_pinned_gateways(environ)
     api_client = workload.WorkflowApiClient(config, environ, enable_github=False)
-    last = None
+    last, deadline = None, time.monotonic() + POD_WAIT_SECONDS
+
+    def fetch_before_deadline():
+        if time.monotonic() >= deadline:
+            raise workload.SafeRequestError(
+                f"{workload_name} did not run with SSH within {POD_WAIT_SECONDS // 60} minutes"
+            )
+        return workload.fetch_verified_workload(api_client, config, workload_id, workload_name)
+
     try:
         while True:
             workload_details = retry_transient_errors(
-                f"reading workload {workload_id}",
-                lambda: workload.fetch_verified_workload(api_client, config, workload_id, workload_name),
+                f"reading workload {workload_id}", fetch_before_deadline
             )
             ready = resolve_ssh_target(workload_details, workload_id, config, gateways)
             if ready:
