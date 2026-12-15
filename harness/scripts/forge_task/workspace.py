@@ -33,6 +33,7 @@ SKILLS = {
     "triton": (BOOK, BOOK / "triton", RULES),
     "gluon": (BOOK, BOOK / "triton", RULES),
 }
+AKLR_LANGUAGES = {"flydsl": "flydsl", "triton": "triton", "gluon": "triton"}
 
 # A torch statement that computes a plain gemm-contract schema into its preallocated output, by the operand rank.
 _TORCH_GEMMS = {
@@ -215,8 +216,7 @@ def materialize(
         {
             "AKLR_ROOT": str(aklr_root),
             "SCHEMA_JSON": str(run.schema_json),
-            "OP_DIR": schema.op_dir,
-            "LANGUAGE": language,
+            "LANGUAGE": AKLR_LANGUAGES[language],
             "VALIDATE_DIR": str(run.validate_dir),
         },
     )

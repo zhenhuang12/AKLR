@@ -259,6 +259,66 @@ def test_the_published_candidate_leaves_the_checkout(run, aklr_root: Path):
     assert published == []
 
 
+@pytest.mark.parametrize("mode", [[], ["--publish"]], ids=["validate", "publish"])
+def test_a_kernel_file_aklr_already_keeps_is_neither_overwritten_nor_deleted(run, aklr_root: Path, mode):
+    path = aklr_root / _run_driver(run, "--publish").strip()
+    measured = json.loads(path.read_text(encoding="utf-8"))
+    measured["workloads"][0]["speedup"] = 1.2
+    text = json.dumps(measured, indent=2) + "\n"
+    path.write_text(text, encoding="utf-8")
+    _run_driver(run, *mode)
+    assert path.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("mode", [[], ["--publish"]], ids=["validate", "publish"])
+def test_another_kernel_at_the_candidates_path_fails_the_driver_and_is_kept(run, aklr_root: Path, mode):
+    path = aklr_root / _run_driver(run, "--publish").strip()
+    other = json.loads(path.read_text(encoding="utf-8"))
+    other["kernel"]["sources"][0]["content"] += "# another kernel\n"
+    text = json.dumps(other, indent=2) + "\n"
+    path.write_text(text, encoding="utf-8")
+    _run_driver(run, *mode, expect_rc=1)
+    assert path.read_text(encoding="utf-8") == text
+    assert _validate_calls(aklr_root) == 0
+
+
+def test_a_candidate_that_fails_to_be_written_leaves_no_file(run, aklr_root: Path, monkeypatch):
+    driver = _import_driver(run)
+    path = driver._candidate_text()[1]
+    before = sorted((aklr_root / path).parent.iterdir())
+    monkeypatch.setattr(driver, "_candidate_text", lambda: ("{}\ud800", path))
+    with pytest.raises(UnicodeEncodeError):
+        driver._publish()
+    assert sorted((aklr_root / path).parent.iterdir()) == before
+    assert not (aklr_root / path).exists()
+
+
+def test_a_schema_outside_aiter_is_found_and_its_kernel_kept_in_its_own_op_folder(tmp_path: Path):
+    aklr_root = install_aklr(tmp_path / "aklr_checkout")
+    write_schema(aklr_root, schema_payload(), plugin="sglang/layers")
+    run = _materialize(aklr_root, tmp_path)
+    assert "allclose: True" in _run_driver(run)
+    published = Path(_run_driver(run, "--publish").strip())
+    assert published.parent == Path("aklr/plugins/sglang/layers/gemm/impls/flydsl", SCHEMA_NAME)
+    assert not (aklr_root / "aklr" / "plugins" / "aiter").exists()
+
+
+def test_a_gluon_kernel_is_kept_as_a_triton_kernel(aklr_root: Path, tmp_path: Path):
+    run = workspace.materialize(
+        load(find(aklr_root, SCHEMA_NAME)),
+        tmp_path / "run",
+        aklr_root=aklr_root,
+        language="gluon",
+        starting_kernel={"kernel.py": STARTING_KERNEL},
+        anchor="baseline",
+    )
+    published = aklr_root / _run_driver(run, "--publish").strip()
+    kernel = json.loads(published.read_text(encoding="utf-8"))["kernel"]
+    assert published.parents[1].name == "triton"
+    assert (kernel["language"], kernel["requires"]) == ("triton", {"triton": ">=3.8.0"})
+    assert _import_driver(run)._load_candidate().__name__ == "_aklr_triton_forge_candidate.kernel"
+
+
 def test_publish_keeps_the_kernel_in_the_checkout_to_commit(run, aklr_root: Path, capsys):
     from forge_task import cli
 

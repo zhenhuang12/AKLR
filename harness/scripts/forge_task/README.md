@@ -3,7 +3,7 @@
 Let KernelForge's agents write and tune the kernel of one AKLR schema, then put the kernel they end with back
 into AKLR.
 
-A schema without a kernel is a problem waiting for one: `aklr/plugins/aiter/provider/<op>/impls/<language>/<name>/*.json` with an
+A schema without a kernel is a problem waiting for one: `aklr/plugins/.../<op>/impls/<language>/<name>/*.json` with an
 empty `kernel.sources`. `forge_task` turns it into a task for KernelForge's optimization loop and writes the
 result back. KernelForge does the optimizing, with its own commands; `forge_task` adds only what is AKLR's:
 
@@ -14,13 +14,15 @@ result back. KernelForge does the optimizing, with its own commands; `forge_task
 ```
 schema without a kernel ── prepare ──▶ KernelForge task ── forge-loop ──▶ the kernel the loop kept
 the kernel the loop kept ── forge-ablate, forge-finalize ──▶ one reviewed commit
-one reviewed commit ── publish ──▶ aklr/plugins/aiter ── aklr validate ──▶ your pull request
+one reviewed commit ── publish ──▶ aklr/plugins ── aklr validate ──▶ your pull request
 ```
 
 ## Before you start
 
 - An MI355X (gfx950) machine, inside the ROCm container you run AKLR in.
-- A clone of AKLR that is yours alone: while a candidate is checked, the driver writes it into `aklr/plugins/aiter/`.
+- A clone of AKLR that is yours alone: while a candidate is checked, the driver writes it into its op folder under
+  `aklr/plugins/`. It never overwrites or deletes a file already there: a file AKLR already keeps for the same kernel
+  is validated as it is, measurements included, and one holding another kernel stops the driver.
 - AKLR installed in that container from your clone (`pip install -e .`), and the baseline that its validate run times
   against, as `CONTRIBUTING.md` § The AITER baseline installs it.
 - In that container:
@@ -36,7 +38,7 @@ one reviewed commit ── publish ──▶ aklr/plugins/aiter ── aklr vali
 ## Run a campaign
 
 Run every command from the AKLR clone's root. The example optimizes `bmm_n128_k512`; `ls -d
-aklr/plugins/aiter/provider/*/impls/*/*/` lists the schema names.
+aklr/plugins/**/impls/*/*/` (with `shopt -s globstar`) lists the schema names.
 
 **1. Prepare the task.** A few minutes on one GPU; no agent runs yet.
 
@@ -125,7 +127,8 @@ python harness/scripts/forge_task publish $RUN
 python -m aklr export check && python -m aklr validate --base origin/main <the path publish printed>
 ```
 
-`publish` writes the reviewed kernel into `aklr/plugins/aiter/` as the schema's kernel, with `kernel.requires` pinning the
+`publish` writes the reviewed kernel into the op folder AKLR keeps the schema's op in, as the schema's kernel, with
+`kernel.requires` pinning the
 installed toolchain of its language as the lower bound unless the schema already pins one; lower it if the kernel
 runs on an older release. Give validate that path: with none, it
 checks only the schema files a change touches, and only when it touches nothing else; on a branch that also changes
@@ -151,7 +154,8 @@ $RUN/
 ```
 
 Options: `--schema-file <file>` instead of `--schema <name>`; `--starting-kernel <kernel.py|dir>`; `--kernel-backend
-flydsl|triton|gluon` (default `flydsl`); `--anchor start` to score against the starting kernel instead of AKLR's
+flydsl|triton|gluon` (default `flydsl`; AKLR keeps a Gluon kernel as a `triton` one); `--anchor start` to score against
+the starting kernel instead of AKLR's
 baseline; `--run-dir` (default `./aklr-runs/<schema>-<time>`).
 
 ## How a candidate is judged

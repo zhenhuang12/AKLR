@@ -12,11 +12,11 @@ from pathlib import Path
 SCHEMA_NAME = "gemm_n32_k64"
 CASES = ("m=8", "m=16")
 # the installed toolchains the stand-in's aklr.core.platform.toolchain reports
-FAKE_TOOLCHAINS = {"flydsl": "0.3.4.1"}
+FAKE_TOOLCHAINS = {"flydsl": "0.3.4.1", "triton": "3.8.0"}
 
 # The contract surface the driver and the api-params probe call, with the schema text as plain JSON.
 FAKE_CONTRACT = """import hashlib, json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 
 class _Param:
@@ -32,12 +32,21 @@ class _Narrowed:
     def schema_text(self):
         return json.dumps(self.raw, indent=2) + "\\n"
 
+    def relative_path(self):
+        name = self.raw["name"]
+        uuid = schema_uuid(name, OpContract.authored_parts(self.raw))
+        return schema_relative_path(name, self.raw["kernel"]["language"], uuid)
+
 
 class _Contract:
     def __init__(self, raw):
         self.raw = raw
         inputs = [name for name in raw["inputs"] if name not in ("a", "b")]
         self.api_params = [_Param(name) for name in ("a", "b", *inputs, "trans_b", "bias", "out_dtype", "out")]
+
+    @property
+    def op_package(self):
+        return op_package_of(self.raw["op_type"])
 
     def point_from_json(self, raw, axes):
         return axes
@@ -60,7 +69,8 @@ class ContractRegistry:
 class OpContract:
     @staticmethod
     def authored_parts(schema):
-        return {"kernel": schema["kernel"], "workloads": schema["workloads"]}
+        workloads = [{"axes": w["axes"], "scalars": w.get("scalars", {})} for w in schema["workloads"]]
+        return {"kernel": schema["kernel"], "workloads": sorted(workloads, key=json.dumps)}
 
 
 def schema_relative_path(name, language, uuid):
@@ -69,6 +79,16 @@ def schema_relative_path(name, language, uuid):
 
 def schema_uuid(name, parts):
     return hashlib.sha256(json.dumps([name, parts], sort_keys=True).encode()).hexdigest()[:16]
+
+
+def op_package_of(op_type):
+    plugins = Path(__file__).resolve().parents[2] / "plugins"
+    (op_dir,) = [path.parent for path in plugins.rglob("contract.py") if path.parent.name == op_type]
+    return ".".join(("aklr", "plugins", *op_dir.relative_to(plugins).parts))
+
+
+def op_dir(op_package):
+    return Path(__file__).resolve().parents[3].joinpath(*op_package.split("."))
 """
 
 FAKE_WORKLOAD_KEY = """class WorkloadKey:
@@ -211,19 +231,13 @@ def schema_payload(
     }
 
 
-def write_schema(aklr_root: Path, payload: dict, uuid: str = "0123456789abcdef") -> Path:
-    path = (
-        aklr_root
-        / "aklr"
-        / "plugins"
-        / "aiter"
-        / "provider"
-        / payload["op_type"]
-        / "impls"
-        / "flydsl"
-        / payload["name"]
-        / f"{uuid}.json"
-    )
+def write_schema(
+    aklr_root: Path, payload: dict, uuid: str = "0123456789abcdef", plugin: str = "aiter/provider"
+) -> Path:
+    op_dir = aklr_root / "aklr" / "plugins" / plugin / payload["op_type"]
+    op_dir.mkdir(parents=True, exist_ok=True)
+    (op_dir / "contract.py").touch()
+    path = op_dir / "impls" / "flydsl" / payload["name"] / f"{uuid}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return path

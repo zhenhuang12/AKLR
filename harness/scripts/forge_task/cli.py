@@ -47,7 +47,7 @@ def _parser() -> argparse.ArgumentParser:
         help="kernel.py to start from, or a directory whose *.py files, kernel.py among them, are the kernel's "
         "modules; a plain gemm schema defaults to torch, any other needs one",
     )
-    prepare.add_argument("--kernel-backend", choices=("flydsl", "triton", "gluon"), default="flydsl")
+    prepare.add_argument("--kernel-backend", choices=tuple(workspace.AKLR_LANGUAGES), default="flydsl")
     prepare.add_argument("--gpu-target", default="gfx950")
     prepare.add_argument(
         "--anchor",

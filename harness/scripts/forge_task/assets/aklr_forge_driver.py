@@ -22,12 +22,12 @@ import signal
 import statistics
 import subprocess
 import sys
+import tempfile
 import types
 from pathlib import Path
 
 AKLR_ROOT = Path("@AKLR_ROOT@")
 SCHEMA_JSON = Path("@SCHEMA_JSON@")
-OP_DIR = "@OP_DIR@"
 LANGUAGE = "@LANGUAGE@"
 # One validate run per kernel serves correctness and the baseline anchor: it also times the baseline, which takes
 # longer than KernelForge allows a single benchmark, so the bench mode times the candidate alone.
@@ -59,11 +59,11 @@ NOT_AUDITED = "not_audited"
 
 def _aklr():
     sys.path.insert(0, str(AKLR_ROOT))
-    from aklr.core.contract.locate import schema_relative_path, schema_uuid
+    from aklr.core.contract.locate import op_dir
     from aklr.core.contract.op import OpContract
     from aklr.core.contract.registry import ContractRegistry
 
-    return ContractRegistry.default(), OpContract, schema_relative_path, schema_uuid
+    return ContractRegistry.default(), op_dir, OpContract
 
 
 def _relative_imports(source: str) -> list[str]:
@@ -111,9 +111,8 @@ def _requires(kernel: dict) -> dict[str, str]:
     return requires
 
 
-def _candidate_text() -> tuple[str, str]:
-    """The schema text AKLR expects for this kernel, and the file name AKLR derives from it."""
-    registry, op_contract, _, schema_uuid = _aklr()
+def _candidate_text() -> tuple[str, Path]:
+    registry, op_dir, _ = _aklr()
     raw = json.loads(SCHEMA_JSON.read_text(encoding="utf-8"))
     raw["kernel"]["language"] = LANGUAGE
     raw["kernel"]["requires"] = _requires(raw["kernel"])
@@ -122,19 +121,29 @@ def _candidate_text() -> tuple[str, str]:
     ]
     contract = registry.for_schema_json(raw)
     point = contract.point_from_json(raw, raw["workloads"][0]["axes"])
-    text = contract.narrow(point, workloads=raw["workloads"], kernel=raw["kernel"]).schema_text()
-    return text, schema_uuid(raw["name"], op_contract.authored_parts(json.loads(text)))
+    narrowed = contract.narrow(point, workloads=raw["workloads"], kernel=raw["kernel"])
+    folder = op_dir(contract.op_package).resolve().relative_to(AKLR_ROOT.resolve())
+    return narrowed.schema_text(), folder / narrowed.relative_path()
 
 
-def _publish() -> Path:
-    """Write the candidate where AKLR keeps kernels; return its path relative to the checkout."""
-    _, _, schema_relative_path, _ = _aklr()
-    text, uuid = _candidate_text()
-    raw = json.loads(text)
-    path = Path("aklr/plugins/aiter/provider", OP_DIR, schema_relative_path(raw["name"], LANGUAGE, uuid))
-    (AKLR_ROOT / path).parent.mkdir(parents=True, exist_ok=True)
-    (AKLR_ROOT / path).write_text(text, encoding="utf-8")
-    return path
+def _publish() -> tuple[Path, bool]:
+    _, _, op_contract = _aklr()
+    text, path = _candidate_text()
+    target = AKLR_ROOT / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, staged = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(text)
+        os.link(staged, target)
+    except FileExistsError:
+        kept = json.loads(target.read_text(encoding="utf-8"))
+        if op_contract.authored_parts(kept) != op_contract.authored_parts(json.loads(text)):
+            raise SystemExit(f"{path} already holds another kernel; it is left as it is") from None
+        return path, False
+    finally:
+        os.unlink(staged)
+    return path, True
 
 
 def _platform_failed(report: dict) -> bool:
@@ -157,7 +166,7 @@ def _validate(out: Path) -> dict:
     report = out / "report.json"
     if report.is_file():
         return json.loads(report.read_text(encoding="utf-8"))
-    path = _publish()
+    path, created = _publish()
     # `python -m` run from the checkout's root imports that checkout's aklr.
     command = [
         sys.executable,
@@ -181,7 +190,8 @@ def _validate(out: Path) -> dict:
         )
     finally:
         # Another kernel's file left in the checkout would be served beside the next one.
-        (AKLR_ROOT / path).unlink(missing_ok=True)
+        if created:
+            (AKLR_ROOT / path).unlink(missing_ok=True)
     if not report.is_file():
         sys.stderr.write(completed.stdout[-3000:] + completed.stderr[-3000:])
         raise SystemExit(f"aklr validate wrote no report (exit {completed.returncode})")
@@ -618,7 +628,7 @@ def main() -> int:
     )
     args, _unknown = parser.parse_known_args()
     if args.publish:
-        print(_publish())
+        print(_publish()[0])
         return 0
     with _open_gpu_lock_file() as gpu_lock_file:
         if gpu_lock_file is not None:

@@ -217,15 +217,11 @@ def test_kernelforge_is_given_every_file_of_a_kernel_of_several(aklr_root: Path,
     assert "--source-files" not in start
 
 
-def test_the_op_folder_comes_from_where_aklr_keeps_the_schema(aklr_root: Path):
-    assert load(find(aklr_root, SCHEMA_NAME)).op_dir == "gemm"
-
-
 @pytest.mark.parametrize("parent", ["copy", "a/b/c/d"])
 def test_a_schema_outside_aklr_ops_is_refused(aklr_root: Path, tmp_path: Path, parent):
     """A delivered kernel goes to the schema's op folder, which only AKLR's layout names."""
     copy = tmp_path / parent / "schema.json"
     copy.parent.mkdir(parents=True)
     shutil.copyfile(find(aklr_root, SCHEMA_NAME), copy)
-    with pytest.raises(SchemaError, match="not under aklr/plugins/aiter"):
+    with pytest.raises(SchemaError, match="not under aklr/plugins/"):
         load(copy)
