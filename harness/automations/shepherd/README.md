@@ -291,7 +291,7 @@ whole, and a window is at most 21 days: a longer one is read three weeks at a ti
 | [`compile_workflows.sh`](compile_workflows.sh) | Compiles the sources and publishes their locks; `--check` only compares. See [Change the workflows](#change-the-workflows). |
 | [`.github/workflows/shepherd-wake.yml`](../../../.github/workflows/shepherd-wake.yml), [`scripts/wake_preflight.py`](scripts/wake_preflight.py) | Hand-written: a `run-on-safe` run attempt's end on `main`, however it ended, checked by `wake_preflight.py preflight` and resumed as one request's pass of `shepherd.lock.yml`. |
 | [`workflows/shared/safe-mcp.md`](workflows/shared/safe-mcp.md) | Primus-SaFE's read-only MCP server, how agents read it, and its `## Resource configuration`: `allowed_workspaces`, `defaults` and `limits` for `cpu`, `memory_gi`, `shared_memory_gi`, `ephemeral_storage_gi` and `timeout_minutes`, and `max_concurrent`. Every pod is a `PyTorchJob` with one MI355X GPU, fixed in code; its image is `stack.json`'s `aiter_image`, and `workload.py`'s API origin comes from the MCP URL. The shepherd and `diagnose-stops` have it in their prompts; `scripts/safe/config.py` reads its resources for `workload.py`, from this path in the run's checkout. |
-| [`scripts/safe/`](scripts/safe) | `config.py` names the pod sizes (`RESOURCE_FIELDS`) and reads the resource configuration; only its `safe_origin` parses the frontmatter, with PyYAML imported there, so `scripts/campaign/manager.py` and the pods need no PyYAML. `workload.py` is `run-on-safe`'s jobs `provision` (check the call and submit the pod), `publish-track` (the Track links) and `cleanup` (stop the exact pod of the run attempt). `ssh.py` reaches the pod over SaFE's SSH, through the host key pinned in `known_hosts`: it is `execute`'s step `Wait for SaFE pod` (`wait`) and `cleanup`'s step `Revoke temporary SSH key` (`revoke`). |
+| [`scripts/safe/`](scripts/safe) | `config.py` names the pod sizes (`RESOURCE_FIELDS`) and reads the resource configuration; only its `safe_origin` parses the frontmatter, with PyYAML imported there, so `scripts/campaign/manager.py` and the pods need no PyYAML. `workload.py` is `run-on-safe`'s jobs `provision` (check the call and submit the pod), `publish-track` (the Track links) and `cleanup` (stop the exact pod of the run attempt). `ssh.py` reaches the pod over SaFE's SSH, trusting only the host keys of `SHEPHERD_SAFE_KNOWN_HOSTS`, which it writes to a temporary file of its own when it runs: it is `execute`'s step `Wait for SaFE pod` (`wait`) and `cleanup`'s step `Revoke temporary SSH key` (`revoke`). |
 | [`scripts/campaign/`](scripts/campaign) | The kernel playbook's own code (see [Kernel campaigns](#kernel-campaigns)): `manager.py` (checks a campaign, takes in the pod what each campaign returned, fetches what campaigns returned), `execute.py` (`execute`'s step `Run campaigns as UID 65534`, over `scripts/safe/ssh.py`), `run_in_pod.sh` (what that step runs in the pod as root), `read_output.py` (reads one returned file as the campaign's user for `manager.py collect-outputs`) and `runtime/` (what a campaign runs, copied whole into each campaign's own directory in the pod, with its agent's prompt `campaign.md`). |
 | [`scripts/github_api.py`](scripts/github_api.py), [`scripts/run_on_safe_status.py`](scripts/run_on_safe_status.py) | What the scripts share, standard library alone: reading GitHub's REST API (pages, errors), and what they agree on about a `run-on-safe` run (its published path, its title, its job `execute` and that job's states). |
 | [`playbooks/`](playbooks) | Each agent reads its task instructions from `main`. The kernel playbook also defines campaign limits under `## Task configuration`. [`example-playbook.md`](playbooks/example-playbook.md) is a template for issue playbooks. |
@@ -330,6 +330,13 @@ Then:
     when the system's trust lacks it. The MCP gateway trusts SaFE with it (`ca-cert-file` in
     `workflows/shared/safe-mcp.md`, whose step writes it, or the system's bundle without it); `scripts/safe/`, on
     the SaFE runner, adds it to the system's trust for SaFE's calls alone, never GitHub's.
+  - Variable `SHEPHERD_SAFE_KNOWN_HOSTS`, required, in the environment or the repository (Settings → Secrets and
+    variables → Actions → Variables): the OpenSSH `known_hosts` line of SaFE's SSH gateway,
+    `[global.primus-safe.amd.com]:2222 ssh-rsa <public key>`, one line per key. Take the key from a source
+    you trust, such as SaFE's administrators, and check it against that source; do not trust whatever
+    `ssh-keyscan` returns unchecked. `provision`'s step `Check the task` fails the run before a pod starts
+    when it is empty; besides that check, only `execute`'s steps `Wait for SaFE pod` and
+    `Run campaigns as UID 65534` read it.
 - **The App's tokens.** `run-on-safe`'s `provision` mints none. `publish-track` mints one with `Issues`
   write and `Actions` read, to read the run's attempt and its `execute`, and the manual fan-out one with
   `Actions` write, to dispatch a pass per request. Install these permissions on the App; it needs no
@@ -352,6 +359,8 @@ Before the first real dispatch, and after a change to the SaFE account, the imag
 1. On each `aklr-shepherd` runner and on the SaFE runner, `python3 -I -c 'import yaml'` succeeds.
 2. `SHEPHERD_APP_PRIVATE_KEY`, `SHEPHERD_SAFE_API_KEY` and `SHEPHERD_LLM_API_KEY` are each set in the
    `shepherd` environment or as repository secrets; in a fork, repository secrets are enough.
+   `SHEPHERD_SAFE_KNOWN_HOSTS` is set in the `shepherd` environment or as a repository variable, with a host
+   key checked against SaFE's own.
 3. The dedicated SaFE runner is online with its label (`SHEPHERD_SAFE_RUNNER`, or `aklr-shepherd-safe`),
    and its runner group is restricted as [The SaFE runner](#the-safe-runner) says.
 4. From that runner, `workload.py provision` starts a test pod in an allowed workspace, `ssh.py wait`
@@ -518,7 +527,8 @@ dispatches nothing and registers no runner.
 `Stopped`. `Run campaigns as UID 65534` (`scripts/campaign/execute.py`, at most 320 minutes)
 reaches the pod over SSH, copies the checked specs and the runtime into it, runs the
 campaigns there as UID 65534 (see [The campaign](#the-campaign)), and brings their outputs back for the
-artifact `campaign-<run attempt>`. Only that step has the model gateway's key and URL.
+artifact `campaign-<run attempt>`. Only that step has the model gateway's key and URL. Both steps trust only the
+host keys of `SHEPHERD_SAFE_KNOWN_HOSTS`.
 
 `cleanup` runs however `execute` ended, once `provision` gave a `workload_id`: `workload.py cleanup` stops
 that pod, only when SaFE has it as `shepherd-<run id>-<provision's attempt>` in an allowed workspace. SaFE's

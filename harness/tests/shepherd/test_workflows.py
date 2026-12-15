@@ -374,13 +374,11 @@ def test_the_shepherds_own_code_is_the_campaign_and_its_safe_scripts():
         "scripts/safe/workload.py",
         "scripts/wake_preflight.py",
     ]
-    assert (SHEPHERD / "scripts/safe/known_hosts").is_file()
     assert sorted(
         path.name for path in (SHEPHERD / "scripts/safe").iterdir() if path.name != "__pycache__"
     ) == [
         "__init__.py",
         "config.py",
-        "known_hosts",
         "ssh.py",
         "workload.py",
     ]
@@ -403,6 +401,7 @@ SAFE_RUNNER = "${{ vars.SHEPHERD_SAFE_RUNNER || 'aklr-shepherd-safe' }}"
 RUN_GATE = f"github.ref == 'refs/heads/main' && github.actor == '{APP}'"
 SAFE_KEY = {"SAFE_API_KEY": "${{ secrets.SHEPHERD_SAFE_API_KEY }}", **SAFE_CA}
 WORKLOAD = {"WORKLOAD_ID": "${{ needs.provision.outputs.workload_id }}"}
+KNOWN_HOSTS = {"SHEPHERD_SAFE_KNOWN_HOSTS": "${{ vars.SHEPHERD_SAFE_KNOWN_HOSTS }}"}
 SSH = "python3 -I harness/automations/shepherd/scripts/safe/ssh.py"
 EXECUTE = "python3 -I harness/automations/shepherd/scripts/campaign/execute.py"
 WAIT_STEP, RUN_STEP = "Wait for SaFE pod", "Run campaigns as UID 65534"
@@ -1541,15 +1540,24 @@ def test_a_run_on_safe_removes_its_pod_from_safe_once_its_campaign_ends():
 
 
 @pytest.mark.parametrize(
-    ("task", "taken"),
-    [(PLAYBOOK, True), ("example", False), (f"{PLAYBOOK}\nexample", False), ("", False)],
-    ids=["playbook", "other", "two-lines", "empty"],
+    ("task", "known_hosts", "taken"),
+    [
+        (PLAYBOOK, "[safe.test]:2222 ssh-rsa AAAA", True),
+        ("example", "[safe.test]:2222 ssh-rsa AAAA", False),
+        (f"{PLAYBOOK}\nexample", "[safe.test]:2222 ssh-rsa AAAA", False),
+        ("", "[safe.test]:2222 ssh-rsa AAAA", False),
+        (PLAYBOOK, "", False),
+        (PLAYBOOK, " \n\t", False),
+    ],
+    ids=["playbook", "other", "two-lines", "empty", "no-known-hosts", "blank-known-hosts"],
 )
-def test_a_run_on_safe_spends_nothing_on_a_task_it_has_no_campaign_for(task, taken):
+def test_a_run_on_safe_spends_nothing_on_a_task_it_has_no_campaign_or_safe_host_key_for(
+    task, known_hosts, taken
+):
     _, workflow = run_on_safe()
     step = {step.get("name"): step for step in workflow["jobs"]["provision"]["steps"]}["Check the task"]
-    assert step["env"] == {"TASK": "${{ inputs.task }}"} and "${{" not in step["run"]
-    env = {"PATH": os.environ["PATH"], "TASK": task}
+    assert step["env"] == {"TASK": "${{ inputs.task }}", **KNOWN_HOSTS} and "${{" not in step["run"]
+    env = {"PATH": os.environ["PATH"], "TASK": task, "SHEPHERD_SAFE_KNOWN_HOSTS": known_hosts}
     result = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", step["run"]], env=env, capture_output=True, text=True
     )
@@ -1613,8 +1621,19 @@ def test_a_campaign_waits_for_its_pod_then_runs_in_it_over_ssh_and_returns_its_f
     assert campaign["timeout-minutes"] >= 15 + wait["timeout-minutes"] + run["timeout-minutes"]
     assert wait["run"] == f"{SSH} wait --config {SAFE_CONFIG}"
     assert run["run"] == f"{EXECUTE} --config {SAFE_CONFIG}"
-    assert wait["env"] == {**SAFE_KEY, **WORKLOAD}
-    assert run["env"] == {**SAFE_KEY, **WORKLOAD, **MODEL_KEY}
+    assert wait["env"] == {**SAFE_KEY, **WORKLOAD, **KNOWN_HOSTS}
+    assert run["env"] == {**SAFE_KEY, **WORKLOAD, **KNOWN_HOSTS, **MODEL_KEY}
+    host_key_readers = [
+        (job_name, step.get("name"))
+        for job_name, job in workflow["jobs"].items()
+        for step in job["steps"]
+        if "SHEPHERD_SAFE_KNOWN_HOSTS" in json.dumps(step)
+    ]
+    assert host_key_readers == [
+        ("provision", "Check the task"),
+        ("execute", WAIT_STEP),
+        ("execute", RUN_STEP),
+    ]
     holders = [
         (job_name, step.get("name"))
         for job_name, job in workflow["jobs"].items()

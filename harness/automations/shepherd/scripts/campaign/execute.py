@@ -241,7 +241,6 @@ def execute_campaigns(args, environ):
     campaign = Path(runner_temp) / "campaign"
     files, campaign_subdirs = collect_campaign_inputs(campaign)
     archive = build_upload_archive(campaign, files)
-    ssh.load_pinned_gateways()
     api_client = workload.WorkflowApiClient(config, environ, enable_github=False)
     secrets = f"{model_key}\n{model_url}\n".encode()
     work_dir = Path(tempfile.mkdtemp(prefix="shepherd-ssh-", dir=runner_temp))

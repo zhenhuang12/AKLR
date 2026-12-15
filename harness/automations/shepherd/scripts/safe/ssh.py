@@ -13,7 +13,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from safe import workload
 
-KNOWN_HOSTS_FILE = Path(__file__).resolve().with_name("known_hosts")
 POD_POLL_INTERVAL_SECONDS = 30
 MAX_RETRY_ATTEMPTS = 20
 SSH_TIMEOUT_SECONDS = 600
@@ -76,13 +75,14 @@ def workload_identity_from_env(environ):
     return workload_id, workload_name_from_env(environ, "GITHUB_RUN_ATTEMPT")
 
 
-def load_pinned_gateways():
-    if re.search(r"\s", str(KNOWN_HOSTS_FILE)):
-        raise ValueError(f"{KNOWN_HOSTS_FILE} has a space in its path, which ssh's options cannot take")
+def load_pinned_gateways(environ):
     hosts = set()
-    for line in KNOWN_HOSTS_FILE.read_text(encoding="utf-8").splitlines():
-        if line.strip() and not line.startswith("#"):
-            hosts.update(line.split()[0].split(","))
+    for line in environ.get("SHEPHERD_SAFE_KNOWN_HOSTS", "").splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and not fields[0].startswith(("#", "@")):
+            hosts.update(fields[0].split(","))
+    if not hosts:
+        raise ValueError("SHEPHERD_SAFE_KNOWN_HOSTS has no known_hosts entry")
     return hosts
 
 
@@ -129,7 +129,7 @@ def resolve_ssh_target(workload_details, workload_id, config, gateways):
 def wait_for_pod(args, environ):
     config = workload.read_config(args.config)
     workload_id, workload_name = workload_identity_from_env(environ)
-    gateways = load_pinned_gateways()
+    gateways = load_pinned_gateways(environ)
     api_client = workload.WorkflowApiClient(config, environ, enable_github=False)
     last = None
     try:
@@ -159,9 +159,10 @@ def wait_for_pod(args, environ):
 
 
 class PodSshClient:
-    def __init__(self, target, key_file, environment):
+    def __init__(self, target, key_file, known_hosts_file, environment):
         self.user, self.host, self.port = target
         self.key_file, self.environment = str(key_file), environment
+        self.known_hosts_file = str(known_hosts_file)
 
     def ssh_options(self):
         settings = (
@@ -169,7 +170,7 @@ class PodSshClient:
             "IdentityAgent=none",
             "BatchMode=yes",
             "StrictHostKeyChecking=yes",
-            f"UserKnownHostsFile={KNOWN_HOSTS_FILE}",
+            f'UserKnownHostsFile="{self.known_hosts_file.replace("%", "%%")}"',
             "GlobalKnownHostsFile=/dev/null",
             "HostKeyAlgorithms=rsa-sha2-512,rsa-sha2-256",
             "ConnectTimeout=30",
@@ -289,6 +290,13 @@ def register_public_key(api_client, work_dir, marker, environment, registered):
 
 @contextlib.contextmanager
 def open_pod_session(api_client, config, environ, workload_id, workload_name, work_dir):
+    gateways = load_pinned_gateways(environ)
+    known_hosts_file = work_dir / "known_hosts"
+    if re.search(r'["\\\x00-\x1f]', str(known_hosts_file)):
+        raise ValueError(
+            f"{known_hosts_file} has a quote, backslash or control character, which ssh cannot take"
+        )
+    known_hosts_file.write_text(environ["SHEPHERD_SAFE_KNOWN_HOSTS"], encoding="utf-8")
     previous = {signum: signal.getsignal(signum) for signum in STOP_SIGNALS}
     for signum in STOP_SIGNALS:
         signal.signal(signum, stop_on_signal)
@@ -298,13 +306,13 @@ def open_pod_session(api_client, config, environ, workload_id, workload_name, wo
             f"reading workload {workload_id}",
             lambda: workload.fetch_verified_workload(api_client, config, workload_id, workload_name),
         )
-        ready = resolve_ssh_target(workload_details, workload_id, config, load_pinned_gateways())
+        ready = resolve_ssh_target(workload_details, workload_id, config, gateways)
         if not ready:
             raise workload.SafeRequestError(f"pod {workload_name} does not run with an sshCommand")
         environment = {"PATH": environ.get("PATH") or os.defpath, "HOME": str(work_dir), "LC_ALL": "C.UTF-8"}
         marker = f"{KEY_MARKER_PREFIX}{workload_name}"
         key_file = register_public_key(api_client, work_dir, marker, environment, registered)
-        yield PodSshClient(ready[1], key_file, environment), ready[0]
+        yield PodSshClient(ready[1], key_file, known_hosts_file, environment), ready[0]
     except BaseException:
         failing = True
         raise

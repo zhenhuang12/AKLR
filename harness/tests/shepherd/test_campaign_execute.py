@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from fake_safe import (
     GATEWAY,
+    KNOWN_HOSTS,
     LLM_KEY,
     LLM_URL,
     NAME,
@@ -37,8 +38,14 @@ import json, os, shutil, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
 tool, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 data = sys.stdin.buffer.read() if tool == "ssh" else b""
+known_hosts = None
+for arg in args:
+    if arg.startswith('UserKnownHostsFile="') and arg.endswith('"'):
+        path = arg[len('UserKnownHostsFile="') : -1].replace("%%", "%")
+        known_hosts = {"path": path, "text": open(path).read() if os.path.isfile(path) else None}
+entry = {"tool": tool, "argv": args, "env": dict(os.environ), "stdin": data.decode(), "known_hosts": known_hosts}
 with open(os.path.join(here, "..", "tools.jsonl"), "a") as log:
-    log.write(json.dumps({"tool": tool, "argv": args, "env": dict(os.environ), "stdin": data.decode()}) + "\\n")
+    log.write(json.dumps(entry) + "\\n")
 if tool == "ssh-keygen":
     os.execv(REAL, [REAL] + args)
 target = args[-1] if tool == "ssh" else args[-2]
@@ -144,8 +151,8 @@ def fake_pod(execute, monkeypatch, tmp_path):
             os.kill(int(child.read_text()), signal.SIGKILL)
 
 
-def stage_campaign(tmp_path, campaigns=1, extra=()):
-    campaign = tmp_path / "runner/campaign"
+def stage_campaign(tmp_path, campaigns=1, extra=(), runner="runner"):
+    campaign = tmp_path / runner / "campaign"
     campaign.mkdir(parents=True, exist_ok=True)
     (campaign / "container.env").write_text("MAIN_SHA=0123\nEFFORT=high\n")
     if campaigns == 1:
@@ -180,8 +187,8 @@ def run(execute, capsys, tmp_path, faults=None, **env):
     return code, printed.out, printed.err
 
 
-def fetched_outputs(tmp_path, subdir=""):
-    out = tmp_path / "runner/campaign/out" / subdir
+def fetched_outputs(tmp_path, subdir="", runner="runner"):
+    out = tmp_path / runner / "campaign/out" / subdir
     return sorted(path.name for path in out.iterdir() if path.is_file()) if out.is_dir() else []
 
 
@@ -246,11 +253,54 @@ def test_ssh_tools_trust_only_pinned_gateway_without_secrets(execute, safe, fake
         if call["tool"] != "ssh-keygen":
             argv = " ".join(call["argv"])
             assert "-F /dev/null" in argv and "StrictHostKeyChecking=yes" in argv
-            assert f"UserKnownHostsFile={SCRIPTS / 'safe/known_hosts'}" in argv
             assert "GlobalKnownHostsFile=/dev/null" in argv and "IdentityAgent=none" in argv
             assert f"{USER}.{POD}.pytorch.bash.{WORKSPACE}@{GATEWAY}" in argv
     carrying = [call for call in calls if LLM_KEY in call["stdin"]]
     assert len(carrying) == 1 and carrying[0]["tool"] == "ssh"
+    assert_known_hosts_bound_to_one_removed_file(calls, tmp_path / "runner")
+
+
+def assert_known_hosts_bound_to_one_removed_file(calls, runner_temp):
+    transfers = [call for call in calls if call["tool"] != "ssh-keygen"]
+    assert {call["tool"] for call in transfers} == {"ssh", "scp"}
+    paths = set()
+    for call in transfers:
+        assert call["known_hosts"] is not None, call["argv"]
+        assert call["known_hosts"]["text"] == KNOWN_HOSTS
+        paths.add(call["known_hosts"]["path"])
+    [path] = paths
+    known_hosts_file = Path(path)
+    assert known_hosts_file.parent.parent == runner_temp
+    assert known_hosts_file.parent.name.startswith("shepherd-ssh-")
+    assert not known_hosts_file.parent.exists()
+
+
+def test_known_hosts_path_with_space_and_percent_is_quoted(execute, safe, fake_pod, capsys, tmp_path):
+    runner = "runner temp %d"
+    stage_campaign(tmp_path, runner=runner)
+    code, _, err = run(execute, capsys, tmp_path, RUNNER_TEMP=str(tmp_path / runner))
+    assert code == 0, err
+    calls = tool_calls(tmp_path)
+    assert_known_hosts_bound_to_one_removed_file(calls, tmp_path / runner)
+    assert all("runner temp %%d" in " ".join(call["argv"]) for call in calls if call["tool"] != "ssh-keygen")
+    assert fetched_outputs(tmp_path, runner=runner) == sorted(RETURNED)
+
+
+def test_runner_temp_ssh_cannot_quote_does_nothing(execute, safe, fake_pod, capsys, tmp_path):
+    runner = 'runner "temp'
+    stage_campaign(tmp_path, runner=runner)
+    code, _, err = run(execute, capsys, tmp_path, RUNNER_TEMP=str(tmp_path / runner))
+    assert code == 2 and "quote" in err
+    assert safe.calls == [] and tool_calls(tmp_path) == []
+    assert [path.name for path in (tmp_path / runner).iterdir()] == ["campaign"]
+
+
+def test_execute_rejects_known_hosts_without_the_gateway(execute, safe, fake_pod, capsys, tmp_path):
+    stage_campaign(tmp_path)
+    known_hosts = KNOWN_HOSTS.replace(":2222", ":2223")
+    code, _, err = run(execute, capsys, tmp_path, SHEPHERD_SAFE_KNOWN_HOSTS=known_hosts)
+    assert code == 1 and "known_hosts pins no key" in err
+    assert not safe.sent("POST") and tool_calls(tmp_path) == []
 
 
 def test_multiple_campaigns_round_trip_by_index(execute, safe, fake_pod, capsys, tmp_path):
@@ -456,8 +506,19 @@ def test_key_removal_failure_fails(execute, safe, fake_pod, capsys, tmp_path):
         {"ANTHROPIC_API_KEY": "two\nlines"},
         {"ANTHROPIC_BASE_URL": ""},
         {"RUNNER_TEMP": None},
+        {"SHEPHERD_SAFE_KNOWN_HOSTS": None},
+        {"SHEPHERD_SAFE_KNOWN_HOSTS": ""},
     ],
-    ids=["workload", "attempt", "no-model-key", "newline", "no-model-url", "no-runner-temp"],
+    ids=[
+        "workload",
+        "attempt",
+        "no-model-key",
+        "newline",
+        "no-model-url",
+        "no-runner-temp",
+        "no-known-hosts",
+        "empty-known-hosts",
+    ],
 )
 def test_invalid_environment_does_nothing(execute, safe, fake_pod, capsys, tmp_path, env):
     stage_campaign(tmp_path)

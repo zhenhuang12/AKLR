@@ -1,6 +1,4 @@
-import base64
 import datetime
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -9,6 +7,7 @@ import pytest
 from fake_safe import (
     ATTEMPT,
     GATEWAY,
+    KNOWN_HOSTS,
     NAME,
     POD,
     RUN_ID,
@@ -129,13 +128,29 @@ def test_unexpected_ssh_command_is_rejected(ssh, safe, capsys, tmp_path, ssh_com
     assert code == 1 and "sshCommand" in err
 
 
-def test_pinned_gateway_key_is_safe_rsa_key():
-    text = (SAFE_SCRIPTS / "known_hosts").read_text()
-    lines = [line for line in text.splitlines() if line and not line.startswith("#")]
-    assert [line.split()[:2] for line in lines] == [[f"[{GATEWAY}]:2222", "ssh-rsa"]]
-    key_digest = hashlib.sha256(base64.b64decode(lines[0].split()[2])).digest()
-    fingerprint = "SHA256:" + base64.b64encode(key_digest).decode().rstrip("=")
-    assert fingerprint == "SHA256:B2Q/FSbfxCHf8EySqdPZvOOTqhbZbTHn+slDEBE22Tk"
+def test_no_gateway_key_is_kept_in_the_repository():
+    assert not (SAFE_SCRIPTS / "known_hosts").exists()
+
+
+@pytest.mark.parametrize("known_hosts", [None, "", " \n\n"], ids=["missing", "empty", "blank"])
+def test_wait_without_known_hosts_does_nothing(ssh, safe, capsys, tmp_path, known_hosts):
+    code, _, err = run(ssh, capsys, tmp_path, "wait", SHEPHERD_SAFE_KNOWN_HOSTS=known_hosts)
+    assert code == 2 and "SHEPHERD_SAFE_KNOWN_HOSTS" in err
+    assert safe.calls == []
+
+
+@pytest.mark.parametrize(
+    "known_hosts",
+    [
+        KNOWN_HOSTS.replace(":2222", ":2223"),
+        KNOWN_HOSTS.replace(GATEWAY, "other.primus-safe.amd.com"),
+        KNOWN_HOSTS.replace(f"[{GATEWAY}]", f"@revoked [{GATEWAY}]"),
+    ],
+    ids=["port", "host", "revoked"],
+)
+def test_wait_rejects_known_hosts_without_the_gateway(ssh, safe, capsys, tmp_path, known_hosts):
+    code, _, err = run(ssh, capsys, tmp_path, "wait", SHEPHERD_SAFE_KNOWN_HOSTS=known_hosts)
+    assert code == 1 and "known_hosts pins no key" in err
 
 
 def test_revoke_removes_only_provision_attempt_keys(ssh, safe, capsys, tmp_path):
