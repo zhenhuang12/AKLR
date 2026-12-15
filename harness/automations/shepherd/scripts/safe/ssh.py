@@ -203,11 +203,20 @@ class PodSshClient:
             self.raise_transfer_error("ssh", exit_code, stderr)
         return exit_code, stdout
 
-    def run_command(self, operation, command, data=b""):
-        exit_code, stdout = retry_transient_errors(operation, lambda: self.run_ssh_command(command, data))
+    def read_reply(self, command, data, reply):
+        exit_code, stdout = self.run_ssh_command(command, data)
+        if exit_code != 0:
+            return exit_code, None
+        match = reply.fullmatch(stdout)
+        if not match:
+            raise SshConnectionError(f"the pod's reply is incomplete or malformed ({len(stdout)} bytes)")
+        return exit_code, match
+
+    def run_command(self, operation, command, reply, data=b""):
+        exit_code, match = retry_transient_errors(operation, lambda: self.read_reply(command, data, reply))
         if exit_code != 0:
             raise workload.SafeRequestError(f"{operation}: the pod's command exited {exit_code}")
-        return stdout
+        return match
 
     def download_file(self, remote_path, local_path):
 

@@ -1,5 +1,6 @@
 import contextlib
 import datetime
+import fcntl
 import importlib.util
 import json
 import os
@@ -69,8 +70,14 @@ if mode == "partial":
     sys.exit(sys.stderr.write("Connection closed by remote host\\n") and 1)
 if mode == "hang":
     time.sleep(60)
+if mode == "empty":
+    sys.exit(0)
 if tool == "scp":
     shutil.copyfile(target.split(":", 1)[1], args[-1])
+    code = 0
+elif mode in ("silent", "truncated"):
+    ran = subprocess.run(["bash", "-c", target], input=data, capture_output=True)
+    sys.stdout.buffer.write(ran.stdout[: len(ran.stdout) // 2] if mode == "truncated" else b"")
     code = 0
 else:
     code = subprocess.run(["bash", "-c", target], input=data).returncode
@@ -143,7 +150,7 @@ def fake_pod(execute, monkeypatch, tmp_path):
     (scripts / "campaign/__pycache__/manager.cpython-312.pyc").write_bytes(b"\0stale")
     monkeypatch.setattr(execute, "SCRIPTS_DIR", scripts)
     monkeypatch.setattr(execute, "POD_DIR", str(tmp_path / "root/shepherd"))
-    monkeypatch.setattr(execute, "STATUS_WAIT_SECONDS", 30)
+    monkeypatch.setattr(execute, "STATUS_WAIT_SECONDS", 0.1)
     yield tmp_path
     child = control / "child"
     if child.exists():
@@ -173,7 +180,7 @@ def tool_calls(tmp_path, tool=None):
 
 
 def status_calls(tmp_path):
-    return [call for call in tool_calls(tmp_path, "ssh") if "flock -w" in call["argv"][-1]]
+    return [call for call in tool_calls(tmp_path, "ssh") if "-E 75" in call["argv"][-1]]
 
 
 def run(execute, capsys, tmp_path, faults=None, **env):
@@ -392,7 +399,7 @@ def test_symlinked_output_is_not_downloaded(execute, safe, fake_pod, capsys, tmp
     [
         {"uploaded": ["after", "before"]},
         {"flock -n 9": ["after", "before"]},
-        {"flock -w": ["after", "before"]},
+        {"-E 75": ["after", "before"]},
         {"out/changes.patch": ["before"]},
     ],
     ids=["at-upload", "at-start", "while-waiting", "while-fetching"],
@@ -433,7 +440,74 @@ def test_status_waits_for_campaign_completion(execute, safe, fake_pod, capsys, t
     (tmp_path / "control/sleep").write_text("2")
     code, _, err = run(execute, capsys, tmp_path)
     assert code == 0, err
-    assert len(status_calls(tmp_path)) == 1
+    assert len(status_calls(tmp_path)) > 1
+    assert campaign_run_count(tmp_path) == 1
+
+
+def run_status_command(execute, pod_dir):
+    return subprocess.run(
+        ["bash", "-c", execute.build_status_command()], capture_output=True, timeout=5, cwd=pod_dir.parent
+    )
+
+
+def test_status_probe_answers_at_once_while_campaign_runs(execute, fake_pod, tmp_path):
+    execute.STATUS_WAIT_SECONDS = 30
+    pod_dir = Path(execute.POD_DIR)
+    pod_dir.mkdir(parents=True)
+    (pod_dir / "started").write_text("")
+    with open(pod_dir / "lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        probe = run_status_command(execute, pod_dir)
+    assert (probe.returncode, probe.stdout) == (0, b"running\n")
+
+
+@pytest.mark.parametrize(
+    ("files", "returncode", "stdout"),
+    [
+        ({}, 0, b"unlaunched\n"),
+        ({"started": ""}, 0, b"lost\n"),
+        ({"started": "", "exit_code": "3\n"}, 0, b"ended 3\n"),
+        ({"started": "", "exit_code": "x\n"}, 96, b""),
+        ({"started": "", "exit_code": ""}, 96, b""),
+    ],
+    ids=["unlaunched", "lost", "ended", "garbled-exit-code", "empty-exit-code"],
+)
+def test_status_command_reports_each_pod_state(execute, fake_pod, tmp_path, files, returncode, stdout):
+    pod_dir = Path(execute.POD_DIR)
+    pod_dir.mkdir(parents=True)
+    for name, text in files.items():
+        (pod_dir / name).write_text(text)
+    probe = run_status_command(execute, pod_dir)
+    assert (probe.returncode, probe.stdout) == (returncode, stdout)
+
+
+@pytest.mark.parametrize(
+    "faults",
+    [
+        {"uploaded": ["empty", "silent", "truncated"]},
+        {"flock -n 9": ["empty", "silent", "truncated"]},
+        {"-E 75": ["empty", "silent", "truncated"]},
+        {"head -c 20 uid": ["empty", "silent", "truncated"]},
+    ],
+    ids=["at-upload", "at-start", "while-waiting", "at-report"],
+)
+def test_incomplete_reply_is_read_again_without_restart(execute, safe, fake_pod, capsys, tmp_path, faults):
+    stage_campaign(tmp_path)
+    code, out, err = run(execute, capsys, tmp_path, faults)
+    assert code == 0, err
+    assert campaign_run_count(tmp_path) == 1
+    assert fetched_outputs(tmp_path) == sorted(RETURNED)
+    assert "uid 65534" in out and err.count("incomplete or malformed") == 3
+
+
+def test_reply_that_stays_incomplete_is_refused(execute, safe, fake_pod, capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(execute.ssh, "MAX_RETRY_ATTEMPTS", 2)
+    stage_campaign(tmp_path)
+    (tmp_path / "control/sleep").write_text("1")
+    code, _, err = run(execute, capsys, tmp_path, {"-E 75": ["truncated", "truncated"]})
+    assert code == 1 and "2 attempts failed" in err and "bytes" in err
+    assert "runn" not in err and "b'" not in err
+    assert campaign_run_count(tmp_path) == 1 and safe.keys == []
 
 
 def test_lost_worker_fails_without_restart(execute, safe, fake_pod, capsys, tmp_path):
@@ -443,7 +517,7 @@ def test_lost_worker_fails_without_restart(execute, safe, fake_pod, capsys, tmp_
     code, _, err = run(execute, capsys, tmp_path)
     assert time.monotonic() - started < 20
     assert code == 1 and "without an exit code" in err
-    assert campaign_run_count(tmp_path) == 1 and len(status_calls(tmp_path)) == 1 and safe.keys == []
+    assert campaign_run_count(tmp_path) == 1 and status_calls(tmp_path) and safe.keys == []
     code, _, err = run(execute, capsys, tmp_path)
     assert code == 1 and campaign_run_count(tmp_path) == 1
 
@@ -481,7 +555,7 @@ def test_cancelled_execute_removes_key(execute, safe, fake_pod, capsys, tmp_path
     timer = threading.Timer(2.0, os.kill, (os.getpid(), signal.SIGTERM))
     timer.start()
     try:
-        code, _, err = run(execute, capsys, tmp_path, {"flock -w": ["hang"]})
+        code, _, err = run(execute, capsys, tmp_path, {"-E 75": ["hang"]})
     finally:
         timer.cancel()
     assert code == 128 + signal.SIGTERM and "SIGTERM" in err
