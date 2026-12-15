@@ -45,6 +45,34 @@ from pathlib import Path
 # probe, 2026-11-26; a whole GEMM reaches 1476-1512), fp8 3150-3320 TF/s at 12288^3-16384^3 (2026-09-04). HBM read: 6.5-6.9
 # TB/s (read-only kernels and the MoE and logits read probes, 2026-11-26).
 BF16_FLOPS, FP8_FLOPS, HBM_READ = 1749e12, 3200e12, 6.59e12
+MFMA_RATES = {
+    "bf16": (
+        BF16_FLOPS,
+        "2447-2468",
+        "1.4",
+        "roofline.py notes that a whole bf16 GEMM has reached 1476-1512 TF/s (a note, with no evidence line): the "
+        "last tenth or so over a compute floor may not be time left",
+    ),
+    "fp8": (
+        FP8_FLOPS,
+        "4899-4949",
+        "1.5",
+        "roofline.py notes that fp8 GEMMs at 12288^3-16384^3 read 3150-3320 TF/s (a note, with no evidence line): "
+        "large fp8 GEMMs reach about this rate",
+    ),
+    "fp4": (
+        FP8_FLOPS,
+        "9382-9591",
+        "2.9",
+        "roofline.py notes no rate a whole fp4 GEMM has reached: the compute floor is an estimate",
+    ),
+    "int8": (
+        FP8_FLOPS,
+        "",
+        "",
+        "roofline.py notes no rate a whole int8 GEMM has reached: the compute floor is an estimate",
+    ),
+}
 # AKLR's timer: an empty kernel, and each further launch in the call (a large-m GEMM probe reads 4.00-4.03 and
 # 7.75-7.77 us for one and two kernels; first read on small-m probes)
 KERNEL_US, EXTRA_LAUNCH_US = 3.95, 3.72
@@ -103,8 +131,24 @@ def tensor_bytes(contract, point) -> dict[str, int]:
     return sizes
 
 
+def _mfma_dtype(dtype: str) -> str:
+    if dtype in ("bfloat16", "float16", "float32"):
+        return "bf16"
+    if dtype == "int8":
+        return "int8"
+    return "fp4" if dtype.startswith("float4") else "fp8"
+
+
 def _rate(dtype: str) -> float:
-    return BF16_FLOPS if dtype in ("bfloat16", "float16", "float32") else FP8_FLOPS
+    return MFMA_RATES[_mfma_dtype(dtype)][0]
+
+
+def mfma_type(raw: dict) -> str | None:
+    model = MODELS.get(raw["contract_id"].split("@")[0])
+    if model is fused_moe:
+        return "fp4" if raw.get("attrs", {}).get("act_quant") == 4 else "fp8"
+    operand = {gemm: "a", paged_logits: "q"}.get(model)
+    return _mfma_dtype(raw["inputs"][operand]["dtype"]) if operand else None
 
 
 def gemm(contract, point, sizes, request):
@@ -160,7 +204,8 @@ def fused_moe(contract, point, sizes, request):
     megabytes = byte_count / 1e6
     floor, why = moe_floor(megabytes)
     outside = ""
-    if not (8 <= axes["n_tokens"] <= 320 and 284 <= megabytes <= 1717 * 1.01) or masked:
+    fitted = 8 <= axes["n_tokens"] <= 320 and 284 <= megabytes <= 1717 * 1.01
+    if not fitted or masked or axes["n_experts"] != 513:
         outside = "the law was fitted on 8-320 tokens, 513 experts without a mask, 284-1717 MB"
     return flops / FP8_FLOPS, byte_count, note, floor, why, outside
 
@@ -308,24 +353,20 @@ def load_times(path: Path) -> tuple[dict[str, float], dict[str, float]]:
     return {k: v * 1e3 for k, v in raw.items()}, {}
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("schema", type=Path)
-    parser.add_argument("--times", type=Path)
-    parser.add_argument("--json", action="store_true")
-    args = parser.parse_args()
-    rows = bounds(args.schema)
-    kernel, baseline = load_times(args.times) if args.times else ({}, {})
+def with_times(rows: list[dict], kernel: dict[str, float], baseline: dict[str, float]) -> list[dict]:
+    timed = []
     for row in rows:
+        row = dict(row)
         for label, times in (("kernel", kernel), ("baseline", baseline)):
             if row["workload"] in times:
                 row[f"{label}_us"] = times[row["workload"]]
                 if row["floor_us"] is not None:
                     row[f"{label}_attainment"] = row["floor_us"] / times[row["workload"]]
-    if args.json:
-        for row in rows:
-            print(json.dumps(row))
-        return 0
+        timed.append(row)
+    return timed
+
+
+def report(rows: list[dict], kind: str | None, kernel: bool) -> None:
     parts = [row["workload"].split(",") for row in rows]  # the axes whose value changes between the workloads
     moving = [index for index in range(min(map(len, parts))) if len({part[index] for part in parts}) > 1]
     short = [",".join(part[index] for index in (moving or [0])) for part in parts]
@@ -395,11 +436,17 @@ def main() -> int:
         ("bytes counted: " if len(counted) == 1 else f"bytes counted, at the last workload ({short[-1]}): ")
         + f"{rows[-1]['bytes_counted']} [{rows[0]['model']}]"
     )
-    if not no_floor:
+    if not no_floor and kind:
+        rate, read, above, _ = MFMA_RATES[kind]
         print(
-            "compute terms use 1749 TF/s (bf16) and 3200 TF/s (fp8, fp4); a register-operand microbenchmark read "
-            "2447-2468, 4899-4949 and 9382-9591 (triton/gluon/mfma.md): where compute sets the number it is an "
-            "estimate, up to 1.4-1.5x (fp4: 2.9x) above what the MFMAs alone need"
+            f"compute terms use {rate / 1e12:.0f} TF/s ({kind}); "
+            + (
+                f"a register-operand microbenchmark read {read} (triton/gluon/mfma.md): where compute sets the "
+                f"number it is an estimate, up to {above}x above what the MFMAs alone need"
+                if read
+                else "no register-operand microbenchmark of it is recorded: where compute sets the number it is an "
+                "estimate"
+            )
         )
     print(
         f"one more launch in the call adds about 4 us on this timer ({EXTRA_LAUNCH_US} in the probes of roofline.py, "
@@ -409,6 +456,21 @@ def main() -> int:
         at_floor = sum(row["baseline_us"] / row["floor_us"] for row in rows) / len(rows)
         now = sum(row["baseline_us"] / row["kernel_us"] for row in rows) / len(rows)
         print(f"mean speedup over the baseline: {now:.3f} now, {at_floor:.2f} at the floor")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("schema", type=Path)
+    parser.add_argument("--times", type=Path)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    kernel, baseline = load_times(args.times) if args.times else ({}, {})
+    rows = with_times(bounds(args.schema), kernel, baseline)
+    if args.json:
+        for row in rows:
+            print(json.dumps(row))
+        return 0
+    report(rows, mfma_type(json.loads(args.schema.read_text())), bool(kernel))
     return 0
 
 

@@ -22,10 +22,11 @@ same under both. The scores and top-k are other pages: [cases/fp8_paged_mqa_logi
 [cases/dsa_sparse_mla_8_heads](dsa_sparse_mla_8_heads.md) (the sparse attention). Family map:
 [triton/kernels/kernel_library](../triton/kernels/kernel_library.md) §2.
 
-Five are read whole: a small key kernel (keys alone, 12, 24, 40, 48, 56 tokens), a large key kernel (keys alone,
-5120–16384), a 1-token kernel (query heads and keys), a mid query kernel (1024–4096; the 400–512 kernel has its
-source) and a large query kernel (5120–16384). Of the other 36 only the host entry was read (launched functions,
-grids, wave counts; evaluated on a CPU).
+Four are read whole: a small key kernel (keys alone, 12, 24, 40, 48, 56 tokens), a large key kernel (keys alone,
+5120–16384), a mid query kernel (1024–4096; the 400–512 kernel has its source) and a large query kernel
+(5120–16384). A fifth, the 1-token kernel (query heads and keys), is an earlier version read whole and quoted here,
+not carried whole: every line that names it, § Code 1 and 2 included, is historical, its text as it was read. Of the
+other 36 only the host entry was read (launched functions, grids, wave counts; evaluated on a CPU).
 
 ## Applies when
 
@@ -84,7 +85,8 @@ grids, wave counts; evaluated on a CPU).
 
 ## Mechanism
 
-**Common to the five kernels.** bf16 `mfma` on `AMDMFMALayout(version=4, instr_shape=[16, 16, 32])`, fp32 accumulators;
+**Common to the five kernels read whole, the historical 1-token one included.** bf16 `mfma` on
+`AMDMFMALayout(version=4, instr_shape=[16, 16, 32])`, fp32 accumulators;
 rounding where the reference rounds. LayerNorm by `gl.rsqrt`; scale `gl.exp2(gl.ceil(gl.log2(max(amax, 1e-4) /
 448)))`. Every launch that normalizes, turns or transforms passes `enable_fp_fusion=False` so products and sums round
 separately as the reference does ([triton/numerics](../triton/numerics.md) §6). None sets `waves_per_eu`.
@@ -97,7 +99,7 @@ projection in one grid (§ Code 1; [triton/moe](../triton/moe.md) §3): row tile
 partials to scratch; launch 2 adds a row's partials in fixed order, rounds and finishes the row
 ([triton/gemm](../triton/gemm.md) §9).
 
-- **1 token, second op**: 672 one-wave programs, then 33. 512 project the query, 8 of 4096 columns each
+- **1 token, second op** (historical): 672 one-wave programs, then 33. 512 project the query, 8 of 4096 columns each
   on one row of the 16-row instruction ([triton/gluon/mfma](../triton/gluon/mfma.md) §8), K steps of 512 through
   two padded LDS slots; 160 are 16 K splits × (8 key + 2 gate tiles), `buffer_load` straight into operand layouts.
   Key partials laid `[split // 4][token][column][split % 4]` so the finish reads four splits in one 16-byte access.
@@ -123,7 +125,7 @@ head's scale to scratch. No bf16 query scratch, no second pass.
   at 16384 one launch does both. Per-size picks: § Code 6.
 
 **Hadamard**: seven butterfly stages (stage 0 folded into RoPE's output), written three ways (§ Code 4): a
-`DistributedLinearLayout` per stage moved by `gl.convert_layout` (small key and 1-token kernels;
+`DistributedLinearLayout` per stage moved by `gl.convert_layout` (small key and historical 1-token kernels;
 [triton/gluon/layouts](../triton/gluon/layouts.md) §2, §7); register adds plus inline DPP `v_mov_b32` across lanes
 (large key, mid and large query kernels; [triton/gluon/wave_ops](../triton/gluon/wave_ops.md) §6.6); `gl.gather`
 in the mid query kernel's finish. LDS layouts differ by kernel (swizzled, XOR on the global side, padded): costs in
@@ -146,7 +148,7 @@ kernel's projection) the token count are constexprs from the call.
 
 ### 1. One grid for the three projections, and where a split's partials go
 
-The 1-token kernel, `_projections` and the tail of `_key_gate_tile`: query tiles first, then key and gate tiles
+Historical: the 1-token kernel, `_projections` and the tail of `_key_gate_tile`: query tiles first, then key and gate tiles
 per K split; key partials stored four splits to a 16-byte group.
 
 ```python
@@ -161,7 +163,7 @@ partials at `KG + SPLITS * M * 128`.
 
 ### 2. One query head: gate partials, rounding points, scale, head weight
 
-The 1-token kernel, `_query` (finish program (token, head + 1)). Rounding points: [triton/numerics](../triton/numerics.md) §1.
+Historical: the 1-token kernel, `_query` (finish program (token, head + 1)). Rounding points: [triton/numerics](../triton/numerics.md) §1.
 
 ```python
     gate_value = gl.sum(gate_partials, 0).to(gl.bfloat16).to(gl.float32)

@@ -773,7 +773,21 @@ def case_measured(page: dict, raw: dict) -> list[str]:
     return texts
 
 
-def nearest_kernels(schema: dict, root: Path, top: int) -> list[tuple[float, dict, Path]]:
+def definitions(root: Path, contract_id: str) -> list[tuple[dict, Path]]:
+    found = []
+    for path in sorted(root.glob("aklr/**/impls/**/*.json")):
+        try:
+            raw = json.loads(path.read_text())
+        except ValueError:
+            continue
+        if raw.get("contract_id") == contract_id:
+            found.append((raw, path))
+    return found
+
+
+def nearest_kernels(
+    schema: dict, root: Path, top: int, defined: list[tuple[dict, Path]] | None = None
+) -> list[tuple[float, dict, Path]]:
     """Delivered kernels of the schema's op, those of its own variant first, then nearest first: the distance over
     the named axes plus the share of the task's workloads the kernel was not built near (``built_near``), so a
     kernel built for none of the task's sizes ranks one octave farther (several definitions of one shape differ only
@@ -781,12 +795,8 @@ def nearest_kernels(schema: dict, root: Path, top: int) -> list[tuple[float, dic
     the axes'."""
     mine = named_axes(schema)
     found = []
-    for path in sorted(root.glob("aklr/**/impls/**/*.json")):
-        try:
-            raw = json.loads(path.read_text())
-        except ValueError:
-            continue
-        if raw.get("contract_id") != schema["contract_id"] or not raw.get("kernel", {}).get("sources"):
+    for raw, path in definitions(root, schema["contract_id"]) if defined is None else defined:
+        if not raw.get("kernel", {}).get("sources"):
             continue
         if raw.get("name") == schema.get("name") and raw.get("workloads") == schema.get("workloads"):
             continue  # the task itself; a kernel of the same shape with other workloads is the nearest there is
@@ -802,18 +812,15 @@ def nearest_kernels(schema: dict, root: Path, top: int) -> list[tuple[float, dic
     )[:top]
 
 
-def empty_twins(schema: dict, root: Path) -> list[tuple[dict, Path]]:
+def empty_twins(
+    schema: dict, root: Path, defined: list[tuple[dict, Path]] | None = None
+) -> list[tuple[dict, Path]]:
     """Other definitions of the task's shape and variant that hold no kernel: tasks of the same shape at other
     sizes, nothing written and nothing stored."""
     mine, found = named_axes(schema), []
-    for path in sorted(root.glob("aklr/**/impls/**/*.json")):
-        try:
-            raw = json.loads(path.read_text())
-        except ValueError:
-            continue
+    for raw, path in definitions(root, schema["contract_id"]) if defined is None else defined:
         if (
-            raw.get("contract_id") == schema.get("contract_id")
-            and not (raw.get("kernel") or {}).get("sources")
+            not (raw.get("kernel") or {}).get("sources")
             and variant(raw) == variant(schema)
             and named_axes(raw) == mine
             and raw.get("workloads") != schema.get("workloads")
@@ -1733,9 +1740,10 @@ def main() -> int:
 
     print(f"# {schema.get('name', args.schema.name)} ({schema['contract_id']})\n")
     print("## 1. The floor of each workload\n")
-    sys.argv = [sys.argv[0], str(args.schema)] + (["--times", str(args.times)] if args.times else [])
-    roofline.main()
     rows = roofline.bounds(args.schema)
+    kernel, baseline = roofline.load_times(args.times) if args.times else ({}, {})
+    kind = roofline.mfma_type(schema)
+    roofline.report(roofline.with_times(rows, kernel, baseline), kind, bool(kernel))
     has_floor = rows[0]["floor_us"] is not None
     labels = dict(zip((row["workload"] for row in rows), short_labels(rows), strict=True))
     order = [labels[row["workload"]] for row in rows]
@@ -1807,10 +1815,10 @@ def main() -> int:
                 + ". The ratio says where time is left, and where the floor is the timer's cost of one kernel it "
                 "only grows with the size: there the stored speedup and the times of part 4 say more"
                 + (
-                    f". Where compute sets the floor it is computed at {roofline.BF16_FLOPS / 1e12:.0f} TF/s; "
-                    "roofline.py notes that a whole bf16 GEMM has reached 1476-1512 TF/s (a note, with "
-                    "no evidence line): the last tenth or so over a compute floor may not be time left"
+                    f". Where compute sets the floor it is computed at {roofline.MFMA_RATES[kind][0] / 1e12:.0f} "
+                    f"TF/s ({kind}); {roofline.MFMA_RATES[kind][3]}"
                     if op.startswith(("gemm", "bmm"))
+                    and kind
                     and any(str(row.get("set_by", "")).startswith("compute") for row in rows)
                     else ""
                 )
@@ -1883,7 +1891,8 @@ def main() -> int:
 
     print("\n## 2. Cases to read first\n")
     root = repository_root()
-    of_op = nearest_kernels(schema, root, 10**6)
+    defined = definitions(root, schema["contract_id"])
+    of_op = nearest_kernels(schema, root, 10**6, defined)
     by_text: dict[str, dict] = {}
     for _, raw, _ in of_op:  # nearest first: per text, the nearest definition that delivers it
         by_text.setdefault(text_key(raw), raw)
@@ -2048,7 +2057,7 @@ def main() -> int:
             + ", ".join(f"`{shown_home}/{name}` ({what})" for name, what in own_files)
             + "."
         )
-    if nearest_kernels(schema, root, 1):
+    if of_op:
         print(
             "Nearest first: by the axes, plus up to one octave for the share of this task's workloads the kernel "
             'has no size near. "A size near" a workload: a workload of the kernel\'s own within half an octave of '
@@ -2122,7 +2131,7 @@ def main() -> int:
                     else ""
                 )
             )
-    every = nearest_kernels(schema, root, 10**6)
+    every = of_op
     mine_sources = (schema.get("kernel") or {}).get("sources")
     if not mine_sources:
         print(
@@ -2184,7 +2193,7 @@ def main() -> int:
             )
         if len(twins) > 6:
             print(f"  ({len(twins) - 6} more)")
-    empty = empty_twins(schema, root)
+    empty = empty_twins(schema, root, defined)
     if empty:
         print(
             f"Of this task's shape and variant, {len(empty)} more definition"

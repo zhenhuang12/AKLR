@@ -46,12 +46,14 @@ import argparse
 import json
 import os
 import re
+import runpy
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 HERE = Path(__file__).resolve().parent
 BOOK = HERE.parents[1] / "skills" / "kernel-optimization-book"
+LINT = BOOK / "maintenance" / "book_lint.py"
 # The mapping (cases/) and the written kernels (sources/) are kept here, beside the tools, not in the book.
 DATA = HERE
 
@@ -79,6 +81,7 @@ LEFT = (
     ("still names the checkout", re.compile(r"aklr", re.IGNORECASE)),
     ("names a kernel definition", re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)*_n\d+_k\d+\b")),
 )
+ENTRY = re.compile(r"kernel_[1-9]\d*(?:\.py)?")
 
 
 class Unresolved(Exception):
@@ -186,6 +189,8 @@ def resolve(root: Path, record: dict) -> Path:
         raise Unresolved("its `anchor` is not a list of source lines")
     if not isinstance(at, dict):
         raise Unresolved("its `at` is not a size, axis by axis")
+    if not (root / folder).resolve().is_relative_to(root.resolve()):
+        raise Unresolved(f"{folder} is outside the checkout")
     if not (root / folder).is_dir():
         raise Unresolved(f"{folder} is not a folder of the checkout")
     texts: dict[str, tuple[int, Path]] = {}
@@ -227,6 +232,8 @@ def entry_files(root: Path, page: str, entry: str, record: dict, lenient: bool =
     check is, unless `lenient`: then a file that still names the checkout or a kernel definition is returned as it
     is."""
     name = f"{page}/{entry}"
+    if not ENTRY.fullmatch(entry):
+        raise Unresolved(f"{name}: an entry is named `kernel_<n>.py` or `kernel_<n>`")
     try:
         path = resolve(root, record)
     except Unresolved as error:
@@ -246,6 +253,12 @@ def entry_files(root: Path, page: str, entry: str, record: dict, lenient: bool =
             raise Unresolved(f"{name}: {definition} holds {found}")
         texts = {entry: picked[0]["content"]}
     else:
+        for source in sources:
+            parts = PurePosixPath(source["path"]).parts
+            if not parts or parts[0] == "/" or ".." in parts:
+                raise Unresolved(
+                    f"{name}: {definition} holds a source outside its folder: {source['path']!r}"
+                )
         texts = {f"{entry}/{source['path']}": source["content"] for source in sources}
     files = {path: neutral(text) for path, text in texts.items()}
     for old, new in record.get("replace", ()):
@@ -254,6 +267,12 @@ def entry_files(root: Path, page: str, entry: str, record: dict, lenient: bool =
                 f"{name}: no file of {definition} holds what a `replace` pair changes: {old[:60]!r}"
             )
         files = {path: text.replace(old, new) for path, text in files.items()}
+    for path in files:
+        if not generated(page, path):
+            raise Unresolved(
+                f"{name}: {path} is a committed kernel of sources/{page}/, unless sources/.gitignore names it "
+                f"(/{page}/{path}) as written"
+            )
     if not lenient:
         for path, text in files.items():
             for what, pattern in LEFT:
@@ -283,6 +302,14 @@ def generated_in_committed(page: str, data: Path | None = None) -> frozenset[str
     return frozenset(line[len(prefix) :].strip("/") for line in lines if line.startswith(prefix))
 
 
+def generated(page: str, relative: str, data: Path | None = None) -> bool:
+    if page not in committed_folders(data):
+        return True
+    return any(
+        relative == name or relative.startswith(f"{name}/") for name in generated_in_committed(page, data)
+    )
+
+
 def write_atomically(target: Path, data: bytes) -> None:
     """Replace `target` with `data` so that a reader sees the old file or the new one, never a part."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -307,6 +334,12 @@ def write(page: str) -> list[Path]:
     table = mapping()
     if page not in table:
         return []
+    folder = DATA / "sources" / page
+    links = [path for path in (folder.parent, folder) if path.is_symlink()]
+    for top, folders, _ in os.walk(folder) if not links else ():
+        links += [Path(top) / name for name in folders if (Path(top) / name).is_symlink()]
+    if links:
+        raise Unresolved(f"{page}: {links[0]} is a symbolic link: nothing is written through one")
     entries = table[page]
     root = checkout()
     files: dict[str, str] = {}
@@ -316,20 +349,14 @@ def write(page: str) -> list[Path]:
             files.update(entry_files(root, page, entry, record, lenient=True))
         except Unresolved as error:
             wrong.append(str(error))
-    folder = DATA / "sources" / page
     written = []
     for path, text in files.items():
         target = folder / path
         write_atomically(target, text.encode("utf-8"))  # the definition's own line ends, on any platform
         written.append(target)
     kept = set(written)
-    committed = page in committed_folders()
-    generated = generated_in_committed(page) if committed else frozenset()
     for path in sorted(folder.rglob("*"), reverse=True) if folder.is_dir() else []:
-        relative = path.relative_to(folder).as_posix()
-        removable = not committed or any(
-            relative == name or relative.startswith(f"{name}/") for name in generated
-        )
+        removable = generated(page, path.relative_to(folder).as_posix())
         if path.is_file() and path not in kept and removable:
             path.unlink()
         elif path.is_dir() and removable and not any(path.iterdir()):
@@ -339,20 +366,6 @@ def write(page: str) -> list[Path]:
     return written
 
 
-# The mapping and the points beside it never name a kernel by its definition's file name or a hash of it: that name
-# changes whenever the kernel is measured or delivered anew, and a mapping that holds it breaks the next time.
-KERNEL_FILE_NAMES = (
-    ("names a kernel definition file", re.compile(r"[0-9a-f]{16}\.json\b")),
-    (
-        "is the hash of a kernel definition file",
-        re.compile(r"(?<![\w.@-])(?=[0-9]*[a-f])[0-9a-f]{16}(?![\w-])"),
-    ),
-    (
-        "is the content hash of a delivered kernel",
-        re.compile(r"\b(?:flydsl|triton|gluon|hip|tilelang):[a-z][a-z0-9_]*:[0-9a-f]{12}\b"),
-    ),
-    ("maps a kernel by its definition's file name", re.compile(r'"definition"\s*:')),
-)
 SOURCE_KEYS = {"kernel", "source", "replace"}
 KERNEL_KEYS = {"dir", "anchor", "at"}
 
@@ -362,11 +375,12 @@ def kernel_name_issues(data: Path | None = None) -> list[str]:
     or a hash, and the entries of cases/<page>.json `sources` that do not name their kernel by folder, anchor and
     size."""
     data = data or DATA
+    rules = runpy.run_path(str(LINT))["KERNEL_FILE_NAMES"]
     issues = []
     for path in sorted([*(data / "cases").glob("*.json"), *data.glob("*.jsonl")]):
         rel = path.relative_to(data).as_posix()
         for line_no, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-            for what, pattern in KERNEL_FILE_NAMES:
+            for what, pattern in rules:
                 found = pattern.search(line)
                 if found:
                     issues.append(

@@ -653,10 +653,11 @@ def test_the_weak_sizes_on_texts_no_page_carries_are_counted_by_kernel_name(tmp_
     (book / "tools/cases/a.json").write_text(json.dumps({"sources": {"kernel_1.py": text("tiles")}}))
     assert book_case_kernels.uncarried(book, tmp_path) == []  # the weak sizes are on the carried text now
     # the pairs an evidence line of stored values holds, per carried kernel
-    assert book_case_kernels.stored_lines(book, tmp_path, "a") == [
-        "`kernel_1.py`, m: speedup (µs): 8: 1.3 (None); 64: 1.02 (None); 512: 0.7 (None)"
-    ]
-    assert book_case_kernels.stored_lines(book, tmp_path, "no_such_page") == []
+    assert book_case_kernels.stored_lines(book, tmp_path, "a") == (
+        ["`kernel_1.py`, m: speedup (µs): 8: 1.3 (None); 64: 1.02 (None); 512: 0.7 (None)"],
+        [],
+    )
+    assert book_case_kernels.stored_lines(book, tmp_path, "no_such_page") == ([], [])
     # a page that carries one file of a definition carries every text that holds that file beside a short entry
     both = f"{NAME}/plugins/x/impls/flydsl/gemm_n64/3.json"
     raw = json.loads((tmp_path / tiles).read_text())
@@ -942,3 +943,99 @@ def test_a_kernel_is_the_one_text_of_its_folder_that_holds_its_anchor_and_stores
         resolve(tmp_path, {"kernel": {"dir": folder, "anchor": ["def run(a):"], "at": {"m": 2}}}).name
         == "d.json"
     )
+
+
+def test_a_mapped_entry_is_written_inside_its_pages_folder_from_a_folder_of_the_checkout(
+    tmp_path, tmp_path_factory, monkeypatch, capsys
+):
+    inside = f"{NAME}/plugins/x/impls/triton/k/1.json"
+    escaping = f"{NAME}/plugins/x/impls/triton/e/2.json"
+    definitions = {
+        inside: {"kernel.py": "x = 1\n"},
+        escaping: {"../../../escaped.py": "y = 1\n"},
+    }
+    outside = tmp_path_factory.mktemp("outside")
+    files = [{"path": "kernel.py", "content": "z = 1\n"}]
+    (outside / "3.json").write_text(json.dumps({"kernel": {"sources": files}}))
+    mapping = {
+        "a": {
+            "../../escaped.py": {"kernel": {"dir": str(Path(inside).parent)}},
+            "kernel_2": {"kernel": {"dir": str(Path(escaping).parent)}},
+            "kernel_3.py": {"kernel": {"dir": f"{NAME}/../../{outside.name}"}},
+            "kernel_4.py": {"kernel": {"dir": str(outside)}},
+            "kernel_5.py": {"kernel": {"dir": str(Path(inside).parent)}},
+            "kernel_6.py": {"kernel": {"dir": f"{NAME}/plugins/linked"}},
+        }
+    }
+    book = _checkout(tmp_path, monkeypatch, mapping, definitions)
+    (tmp_path / NAME / "plugins/linked").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(book_sources.Unresolved) as refused:
+        book_sources.write("a")
+    for entry in ("a/../../escaped.py", "a/kernel_2", "a/kernel_3.py", "a/kernel_4.py", "a/kernel_6.py"):
+        assert entry in str(refused.value)
+    assert not [path for path in tmp_path.parent.rglob("escaped.py")]
+    assert sorted(path.name for path in (book / "tools/sources/a").rglob("*")) == ["kernel_5.py"]
+    assert book_sources.main(["--check", "a"]) == 1
+    out = capsys.readouterr().out
+    for entry in ("a/../../escaped.py", "a/kernel_2", "a/kernel_3.py", "a/kernel_4.py", "a/kernel_6.py"):
+        assert f"UNRESOLVED {entry}:" in out
+
+
+def test_a_written_kernel_never_replaces_a_committed_kernel_of_its_folder(tmp_path, monkeypatch, capsys):
+    delivered = f"{NAME}/plugins/x/impls/triton/k/1.json"
+    mapping = {"b": {"kernel_1.py": {"kernel": {"dir": str(Path(delivered).parent)}}}}
+    book = _checkout(tmp_path, monkeypatch, mapping, {delivered: {"kernel.py": "x = 1\n"}})
+    (book / "tools/sources/b").mkdir(parents=True)
+    (book / "tools/sources/.gitignore").write_text("/*/\n!/b/\n")
+    (book / "tools/sources/b/kernel_1.py").write_text("a kernel delivered nowhere\n")
+    with pytest.raises(book_sources.Unresolved, match="b/kernel_1.py: .*committed"):
+        book_sources.write("b")
+    assert (book / "tools/sources/b/kernel_1.py").read_text() == "a kernel delivered nowhere\n"
+    assert book_sources.main(["--check", "b"]) == 1
+    assert "UNRESOLVED b/kernel_1.py:" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("entries", [None, {}], ids=["mapped", "empty mapping"])
+@pytest.mark.parametrize("linked", ["a", "a/kernel_2"], ids=["page folder", "folder inside it"])
+def test_no_kernel_is_written_or_removed_through_a_symbolic_link(tmp_path, monkeypatch, linked, entries):
+    delivered = f"{NAME}/plugins/x/impls/triton/k/1.json"
+    mapped = {"kernel_2": {"kernel": {"dir": str(Path(delivered).parent)}}}
+    mapping = {"a": mapped if entries is None else entries}
+    book = _checkout(tmp_path, monkeypatch, mapping, {delivered: {"kernel.py": "x = 1\n"}})
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kernel.py").write_text("kept\n")
+    (book / "tools/sources" / linked).parent.mkdir(parents=True, exist_ok=True)
+    (book / "tools/sources" / linked).symlink_to(outside, target_is_directory=True)
+    with pytest.raises(book_sources.Unresolved, match="symbolic link"):
+        book_sources.write("a")
+    assert [path.name for path in outside.iterdir()] == ["kernel.py"]
+    assert (outside / "kernel.py").read_text() == "kept\n"
+
+
+def test_the_stored_values_of_a_page_fail_when_one_of_its_kernels_does_not_resolve(
+    tmp_path, monkeypatch, capsys
+):
+    folder = f"{NAME}/plugins/x/impls/triton/k"
+    mapping = {
+        "a": {
+            "kernel_1.py": {"kernel": {"dir": folder, "anchor": ["x = 1"]}},
+            "kernel_2.py": {"kernel": {"dir": folder, "anchor": ["withdrawn = 1"]}},
+        }
+    }
+    _checkout(tmp_path, monkeypatch, mapping, {f"{folder}/1.json": {"kernel.py": "x = 1\n"}})
+    raw = json.loads((tmp_path / folder / "1.json").read_text())
+    raw["workloads"] = [{"axes": {"m": 8}, "speedup": 1.2, "microseconds": 3.0}]
+    (tmp_path / folder / "1.json").write_text(json.dumps(raw))
+    assert book_case_kernels.main(["--stored", "a", str(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert "`kernel_1.py`, m: speedup (µs): 8: 1.2 (3.0)" in out
+    assert f"`kernel_2.py`: no definition in {folder} holds its anchor" in out
+
+
+@pytest.mark.parametrize("argv", [["--stored"], ["--weakly"], ["one", "two"]], ids=["no page", "typo", "two"])
+def test_the_check_of_the_case_mappings_refuses_arguments_it_does_not_take(argv, capsys):
+    with pytest.raises(SystemExit) as refused:
+        book_case_kernels.main(argv)
+    assert refused.value.code == 2
+    assert "usage:" in capsys.readouterr().err

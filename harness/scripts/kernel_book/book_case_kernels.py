@@ -39,6 +39,7 @@ what an Evidence line of stored values holds, to write one or to correct one tha
 
 from __future__ import annotations
 
+import argparse
 import fnmatch
 import json
 import re
@@ -239,17 +240,17 @@ WON = 1.05  # the speedup over the baseline from which the case pages count a si
 HOST_ENTRY_LINES = 40  # a host entry beside a carried kernel file: the call, no kernel
 
 
-def stored_lines(book: Path, root: Path, page: str) -> list[str]:
+def stored_lines(book: Path, root: Path, page: str) -> tuple[list[str], list[str]]:
     """Per whole kernel a case page maps: its file, the axes that tell its sizes apart, and `size: speedup (µs)`
     for every size stored with its definition, in the order of the sizes; a kernel that stores nothing says so."""
     record = DATA / "cases" / f"{page}.json"
-    lines = []
+    lines, wrong = [], []
     for entry, mapped in (read_record(record).get("sources", {}) if record.is_file() else {}).items():
         name = f"`{entry}`" if "." in entry else f"`{entry}/`"
         try:
-            raw = json.loads(book_sources.located(root, mapped).read_text())
-        except (OSError, ValueError):
-            lines.append(f"{name}: its definition cannot be read")
+            raw = json.loads(book_sources.resolve(root, mapped).read_text())
+        except (book_sources.Unresolved, OSError, ValueError) as error:
+            wrong.append(f"{name}: {error}")
             continue
         sizes = [size for size in raw.get("workloads") or [] if isinstance(size.get("speedup"), (int, float))]
         if not sizes:
@@ -270,7 +271,7 @@ def stored_lines(book: Path, root: Path, page: str) -> list[str]:
             f"{name}, {', '.join(axes)}: speedup (µs): "
             + "; ".join(f"{label(size)}: {size['speedup']} ({size.get('microseconds')})" for size in ordered)
         )
-    return lines
+    return lines, wrong
 
 
 def _code_lines(sources: list) -> frozenset[str]:
@@ -358,14 +359,22 @@ def uncarried(book: Path, root: Path) -> list[tuple[str, int]]:
     return sorted(weak.items(), key=lambda item: (-item[1], item[0]))
 
 
-def main() -> int:
-    arguments = [argument for argument in sys.argv[1:] if not argument.startswith("--")]
-    if "--stored" in sys.argv:
-        page = sys.argv[sys.argv.index("--stored") + 1] if sys.argv[-1] != "--stored" else ""
-        lines = stored_lines(BOOK, checkout(None), Path(page).stem)
-        print("\n".join(lines) if lines else f"cases/{Path(page).stem}.md maps no whole kernel")
-        return 0 if lines else 1
-    root = checkout(arguments[0] if arguments else None)
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("checkout", nargs="?", help="the checkout (default: the one these tools are kept in)")
+    parser.add_argument("--weak", action="store_true", help="list the weak sizes on texts no page carries")
+    parser.add_argument(
+        "--stored", metavar="PAGE", help="print the pairs stored with the page's whole kernels"
+    )
+    args = parser.parse_args(argv)
+    root = checkout(args.checkout)
+    if args.stored is not None:
+        page = Path(args.stored).stem
+        lines, wrong = stored_lines(BOOK, root, page)
+        print("\n".join(lines + wrong) if lines or wrong else f"cases/{page}.md maps no whole kernel")
+        return 0 if lines and not wrong else 1
     table = case_table(BOOK)
     names: dict[str, set[str]] = {}
     delivered: dict[str, set[str]] = {}  # per kernel definition name, the stripped lines of its sources
@@ -455,7 +464,7 @@ def main() -> int:
         f"{len(pins)} pages with a language not pinned, against {root}"
     )
     weak = uncarried(BOOK, root)
-    if "--weak" in sys.argv:
+    if args.weak:
         for name, count in weak:
             print(f"WEAK {name}: {count} size{'s' if count > 1 else ''}")
     print(
