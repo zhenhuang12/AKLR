@@ -37,6 +37,16 @@ STUBS = {
 
 ENTRYPOINT = """\
 #!/usr/bin/env bash
+calls=${HOME%/*}/calls.log
+if [[ ${1:-} == bootstrap ]]; then
+  echo "start bootstrap $TIMEOUT_MINUTES $(date +%s%N)" >> "$calls"
+  sleep 0.2
+  echo "end bootstrap $TIMEOUT_MINUTES $(date +%s%N)" >> "$calls"
+  exit "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("bootstrap_exit", 0))' "$INPUT_DIR/spec.json")"
+fi
+read -r id code < <(python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s["id"], s.get("exit", 0))' "$INPUT_DIR/spec.json")
+echo "start $id $TIMEOUT_MINUTES $(date +%s%N)" >> "$calls"
+sleep 0.2
 python3 - "$INPUT_DIR/spec.json" "$OUTPUT_DIR" <<'EOF'
 import json, os, sys
 spec, out = json.load(open(sys.argv[1])), sys.argv[2]
@@ -48,19 +58,21 @@ json.dump({"spec": spec, "env": dict(os.environ)}, open(os.path.join(out, "resul
 open(os.path.join(out, "changes.patch"), "w").write("patch\\n")
 open(os.path.join(out, "log_tail.txt"), "w").write("tail\\n")
 EOF
-read -r id code < <(python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s["id"], s.get("exit", 0))' "$INPUT_DIR/spec.json")
+echo "end $id $TIMEOUT_MINUTES $(date +%s%N)" >> "$calls"
 echo "campaign $id ran"
 exit "$code"
 """
 
 
-def prepare_pod(tmp_path, specs, gpus=1):
+def prepare_pod(tmp_path, specs, gpus=1, timeout_minutes=300):
     shepherd = tmp_path / "root/shepherd"
     shutil.copytree(SCRIPTS, shepherd / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
     (shepherd / "scripts/campaign/runtime/entrypoint.sh").write_text(ENTRYPOINT)
     campaign = shepherd / "campaign"
     campaign.mkdir()
-    (campaign / "container.env").write_text(f"MAIN_SHA={MAIN_SHA}\nEFFORT=high\n")
+    (campaign / "container.env").write_text(
+        f"MAIN_SHA={MAIN_SHA}\nEFFORT=high\nTIMEOUT_MINUTES={timeout_minutes}\n"
+    )
     for index, spec in enumerate(specs):
         folder = campaign / str(index) if len(specs) > 1 else campaign
         folder.mkdir(exist_ok=True)
@@ -115,6 +127,15 @@ def returned(directory):
     return sorted(path.name for path in directory.iterdir()) if directory.exists() else []
 
 
+def read_calls(tmp_path):
+    [log] = (tmp_path / "tmp").glob("*/calls.log")
+    calls = {}
+    for line in log.read_text().splitlines():
+        edge, name, minutes, nanoseconds = line.split()
+        calls.setdefault(name, {"minutes": int(minutes)})[edge] = int(nanoseconds)
+    return calls
+
+
 def test_campaign_runs_as_nobody_with_allowed_env(tmp_path):
     shepherd = prepare_pod(tmp_path, [{"id": "c1"}])
     ran = run_in_pod(tmp_path, shepherd)
@@ -129,9 +150,11 @@ def test_campaign_runs_as_nobody_with_allowed_env(tmp_path):
     assert env["MAIN_SHA"] == MAIN_SHA and env["EFFORT"] == "high" and env["FAKE_UID"] == "65534"
     leaked = ("USER_APIKEY", "HF_TOKEN", "AITER_API_KEY", "LD_PRELOAD", "GITHUB_TOKEN", "TMPDIR")
     assert [name for name in leaked if name in env] == []
-    assert not any(name.startswith("SHEPHERD_") and name != "SHEPHERD_GPU_LOCK_FILE" for name in env)
+    assert not any(name.startswith("SHEPHERD_") for name in env)
+    assert env["TIMEOUT_MINUTES"] == "300" and "RUNTIME_DIR" not in env
     pod_dir = Path(env["HOME"])
     assert pod_dir.parent == tmp_path / "tmp"
+    assert (tmp_path / "tmp/calls.log").read_text().split()[::4] == ["start", "end"]
     assert (env["INPUT_DIR"], env["OUTPUT_DIR"]) == (f"{pod_dir}/campaign", f"{pod_dir}/out")
     uid = shepherd / "uid"
     assert uid.read_text() == "65534\n"
@@ -165,8 +188,33 @@ def test_shared_pod_keeps_failing_exit_code(tmp_path):
         result = json.loads((out / "result.json").read_text())
         assert result["spec"]["id"] == f"c1-{index}"
         assert Path(result["env"]["RUNTIME_DIR"]).name == "runtime"
-        assert Path(result["env"]["SHEPHERD_GPU_LOCK_FILE"]).name == "gpu.lock"
+        assert not any(name.startswith("SHEPHERD_") for name in result["env"])
     assert (shepherd / "uid").read_text() == "65534\n"
+
+
+def test_shared_pod_installs_first_then_runs_campaigns_one_at_a_time(tmp_path):
+    shepherd = prepare_pod(tmp_path, [{"id": f"c1-{n}"} for n in range(3)])
+    ran = run_in_pod(tmp_path, shepherd)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    calls = read_calls(tmp_path)
+    order = sorted(calls, key=lambda name: calls[name]["start"])
+    assert order == ["bootstrap", "c1-0", "c1-1", "c1-2"]
+    for earlier, later in zip(order, order[1:]):
+        assert calls[earlier]["end"] <= calls[later]["start"]
+    assert 299 <= calls["bootstrap"]["minutes"] <= 300
+    for index, (low, high) in enumerate([(99, 100), (149, 150), (298, 300)]):
+        assert low <= calls[f"c1-{index}"]["minutes"] <= high
+    for secret in (API_KEY, SAFE_KEY):
+        assert secret not in (tmp_path / "setpriv.log").read_text() + ran.stdout + ran.stderr
+
+
+def test_shared_pod_whose_install_failed_still_returns_every_campaign(tmp_path):
+    specs = [{"id": "c1-0", "bootstrap_exit": 4}, {"id": "c1-1"}]
+    shepherd = prepare_pod(tmp_path, specs)
+    ran = run_in_pod(tmp_path, shepherd)
+    assert ran.returncode == 4, ran.stdout + ran.stderr
+    for index in range(2):
+        assert returned(shepherd / "campaign/out" / str(index)) == sorted(RETURNED)
 
 
 def test_symlinked_output_returns_no_root_files(tmp_path):

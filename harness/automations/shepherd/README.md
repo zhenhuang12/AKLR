@@ -97,13 +97,13 @@ workflow.
    requests never revert each other's files.
 3. **Gate.** Following the kernel playbook, the agent writes the request's **gate** from the text: the target schemas (or
    some of their Points), the rows a result has to reach (`performance` `speedup` `at_least` 1.2, say) and a
-   budget. It derives each campaign's configuration (its loop hours, how many share a GPU) from what the
+   budget. It derives each campaign's configuration (its loop hours, how many share a pod) from what the
    request asks and how hard the target is, comments the gate and starts the campaigns at once.
 4. **Campaign.** The agent starts campaigns with gh-aw's `dispatch-workflow` (`run_on_safe`, at most 32
    per pass): each call is a run of the hand-written workflow `run-on-safe` on `main`, with `task`,
    `issue`, a Primus-SaFE `workspace`, optional pod sizes (strings of whole numbers) and `payload`, a JSON string with the first
    target's `slug`, `model` and 1 to 4 `targets`. The run is titled `campaign #<issue> <slug> x<count>`.
-   Its campaigns share the run's pod and take turns on its GPU. In the pod, as a user without privileges,
+   Its campaigns share the run's pod and run there one after another. In the pod, as a user without privileges,
    each campaign is prepared by a script, optimized by KernelForge's forge-loop under an agent, and checked
    by a script in a clone with no model access. A `timeout_minutes` the call gives must cover its longest
    `loop_hours` and 90 minutes more; the default does for any `loop_hours` the playbook allows. The run keeps `result.json`, the log tail and the patch of
@@ -574,8 +574,9 @@ and hyphens; the issue lacks the label
 `shepherd:running` or is closed; the issue would have more than `limits.campaigns_per_request` campaigns
 with this run's, counted over every page of the workflow's runs (a listing it cannot read whole refuses);
 `targets` is not such a list or names a target twice; `timeout_minutes` is given and is not a number, or
-is under the longest `loop_hours` of the run (`limits.loop_hours.default` for one left out) in minutes
-plus 90;
+is under the run's `loop_hours` (`limits.loop_hours.default` for one left out) in minutes plus 90: for one
+campaign, its own; for several, which run in turn, their sum plus 90 each, at most
+`campaign.timeout_minutes` plus 30;
 for any campaign of the run: `loop_hours`
 is outside `limits.loop_hours`; `schema` is not a schema file at the run's commit of `main`, or with `start_from` at that branch's tip, where an earlier
 round may have replaced the target's schema; `points` are not Points of it;
@@ -595,7 +596,7 @@ when the check ran) and the campaigns' environment:
 | `REPOSITORY` | `<owner>/<name>` of this repository. |
 | `TIMEOUT_MINUTES` | `campaign.timeout_minutes`. |
 | `HYPERLOOM_SHA`, `CLAUDE_VERSION`, `EFFORT` | `runtime.hyperloom_sha`, `runtime.claude_version`, `runtime.effort`. |
-| `MAX_JOBS` | For several campaigns only: the pod's CPUs (the call's `cpu`, or the resource configuration's default) divided by their number, at least 1: the compile jobs each may run. |
+| `MAX_JOBS` | For several campaigns only: the pod's CPUs (the call's `cpu`, or the resource configuration's default): the compile jobs each may run, one campaign at a time. |
 
 The check runs on the SaFE runner, not in the pod. The step `Run campaigns as UID 65534` then copies the
 checked specs and this commit's scripts into the pod over SSH, into a directory only root reads, and runs
@@ -607,21 +608,23 @@ values above, the image's runtime variables that name no credential, and the mod
 The campaign is given no GitHub credential and clones the repository anonymously; the SaFE key never
 reaches the pod. It shares the pod's network and whatever else the pod mounts that `nobody` may read.
 
-**Several campaigns in one pod** run side by side, each as its own `setpriv` process with its own
-directory, home, clone and caches. Two things are shared. The runtime: the first campaign to come installs
-it once (`bootstrap.sh`, into `RUNTIME_DIR`), makes it read-only, and the others clone from it
-(`git clone --shared`). And the GPU: `SHEPHERD_GPU_LOCK_FILE` names a lock file, and what measures on the GPU
-holds it (`flock`), one campaign at a time: `forge_task prepare`, `aklr validate` and the stress check in
-`run_campaign.sh`, and every measuring call of the task's driver, which is how KernelForge's loop takes its
-turn. The campaigns are of one issue and run as the same user: they are not isolated from each other. A
-measurement waits for its turn inside whatever time limit it has, so campaigns that share a pod are slower,
-each of them, than alone.
+**Several campaigns in one pod** run one after another, so each has the GPU alone and nothing waits for
+it inside a time limit. Each is its own `setpriv` process with its own directory, home, clone and caches,
+and its outputs are collected as soon as it ends, whether it passed or failed. They share the runtime:
+`run_in_pod.sh` first installs it once (`entrypoint.sh bootstrap`, `bootstrap.sh` into `RUNTIME_DIR`)
+and makes it read-only; each campaign clones from it (`git clone --shared`) and ends at once when it was
+not installed. The pod's `TIMEOUT_MINUTES` covers the install and every campaign: a campaign's own
+`TIMEOUT_MINUTES` is the minutes left divided by the campaigns still to run, and it keeps a third of that,
+at most 75 minutes, after its loop for finalizing and checks; a campaign that ends early leaves its time
+to the next. The campaigns are of one issue and run as the same user: they are not isolated from each other.
 
 `entrypoint.sh` runs `run_campaign.sh` under the time limit: it installs the runtime
 (`bootstrap.sh`), prepares the task, lets an agent run KernelForge's forge-loop as `runtime/campaign.md`
 says, and checks the result in a clone with no model access. `runtime/campaign.md` is the campaign agent's
 prompt in the pod, not a playbook of the shepherd's. A campaign with `start_from` fetches the
-branch's tip and starts from it, not from `main`; nothing merges `main` into it. Its log stays in the pod:
+branch's tip and starts from it, not from `main`; nothing merges `main` into it. It still prepares and
+publishes with the runtime's `forge_task` (`FORGE_TASK`, of `MAIN_SHA`), so its driver is `main`'s whatever
+the branch's copy is. Its log stays in the pod:
 the job's log has only `execute.py`'s status lines, and the campaign's last 20,000 bytes come back as
 `log_tail.txt`.
 

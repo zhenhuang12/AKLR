@@ -3,6 +3,7 @@ set -uo pipefail
 umask 077
 
 CAMPAIGN_UID=65534
+started_at=$(date +%s)
 
 die() {
   echo "run_in_pod.sh: $*" >&2
@@ -64,11 +65,16 @@ campaign_env=()
 for name in "${!pod_env[@]}"; do
   if allowed_name "$name"; then campaign_env+=("$name=${pod_env[$name]}"); fi
 done
+pod_minutes=
 while IFS= read -r line || [[ -n $line ]]; do
   [[ $line == *=* ]] || continue
   [[ ${line%%=*} =~ ^[A-Z][A-Z0-9_]*$ ]] || die "campaign/container.env names a variable no campaign takes"
+  [[ ${line%%=*} == TIMEOUT_MINUTES ]] && pod_minutes=${line#*=}
   campaign_env+=("$line")
 done < "$staging_dir/container.env"
+if ((${#specs[@]} > 1)); then
+  [[ $pod_minutes =~ ^[1-9][0-9]*$ ]] || die "campaign/container.env gives no TIMEOUT_MINUTES in whole minutes"
+fi
 campaign_env+=(
   "HIP_VISIBLE_DEVICES=${pod_env[HIP_VISIBLE_DEVICES]:-0}"
   "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY"
@@ -103,8 +109,7 @@ if ((${#specs[@]} > 1)); then
   for campaign_index in "${!specs[@]}"; do
     campaign_dirs+=("$pod_work_dir/$campaign_index") artifact_dirs+=("$staging_dir/out/$campaign_index")
   done
-  campaign_env+=("RUNTIME_DIR=$pod_work_dir/runtime" "SHEPHERD_GPU_LOCK_FILE=$pod_work_dir/gpu.lock")
-  touch "$pod_work_dir/gpu.lock" || die "no GPU lock"
+  campaign_env+=("RUNTIME_DIR=$pod_work_dir/runtime")
 fi
 for campaign_index in "${!specs[@]}"; do
   campaign_dir=${campaign_dirs[campaign_index]}
@@ -117,23 +122,31 @@ done
 chown -R "$CAMPAIGN_UID:$CAMPAIGN_UID" "$pod_work_dir" || die "could not give the campaigns their directory"
 
 prefix_campaign_logs() { if ((${#specs[@]} > 1)); then sed -u "s/^/$1 | /"; else cat; fi; }
-exit_code=0 campaign_pids=()
-for campaign_index in "${!specs[@]}"; do
-  campaign_dir=${campaign_dirs[campaign_index]}
+slot_minutes() {
+  local minutes=$(( (started_at + pod_minutes * 60 - $(date +%s)) / 60 / $1 ))
+  ((minutes < 1)) && minutes=1
+  echo "$minutes"
+}
+run_entrypoint() {
+  local campaign_dir=${campaign_dirs[$1]} minutes=$2 label=$3
+  shift 3
   (
     extra_env=("HOME=$campaign_dir" "INPUT_DIR=$campaign_dir/campaign" "OUTPUT_DIR=$campaign_dir/out")
     extra_env+=("CAMPAIGN_WORK_DIR=$campaign_dir/b")
-    (run_dropped "$campaign_dir" "$bash_bin" "$campaign_dir/campaign/entrypoint.sh") 2>&1 |
-      prefix_campaign_logs "$campaign_index"
-  ) &
-  campaign_pids+=($!)
-done
-for pid in "${campaign_pids[@]}"; do
-  wait "$pid" || exit_code=$?
-done
+    [[ -n $minutes ]] && extra_env+=("TIMEOUT_MINUTES=$minutes")
+    (run_dropped "$campaign_dir" "$bash_bin" "$campaign_dir/campaign/entrypoint.sh" "$@") 2>&1 |
+      prefix_campaign_logs "$label"
+  )
+}
 
 cd / || die "cannot leave $shepherd_dir"
-for campaign_index in "${!campaign_dirs[@]}"; do
+exit_code=0 minutes=
+if ((${#specs[@]} > 1)); then
+  run_entrypoint 0 "$(slot_minutes 1)" bootstrap bootstrap || exit_code=$?
+fi
+for campaign_index in "${!specs[@]}"; do
+  ((${#specs[@]} > 1)) && minutes=$(slot_minutes $((${#specs[@]} - campaign_index)))
+  run_entrypoint "$campaign_index" "$minutes" "$campaign_index" || exit_code=$?
   python3 -I -B "$scripts_dir/campaign/manager.py" collect-outputs --uid "$CAMPAIGN_UID" \
     --from "${campaign_dirs[campaign_index]}/out" --to "${artifact_dirs[campaign_index]}" ||
     { ((exit_code)) || exit_code=1; }
