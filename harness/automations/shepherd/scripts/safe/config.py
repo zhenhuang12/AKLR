@@ -7,7 +7,15 @@ from pathlib import Path
 JSON_BLOCK_PATTERN = re.compile(r"^```json\n(.*?)\n```$", re.M | re.S)
 SECTION = "Resource configuration"
 RESOURCE_FIELDS = ("cpu", "memory_gi", "shared_memory_gi", "ephemeral_storage_gi", "timeout_minutes")
-RESOURCE_CONFIG_KEYS = ("max_concurrent", "allowed_workspaces", "defaults", "limits")
+RESOURCE_CONFIG_KEYS = (
+    "max_concurrent",
+    "allowed_workspaces",
+    "defaults",
+    "limits",
+    "workload_defaults",
+    "workload_limits",
+)
+SIZE_SECTIONS = {False: ("defaults", "limits"), True: ("workload_defaults", "workload_limits")}
 HOST_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
 URL_PATTERN = re.compile(r"[A-Za-z0-9._~:/%-]+")
 WORKLOAD_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -103,6 +111,24 @@ def read_resources(path):
     return {**resources, "url": url}
 
 
+def size_section_errors(defaults_name, limits_name, defaults, limits):
+    wrong = []
+    for section_name, section_values in ((defaults_name, defaults), (limits_name, limits)):
+        extra = sorted(set(section_values) - set(RESOURCE_FIELDS))
+        if extra:
+            wrong.append(f"{section_name} has keys it should not: {', '.join(extra)}")
+    for field in RESOURCE_FIELDS:
+        bounds = limits.get(field)
+        low, high = (bounds.get("min"), bounds.get("max")) if isinstance(bounds, dict) else (None, None)
+        if not (is_strict_integer(low) and is_strict_integer(high)) or low > high:
+            wrong.append(f"{limits_name}.{field} is not {{min, max}} of whole numbers")
+            continue
+        value = defaults.get(field)
+        if not is_strict_integer(value) or not low <= value <= high:
+            wrong.append(f"{defaults_name}.{field} is not a whole number within {limits_name}.{field}")
+    return wrong
+
+
 def read_config(path):
     resources = read_resources(path)
     wrong = []
@@ -121,35 +147,33 @@ def read_config(path):
     if not isinstance(defaults, dict) or not isinstance(limits, dict):
         wrong.append("defaults or limits is not an object")
         raise ValueError(f"{path}: {'; '.join(wrong)}")
-    for section_name, section_values in (("defaults", defaults), ("limits", limits)):
-        extra = sorted(set(section_values) - set(RESOURCE_FIELDS))
-        if extra:
-            wrong.append(f"{section_name} has keys it should not: {', '.join(extra)}")
-    for field in RESOURCE_FIELDS:
-        bounds = limits.get(field)
-        low, high = (bounds.get("min"), bounds.get("max")) if isinstance(bounds, dict) else (None, None)
-        if not (is_strict_integer(low) and is_strict_integer(high)) or low > high:
-            wrong.append(f"limits.{field} is not {{min, max}} of whole numbers")
-            continue
-        value = defaults.get(field)
-        if not is_strict_integer(value) or not low <= value <= high:
-            wrong.append(f"defaults.{field} is not a whole number within limits.{field}")
+    wrong += size_section_errors("defaults", "limits", defaults, limits)
+    defaults_name, limits_name = SIZE_SECTIONS[True]
+    if defaults_name in resources or limits_name in resources:
+        defaults, limits = resources.get(defaults_name), resources.get(limits_name)
+        if not isinstance(defaults, dict) or not isinstance(limits, dict):
+            wrong.append(f"{defaults_name} or {limits_name} is not an object")
+        else:
+            wrong += size_section_errors(defaults_name, limits_name, defaults, limits)
     if wrong:
         raise ValueError(f"{path}: {'; '.join(wrong)}")
     return resources
 
 
-def resolve_resource_sizes(given_inputs, config):
+def resolve_resource_sizes(given_inputs, config, workload=False):
+    defaults_name, limits_name = SIZE_SECTIONS[workload]
+    if defaults_name not in config or limits_name not in config:
+        raise ResourceRequestError(f"{SECTION} has no {defaults_name} and {limits_name}")
     sizes = {}
     for field in RESOURCE_FIELDS:
         requested_size = given_inputs.get(field)
         if requested_size is None or requested_size == "":
-            requested_size = config["defaults"][field]
+            requested_size = config[defaults_name][field]
         value = parse_integer(requested_size)
         if value is None:
             raise ResourceRequestError(f"{field} {requested_size!r} is not a whole number")
-        low, high = config["limits"][field]["min"], config["limits"][field]["max"]
+        low, high = config[limits_name][field]["min"], config[limits_name][field]["max"]
         if not low <= value <= high:
-            raise ResourceRequestError(f"{field} {value} is outside limits.{field}, {low} to {high}")
+            raise ResourceRequestError(f"{field} {value} is outside {limits_name}.{field}, {low} to {high}")
         sizes[field] = value
     return sizes

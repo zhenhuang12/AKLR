@@ -37,6 +37,8 @@ MODEL = "Claude-Opus-5.5"
 PLAYBOOKS = SHEPHERD / "playbooks"
 PLAYBOOK = "optimize-and-deliver-kernels"
 ROUTE = f"harness/automations/shepherd/playbooks/{PLAYBOOK}.md"
+WORKLOAD_PLAYBOOK = "optimize-and-deliver-inference-workload"
+WORKLOAD_ROUTE = f"harness/automations/shepherd/playbooks/{WORKLOAD_PLAYBOOK}.md"
 ORDINARY = "ordinary-task"
 APP = "aklr-shepherd[bot]"
 RUN_ON_SAFE_WORKFLOW = "run-on-safe"
@@ -385,6 +387,11 @@ def test_the_shepherds_own_code_is_the_campaign_and_its_safe_scripts():
         "scripts/safe/ssh.py",
         "scripts/safe/workload.py",
         "scripts/wake_preflight.py",
+        "scripts/workload/__init__.py",
+        "scripts/workload/execute.py",
+        "scripts/workload/manager.py",
+        "scripts/workload/pod/run.sh",
+        "scripts/workload/pod/run_workload.py",
     ]
     assert sorted(
         path.name for path in (SHEPHERD / "scripts/safe").iterdir() if path.name != "__pycache__"
@@ -417,11 +424,18 @@ WORKLOAD = {"WORKLOAD_ID": "${{ needs.provision.outputs.workload_id }}"}
 KNOWN_HOSTS = {"SHEPHERD_SAFE_KNOWN_HOSTS": "${{ secrets.SHEPHERD_SAFE_KNOWN_HOSTS }}"}
 SSH = "python3 -I harness/automations/shepherd/scripts/safe/ssh.py"
 EXECUTE = "python3 -I harness/automations/shepherd/scripts/campaign/execute.py"
+WORKLOAD_TASK_CHECK = (
+    "manager=$CAMPAIGN_DIR/manager.py playbook=optimize-and-deliver-kernels\n"
+    "if [[ $TASK == optimize-and-deliver-inference-workload ]]; then\n"
+    "  manager=$WORKLOAD_DIR/manager.py playbook=optimize-and-deliver-inference-workload\n"
+    "fi\n"
+    'python3 -I "$manager" check --playbook "harness/automations/shepherd/playbooks/$playbook.md" \\\n'
+)
 WAIT_STEP, RUN_STEP = "Wait for SaFE pod", "Run campaigns as UID 65534"
 RECORD_STEP, UPLOAD_RECORD_STEP = "Record SaFE workload metadata", "Upload SaFE workload metadata"
 MODEL_KEY = {
-    "ANTHROPIC_API_KEY": "${{ secrets.SHEPHERD_LLM_API_KEY }}",
-    "ANTHROPIC_BASE_URL": "${{ vars.SHEPHERD_LLM_BASE_URL }}",
+    "ANTHROPIC_API_KEY": f"${{{{ inputs.task == '{PLAYBOOK}' && secrets.SHEPHERD_LLM_API_KEY || '' }}}}",
+    "ANTHROPIC_BASE_URL": f"${{{{ inputs.task == '{PLAYBOOK}' && vars.SHEPHERD_LLM_BASE_URL || '' }}}}",
 }
 SCRIPTS = {
     AGENT: {"scripts/pr_maintenance.py", "scripts/campaign/manager.py"},
@@ -513,8 +527,17 @@ def test_primus_safe_is_read_through_its_mcp_server_with_its_reading_tools_alone
     assert "`displayName` is exactly `shepherd-<run id>-<attempt>`" in body
     runner = resources()["runner"]
     assert runner["url"] == "https://global.primus-safe.amd.com"
-    assert set(runner) == {"url", "max_concurrent", "allowed_workspaces", "defaults", "limits"}
-    assert set(runner["defaults"]) == set(runner["limits"]) == set(RESOURCE_FIELDS)
+    assert set(runner) == {
+        "url",
+        "max_concurrent",
+        "allowed_workspaces",
+        "defaults",
+        "limits",
+        "workload_defaults",
+        "workload_limits",
+    }
+    for name in ("defaults", "limits", "workload_defaults", "workload_limits"):
+        assert set(runner[name]) == set(RESOURCE_FIELDS), name
     assert runner["defaults"] == {
         "cpu": 12,
         "memory_gi": 64,
@@ -524,6 +547,10 @@ def test_primus_safe_is_read_through_its_mcp_server_with_its_reading_tools_alone
     }
     for size, (low, high) in {"cpu": (4, 32), "timeout_minutes": (30, 360)}.items():
         assert runner["limits"][size] == {"min": low, "max": high}, size
+    assert runner["workload_defaults"]["timeout_minutes"] == 300
+    assert runner["workload_limits"]["timeout_minutes"] == {"min": 30, "max": 360}
+    for size, bounds in runner["workload_limits"].items():
+        assert bounds["min"] <= runner["workload_defaults"][size] <= bounds["max"], size
     assert runner["max_concurrent"] == 32
     assert runner["allowed_workspaces"] == ["crusoe-hyperloom-dev", "crusoe-primus-turbo-dev"]
     for path in SOURCES:
@@ -616,7 +643,7 @@ def test_the_shepherd_starts_pods_by_dispatching_run_on_safe_and_cancels_none():
     lock = (WORKFLOWS_DIR / f"{AGENT}.lock.yml").read_text()
     tool = lock.split('"name": "run_on_safe"', 1)[0].rsplit('"inputSchema": ', 1)[1]
     assert '"additionalProperties": false' in tool
-    assert re.search(r'"task": \{[^}]*"enum": \[\s*"%s"\s*\]' % PLAYBOOK, tool)
+    assert re.search(r'"task": \{[^}]*"enum": \[\s*"%s",\s*"%s"\s*\]' % (PLAYBOOK, WORKLOAD_PLAYBOOK), tool)
     inputs = yaml.safe_load((WORKFLOWS_DIR / f"{RUN_ON_SAFE_WORKFLOW}.yml").read_text())[True][
         "workflow_dispatch"
     ]["inputs"]
@@ -856,10 +883,10 @@ def test_a_playbook_is_a_page_the_agent_reads_and_a_row_of_its_routing_table():
     table = prompt.split("\n## Route a request\n", 1)[1].split("\n## ", 1)[0]
     rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in table.splitlines()]
     rows = [row for row in rows if len(row) == 4 and row[0].startswith("`")]
-    assert [row[0].strip("`") for row in rows] == [PLAYBOOK, DIAGNOSE_STOPS, ORDINARY]
+    assert [row[0].strip("`") for row in rows] == [WORKLOAD_PLAYBOOK, PLAYBOOK, DIAGNOSE_STOPS, ORDINARY]
     routed = {row[0].strip("`"): row[3].strip("`") for row in rows if "playbooks/" in row[3]}
     pages = {path.stem for path in PLAYBOOKS.glob("*.md")} - {"example-playbook", PR_PLAYBOOK}
-    assert set(routed) == pages and routed[PLAYBOOK] == ROUTE
+    assert set(routed) == pages and routed[PLAYBOOK] == ROUTE and routed[WORKLOAD_PLAYBOOK] == WORKLOAD_ROUTE
     assert routed[ORDINARY] == f"harness/automations/shepherd/playbooks/{ORDINARY}.md"
     assert all(row[1] for row in rows) and all(row[2] for row in rows[:-1])
     assert (
@@ -881,6 +908,161 @@ def test_a_playbook_is_a_page_the_agent_reads_and_a_row_of_its_routing_table():
     assert "read the line and classify nothing" in prompt and "Read no other playbook's page" in prompt
     assert "the line `Playbook: <name>`" in prompt
     assert not list(WORKFLOWS_DIR.glob("*playbook*")) and not (SHEPHERD / "playbook.example.md").exists()
+
+
+def routing_rows():
+    table = source(AGENT)[1].split("\n## Route a request\n", 1)[1].split("\n## ", 1)[0]
+    rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in table.splitlines()]
+    return {row[0].strip("`"): row for row in rows if len(row) == 4 and row[0].startswith("`")}
+
+
+def test_an_end_to_end_workload_request_is_routed_before_a_kernel_request():
+    rows = routing_rows()
+    assert list(rows).index(WORKLOAD_PLAYBOOK) < list(rows).index(PLAYBOOK)
+    _, asks, not_this, path = rows[WORKLOAD_PLAYBOOK]
+    assert path == f"`{WORKLOAD_ROUTE}`"
+    for example in ("make GLM-5.2 AgentX throughput 15% faster", "8k1k E2E throughput without hurting TTFT"):
+        assert example in asks, example
+    assert f"`{PLAYBOOK}`" in not_this and f"`{WORKLOAD_PLAYBOOK}`" in rows[PLAYBOOK][2]
+    _, prompt = source(AGENT)
+    assert "except the sections of one that the request's page names" in prompt
+    assert "beyond the sections the request's own page\n  names" in prompt
+
+
+def test_the_workload_playbook_keeps_its_limits_and_leaves_the_way_back_to_the_shepherds_prompt():
+    text = page(WORKLOAD_PLAYBOOK)
+    assert text.startswith("# Optimize and deliver an inference workload\n")
+    assert "\n## How the shepherd comes back\n" not in text
+    sections = re.findall(r"^## (.+)$", text, re.M)
+    assert sections == [
+        "The request's file",
+        "Gate",
+        "Task configuration",
+        "A pass over a request",
+        "Output format",
+        "Never",
+    ]
+    configuration = text.split("\n## Task configuration\n", 1)[1].split("\n## ", 1)[0]
+    assert configuration.count("```json\n") == 1
+    block = json.loads(configuration.split("```json\n", 1)[1].split("\n```", 1)[0])
+    assert block["limits"] == {
+        "outer_rounds": {"min": 1, "max": 3, "default": 2},
+        "campaigns_per_request": 64,
+        "campaigns_per_gpu": {"default": 1, "max": 4},
+        "loop_hours": {"min": 1.5, "max": 4, "default": 2},
+        "profile_windows": {"min": 2, "max": 8, "default": 4},
+        "capture_minutes": {"min": 5, "max": 20, "default": 10},
+        "e2e_retries": {"min": 0, "max": 2, "default": 1},
+    }
+    assert block["results"] == {"created_within_hours": 72, "artifact_max_mb": 16}
+    kernels = limits()
+    assert block["limits"]["campaigns_per_request"] <= kernels["campaigns_per_request"]
+    for value in ("campaigns_per_gpu", "loop_hours"):
+        assert block["limits"][value] == kernels[value], "a campaign's check reads the kernel playbook's"
+    for value in [*block["limits"], "workload pod", "E2E duration"]:
+        if value not in ("campaigns_per_request", "campaigns_per_gpu", "loop_hours"):
+            assert f"| `{value}` |" in configuration or f"| {value} |" in configuration, value
+    assert "Resource configuration" in configuration
+    words = " ".join(text.split())
+    assert "you never wait in a pass" in words.lower()
+    assert "the shepherd runs again when one of the request's runs of `run-on-safe` ends" in words
+    assert (
+        "A pass that leaves the request `shepherd:running` must leave a run of `run-on-safe` `queued` or "
+        "`in_progress`, or dispatch one in this pass" in words
+    )
+
+
+def test_the_workload_playbook_states_what_run_on_safe_starts_as_the_code_does():
+    text = " ".join(page(WORKLOAD_PLAYBOOK).split())
+    workload = (SHEPHERD / "scripts/safe/workload.py").read_text()
+    assert '"useWorkspaceStorage": False' in workload and '"gpu": "1"' in workload
+    assert '"useWorkspaceStorage": True, "workspaceStorageReadOnly": True' in workload
+    assert '"lowUtilizationExempt": True' in workload
+    task = yaml.safe_load((WORKFLOWS_DIR / f"{RUN_ON_SAFE_WORKFLOW}.yml").read_text())[True]
+    assert task["workflow_dispatch"]["inputs"]["task"]["options"] == [PLAYBOOK, WORKLOAD_PLAYBOOK]
+    assert "`run-on-safe` has two tasks" in text
+    assert f'`task` `{WORKLOAD_PLAYBOOK}`, for Profile (Stage 1, `stage: "profile"`)' in text
+    assert '(Stage 2, `stage: "capture"`)' in text and '(Stage 4, `stage: "e2e-verify"`)' in text
+    assert "(`useWorkspaceStorage: true`, `workspaceStorageReadOnly: true`)" in text
+    assert "`sglang_image` or `vllm_image`" in text
+    assert "`workload_defaults` within `workload_limits`" in text
+    assert f"`task` `{PLAYBOOK}`, for Kernel campaigns (Stage 3): a pod of one GPU" in text
+    assert "(`useWorkspaceStorage: false`)" in text and "`aiter_image`" in text
+    assert "at most 280 minutes, inside the 320 minutes of `run-on-safe`'s `execute` step" in text
+    assert "narrow `points` per run" in text
+    assert "never dispatch a task `run-on-safe` does not have" in text.lower()
+    for label in ("ci:agentx-mi355x", "ci:e2e-perf-mi355x", "ci:mono-mi355x"):
+        assert f"`{label}`" in text, label
+    assert "`run_on_safe` with `task` `optimize-and-deliver-kernels`" in text
+    for name in run_workload_artifacts():
+        assert f"`{name}`" in text, name
+    example = page(WORKLOAD_PLAYBOOK).split("### What `run-on-safe` runs\n", 1)[1]
+    call = json.loads(example.split("```json\n", 1)[1].split("\n```", 1)[0])
+    assert set(call) == {"task", "issue", "workspace", "timeout_minutes", "payload"}
+    assert call["task"] == WORKLOAD_PLAYBOOK
+    assert call["workspace"] in resources()["runner"]["allowed_workspaces"]
+    manager = (SHEPHERD / "scripts/workload/manager.py").read_text()
+    fields = re.search(r"PAYLOAD_FIELDS = \((.*?)\)", manager, re.S).group(1)
+    assert list(json.loads(call["payload"])) == re.findall(r'"([a-z_]+)"', fields)
+
+
+def run_workload_artifacts():
+    text = (SHEPHERD / "scripts/workload/pod/run_workload.py").read_text()
+    listed = text.split("WORKLOAD_ARTIFACT_FILES = (", 1)[1].split(")", 1)[0]
+    return re.findall(r'"([a-z_]+\.[a-z]+)"', listed)
+
+
+def test_the_workload_playbook_profiles_with_the_skill_and_accepts_only_paired_e2e_runs():
+    text = page(WORKLOAD_PLAYBOOK)
+    words = " ".join(text.split())
+    assert "`harness/skills/analyze-workload-profile/SKILL.md`" in text
+    for script in (
+        "preflight.py --launch",
+        "describe_server.py --up up.json",
+        "observe_window.py --up up.json",
+    ):
+        assert script in words, script
+    for script in ("analyze_capture.py", "predict_gain.py", "--profile-arg with_stack=true"):
+        assert script in words, script
+    assert (
+        "python3 -m agentx sweep --diagnostic" in words and "python3 -m e2e_perf sweep --diagnostic" in words
+    )
+    assert '`role: "diagnostic"`' in words and "A diagnostic run is never an E2E baseline" in words
+    for suite in (
+        "benchmarks/agentx/agentx.yaml",
+        "benchmarks/e2e_perf/e2e.yaml",
+        "benchmarks/mono/mono.yaml",
+    ):
+        assert f"`{suite}`" in text, suite
+    assert "AKLR off then AKLR on in the same pod" in words and "`delivered_served > 0`" in words
+    assert "with the profiler and `AKLR_EXPORT` off" in words
+    assert "never a plain mean over Points" in words and "Never weight Points equally" in words
+    for role in ('"role": "improve"', '"role": "guard"'):
+        assert role in text, role
+    assert "Never leave the request `shepherd:running` for a check that cannot wake it" in words
+    never = " ".join(text.split("\n## Never\n", 1)[1].split())
+    for rule in (
+        "`aklr/core/runtime/`",
+        "`stack.json`",
+        "Merge, approve, ready or force-push",
+        "diagnostic, profiled or capture run, or a kernel's own benchmark",
+        "Run code a campaign returned",
+        "Leave the request `shepherd:running` with no run of `run-on-safe`",
+    ):
+        assert rule in never, rule
+
+
+def test_the_workload_comment_keeps_kernel_rows_where_publish_track_finds_them():
+    table = page(WORKLOAD_PLAYBOOK).split("\n## Output format\n", 1)[1].split("\n## ", 1)[0]
+    header = next(line for line in table.splitlines() if line.startswith("| Target |"))
+    columns = [cell.strip() for cell in header.strip("|").split("|")]
+    assert columns == ["Target", "Stage", "Metric", "Measured", "Gate", "PR", "Status", "Track"]
+    kernel_row = next(line for line in table.splitlines() if line.startswith("| `aklr/"))
+    assert kernel_row.split("|")[1].strip().startswith("`") and "· [pod](" in kernel_row
+    workload_row = next(line for line in table.splitlines() if line.startswith("| GLM-5.2 "))
+    assert re.search(r"`run:[a-z0-9-]+`", workload_row.split("|")[1])
+    assert "never in backticks" in table and "first cell is its exact `schema` path in backticks" in table
+    assert "`optimize-and-deliver-inference-workload`, in backticks" in " ".join(table.split())
 
 
 def test_the_shepherd_is_the_members_entry_and_the_one_agent_of_a_request():
@@ -1495,9 +1677,12 @@ def test_a_run_on_safe_takes_one_task_its_pod_and_its_payload_and_is_titled_by_i
         "payload",
     }
     task = inputs["task"]
-    assert (task["type"], task["options"]) == ("choice", [PLAYBOOK]) and "default" not in task
+    assert (task["type"], task["options"]) == ("choice", [PLAYBOOK, WORKLOAD_PLAYBOOK])
+    assert "default" not in task
     assert all(inputs[name]["type"] == "string" for name in inputs if name != "task")
     assert "slug" in inputs["payload"]["description"] and "targets" in inputs["payload"]["description"]
+    assert WORKLOAD_PLAYBOOK in inputs["payload"]["description"]
+    assert "stage" in inputs["payload"]["description"]
     max_campaigns_per_gpu = limits()["campaigns_per_gpu"]["max"]
     assert max_campaigns_per_gpu == 4
     assert workflow["run-name"] == (
@@ -1586,16 +1771,18 @@ def test_a_run_on_safe_provisions_its_pod_on_main_after_the_same_check_its_campa
     execute = {step.get("name"): step for step in jobs["execute"]["steps"]}["Validate campaign inputs"]
     assert check["env"] == execute["env"] and check["env"]["SHEPHERD_INPUTS_JSON"] == "${{ toJSON(inputs) }}"
     assert check["env"]["GH_TOKEN"] == "${{ github.token }}"
-    assert (
-        check["run"].replace('"$RUNNER_TEMP/check"', '"$RUNNER_TEMP/campaign"')
-        == execute["run"].split(" |")[0]
+    assert check["env"]["TASK"] == "${{ inputs.task }}"
+    assert check["run"] == f'{WORKLOAD_TASK_CHECK}  --out "$RUNNER_TEMP/check"\n'
+    assert check["run"].replace('"$RUNNER_TEMP/check"', '"$RUNNER_TEMP/campaign"') == execute["run"].replace(
+        ' | tee -a "$GITHUB_STEP_SUMMARY"', ""
     )
     launch = steps[names.index("Create SaFE workload")]
     assert launch["id"] == "launch"
     assert launch["env"] == {"SHEPHERD_INPUTS_JSON": "${{ toJSON(inputs) }}", **SAFE_KEY}
     assert launch["run"] == (
         "python3 -I harness/automations/shepherd/scripts/safe/workload.py provision"
-        f' --config {SAFE_CONFIG} --stack stack.json | tee "$RUNNER_TEMP/launch.json"'
+        f' --config {SAFE_CONFIG} --stack stack.json --checked "$RUNNER_TEMP/check"'
+        ' | tee "$RUNNER_TEMP/launch.json"'
     )
     text = json.dumps(workflow)
     for retired in (
@@ -1622,6 +1809,62 @@ def test_a_run_on_safe_provisions_its_pod_on_main_after_the_same_check_its_campa
     assert all(jobs[name]["runs-on"] == SAFE_RUNNER for name in holders)
     assert all("create-github-app-token" not in json.dumps(jobs[name]) for name in holders)
     assert "SCHEDULER" not in text.upper() and "WAKEUP" not in text.upper()
+
+
+def run_step_with_fake_python(tmp_path, script, task, **env):
+    fake = tmp_path / "bin"
+    fake.mkdir(exist_ok=True)
+    (fake / "python3").write_text(
+        '#!/bin/bash\nprintf "%s\\n" "$*" > "$CALLED"\n'
+        'printf "%s\\n" "${ANTHROPIC_API_KEY-unset} ${ANTHROPIC_BASE_URL-unset}" >> "$CALLED"\n'
+    )
+    (fake / "python3").chmod(0o755)
+    called = tmp_path / "called"
+    given = {
+        "PATH": f"{fake}:{os.environ['PATH']}",
+        "TASK": task,
+        "CALLED": str(called),
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "CAMPAIGN_DIR": "harness/automations/shepherd/scripts/campaign",
+        "WORKLOAD_DIR": "harness/automations/shepherd/scripts/workload",
+        **env,
+    }
+    subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], env=given, check=True)
+    return called.read_text().splitlines()
+
+
+@pytest.mark.parametrize(
+    ("task", "directory"),
+    [(PLAYBOOK, "campaign"), (WORKLOAD_PLAYBOOK, "workload")],
+    ids=["kernels", "workload"],
+)
+def test_a_run_on_safe_checks_and_runs_each_task_with_its_own_code_and_playbook(tmp_path, task, directory):
+    _, workflow = run_on_safe()
+    for job in ("provision", "execute"):
+        step = {step.get("name"): step for step in workflow["jobs"][job]["steps"]}["Validate campaign inputs"]
+        argv, _ = run_step_with_fake_python(tmp_path, step["run"], task)
+        out = "check" if job == "provision" else "campaign"
+        assert argv == (
+            f"-I harness/automations/shepherd/scripts/{directory}/manager.py check --playbook"
+            f" harness/automations/shepherd/playbooks/{task}.md --out {tmp_path}/{out}"
+        ), job
+    run = {step.get("name"): step for step in workflow["jobs"]["execute"]["steps"]}[RUN_STEP]
+    model_key = {
+        name: evaluate(
+            value,
+            **{
+                "inputs.task": task,
+                "secrets.SHEPHERD_LLM_API_KEY": "llm-key",
+                "vars.SHEPHERD_LLM_BASE_URL": "https://llm",
+            },
+        )
+        for name, value in run["env"].items()
+        if name.startswith("ANTHROPIC_")
+    }
+    argv, key = run_step_with_fake_python(tmp_path, run["run"], task, **model_key)
+    assert argv == f"-I harness/automations/shepherd/scripts/{directory}/execute.py --config {SAFE_CONFIG}"
+    assert key == ("llm-key https://llm" if task == PLAYBOOK else "unset unset")
 
 
 LAUNCHED = {
@@ -1741,13 +1984,14 @@ def test_a_run_on_safe_removes_its_pod_from_safe_once_its_campaign_ends():
     ("task", "known_hosts", "taken"),
     [
         (PLAYBOOK, "[safe.test]:2222 ssh-rsa AAAA", True),
+        (WORKLOAD_PLAYBOOK, "[safe.test]:2222 ssh-rsa AAAA", True),
         ("example", "[safe.test]:2222 ssh-rsa AAAA", False),
         (f"{PLAYBOOK}\nexample", "[safe.test]:2222 ssh-rsa AAAA", False),
         ("", "[safe.test]:2222 ssh-rsa AAAA", False),
         (PLAYBOOK, "", False),
         (PLAYBOOK, " \n\t", False),
     ],
-    ids=["playbook", "other", "two-lines", "empty", "no-known-hosts", "blank-known-hosts"],
+    ids=["playbook", "workload", "other", "two-lines", "empty", "no-known-hosts", "blank-known-hosts"],
 )
 def test_a_run_on_safe_spends_nothing_on_a_task_it_has_no_campaign_or_safe_host_key_for(
     task, known_hosts, taken
@@ -1808,13 +2052,11 @@ def test_a_campaign_waits_for_its_pod_then_runs_in_it_over_ssh_and_returns_its_f
     steps = dict(zip(names, campaign["steps"]))
     check = steps["Validate campaign inputs"]
     assert (
-        'python3 -I "$CAMPAIGN_DIR/manager.py" check' in check["run"]
-        and check["env"]["SHEPHERD_INPUTS_JSON"] == "${{ toJSON(inputs) }}"
+        check["run"]
+        == f'{WORKLOAD_TASK_CHECK}  --out "$RUNNER_TEMP/campaign" | tee -a "$GITHUB_STEP_SUMMARY"\n'
     )
-    assert (
-        '--out "$RUNNER_TEMP/campaign"' in check["run"] and '| tee -a "$GITHUB_STEP_SUMMARY"' in check["run"]
-    )
-    assert f"--playbook {ROUTE}" in check["run"] and "--runner " not in check["run"]
+    assert check["env"]["SHEPHERD_INPUTS_JSON"] == "${{ toJSON(inputs) }}"
+    assert check["env"]["TASK"] == "${{ inputs.task }}" and "--runner " not in check["run"]
     assert "safe-mcp" not in check["run"], "the check reads nothing of SaFE"
     wait, run = steps[WAIT_STEP], steps[RUN_STEP]
     assert run["timeout-minutes"] == 320
@@ -1831,9 +2073,15 @@ def test_a_campaign_waits_for_its_pod_then_runs_in_it_over_ssh_and_returns_its_f
     )
     assert campaign["timeout-minutes"] >= 15 + wait_minutes + run["timeout-minutes"]
     assert wait["run"] == f"{SSH} wait --config {SAFE_CONFIG}"
-    assert run["run"] == f"{EXECUTE} --config {SAFE_CONFIG}"
+    assert run["run"] == (
+        f"if [[ $TASK == {WORKLOAD_PLAYBOOK} ]]; then\n"
+        "  unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL\n"
+        f'  exec python3 -I "$WORKLOAD_DIR/execute.py" --config {SAFE_CONFIG}\n'
+        "fi\n"
+        f'exec python3 -I "$CAMPAIGN_DIR/execute.py" --config {SAFE_CONFIG}\n'
+    )
     assert wait["env"] == {**SAFE_KEY, **WORKLOAD, **KNOWN_HOSTS}
-    assert run["env"] == {**SAFE_KEY, **WORKLOAD, **KNOWN_HOSTS, **MODEL_KEY}
+    assert run["env"] == {**SAFE_KEY, **WORKLOAD, **KNOWN_HOSTS, **MODEL_KEY, "TASK": "${{ inputs.task }}"}
     host_key_readers = [
         (job_name, step.get("name"))
         for job_name, job in workflow["jobs"].items()
@@ -2050,6 +2298,7 @@ def test_every_page_says_the_shepherd_comes_back_on_events_alone():
         WORKFLOWS_DIR / f"{RUN_ON_SAFE_WORKFLOW}.yml",
         WORKFLOWS_DIR / f"{WAKE_WORKFLOW}.yml",
         PLAYBOOKS / f"{PLAYBOOK}.md",
+        PLAYBOOKS / f"{WORKLOAD_PLAYBOOK}.md",
         SHEPHERD / "README.md",
     ]
     for path in pages:

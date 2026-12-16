@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from utils.diagnostic import mark_up_ended, profiler_env, write_up_record
 from utils.files import begin_attempt, read_json, snapshot, utc_now, write_json
 from utils.identity import aklr_sha, observed_hardware, server_packages, source_dirty
 from utils.image import execution_identity, validate_hardware
@@ -108,13 +109,28 @@ def run_mode(plan: dict, mode: str, host: dict, out: Path, record: dict, save: C
         **recipe["launch"]["env"],
         **switches(plan["framework"]["id"], mode),
     }
+    diagnostic = host.get("diagnostic") is True
+    if diagnostic:
+        env.update(profiler_env(plan["framework"]["id"], out / "profile"))
     server = start_server(command, env, out / "server.log")
+    up = None
     try:
         down = None
         try:
             wait_ready(base_url, server, runtime["ready_timeout_s"], runtime["poll_s"])
         except RuntimeError as error:
             down = f"server not ready: {error}"
+        if diagnostic and down is None:
+            up = write_up_record(
+                out / "up.json",
+                url=base_url,
+                framework=plan["framework"]["id"],
+                model=recipe["served_model_name"],
+                point="/".join(plan[key]["id"] for key in ("model", "target", "framework")),
+                logs=out,
+                profile_dir=out / "profile",
+                pid=server.pid,
+            )
         while host["weights_mapped"]:  # a server has loaded them, or will not
             try:
                 host["weights_mapped"].pop().close()
@@ -178,7 +194,11 @@ def run_mode(plan: dict, mode: str, host: dict, out: Path, record: dict, save: C
             save()
         record["error"] = down
     finally:
-        stop(server)
+        try:
+            stop(server)
+        finally:
+            if up is not None:
+                mark_up_ended(out / "up.json", up)
         record["finished_at"] = utc_now()
 
 
@@ -189,6 +209,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--hub", type=Path, default=os.environ.get("HF_HUB_CACHE"))
     parser.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", "local"))
+    parser.add_argument(
+        "--diagnostic",
+        action="store_true",
+        help="serve AKLR enabled only, with the torch profiler on and up.json for a profiler; never published",
+    )
     args = parser.parse_args(argv)
     out, work = args.out.resolve(), args.work.resolve()
     attempt_id = begin_attempt(out, {"schema": SCHEMA, "modes": {}})
@@ -201,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
             "aklr_sha": aklr_sha(),
             "source_dirty": source_dirty(),
             "host": socket.gethostname(),
+            **({"diagnostic": True} if args.diagnostic else {}),
         },
     )
     run = results["run"]
@@ -234,6 +260,7 @@ def main(argv: list[str] | None = None) -> int:
             / "inferencex-e2e",
             "image_env": image_env,
             "weights_mapped": [],
+            **({"diagnostic": True} if args.diagnostic else {}),
         }
         run.update(
             execution=execution, hardware=hardware, server_packages=server_packages(plan["framework"]["id"])
@@ -253,7 +280,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     except OSError as error:  # the server reads them itself
         print(f"weights not read into the page cache: {error}", flush=True)
-    for mode in MODES:
+    modes = ("enabled",) if args.diagnostic else MODES
+    for mode in modes:
         try:
             run_mode(plan, mode, host, out / "attempts" / attempt_id / mode, results["modes"][mode], save)
         except (CleanupError, RuntimeError, OSError) as error:
@@ -261,11 +289,11 @@ def main(argv: list[str] | None = None) -> int:
         save()
     run["completed"] = True
     down = [
-        f"AKLR {mode}: {results['modes'][mode]['error']}" for mode in MODES if results["modes"][mode]["error"]
+        f"AKLR {mode}: {results['modes'][mode]['error']}" for mode in modes if results["modes"][mode]["error"]
     ]
     run["error"] = "; ".join(down) or None
     save()
-    points = [point for mode in MODES for point in results["modes"][mode]["points"]]
+    points = [point for mode in modes for point in results["modes"][mode]["points"]]
     ok = sum(point["status"] == "ok" for point in points)
     print(f"{ok}/{len(points)} measurement points ok; wrote {out / 'results.json'}")
     return 0 if ok else 1

@@ -14,6 +14,7 @@ import sys
 import time
 from pathlib import Path
 
+from utils.diagnostic import mark_up_ended, profiler_env, write_up_record
 from utils.files import begin_attempt, read_json, sha256_json, utc_now, write_json
 from utils.identity import aklr_sha, observed_hardware, server_packages, source_dirty
 from utils.image import ENVIRONMENT_POLICY, execution_identity, validate_hardware
@@ -199,16 +200,30 @@ def run_live(point: dict, out: Path, host: dict) -> dict:
         "${AGENTX_PORT}": str(port),
     }
     command = [placeholders.get(arg, arg) for arg in point["launch"]["command"]]
+    diagnostic = host.get("diagnostic") is True
+    profile = profiler_env(point["client_env"]["FRAMEWORK"], out / "profile") if diagnostic else {}
     with (out / "server.log").open("w") as log:
         server = subprocess.Popen(
             command,
-            env={**execution_env(host["server_image_env"]), **point["launch"]["env"]},
+            env={**execution_env(host["server_image_env"]), **point["launch"]["env"], **profile},
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+    up = None
     try:
         wait_ready(base_url, server, min(runtime["ready_timeout_s"], budget), runtime["poll_s"])
+        if diagnostic:
+            up = write_up_record(
+                out / "up.json",
+                url=base_url,
+                framework=point["client_env"]["FRAMEWORK"],
+                model=point["served_model_name"],
+                point=point_id(point),
+                logs=out,
+                profile_dir=out / "profile",
+                pid=server.pid,
+            )
         result_name = point["exp_name"]
         client_env = {
             **execution_env(),
@@ -243,7 +258,11 @@ def run_live(point: dict, out: Path, host: dict) -> dict:
             raise RuntimeError(f"AgentX client exited with code {code}")
         return read_json(out / f"{result_name}.json")
     finally:
-        stop(server)
+        try:
+            stop(server)
+        finally:
+            if up is not None:
+                mark_up_ended(out / "up.json", up)
 
 
 def run_point(point: dict, out: Path, host: dict) -> dict:
@@ -373,6 +392,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model-path", help="default: the pinned revision in $HF_HUB_CACHE")
     parser.add_argument("--duration", type=int, help="override DURATION (smoke runs only)")
     parser.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", "local"))
+    parser.add_argument(
+        "--diagnostic",
+        action="store_true",
+        help="serve AKLR enabled only, with the torch profiler on and up.json for a profiler; never published",
+    )
     args = parser.parse_args(argv)
     args.out, args.work = args.out.resolve(), args.work.resolve()
     attempt_id = begin_attempt(args.out, EMPTY_RESULTS)
@@ -403,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
                 "points_requested": selection.get("points_requested"),
                 "duration_override_s": args.duration,
                 "model_path_override": args.model_path,
+                **({"diagnostic": True} if args.diagnostic else {}),
             },
         )
     except (ValueError, KeyError, TypeError) as error:
@@ -427,6 +452,8 @@ def main(argv: list[str] | None = None) -> int:
         host = host_settings(args, serving)
         check_draft_models(points, hub_cache())
         host["server_image_env"] = image_defaults
+        if args.diagnostic:
+            host["diagnostic"] = True
         print(f"[{utc_now()}] preparing the AgentX traces", flush=True)
         prepare_traces(host, points, args.out / "prepare_traces.log")
         packages = client_packages(host)
@@ -447,7 +474,8 @@ def main(argv: list[str] | None = None) -> int:
         write_json(args.out / "results.json", results)
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
-    for mode, target in (("disabled", results["control"]), ("enabled", results)):
+    modes = (("disabled", results["control"]), ("enabled", results))
+    for mode, target in modes[1:] if args.diagnostic else modes:
         target["run"]["started_at"] = utc_now()
         measurements = {}
         for planned in points:

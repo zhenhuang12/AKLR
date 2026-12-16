@@ -12,7 +12,7 @@ on:
         description: The playbook whose campaign the run does.
         required: true
         type: choice
-        options: [optimize-and-deliver-kernels]
+        options: [optimize-and-deliver-kernels, optimize-and-deliver-inference-workload]
       issue:
         description: The request's issue number.
         required: true
@@ -43,9 +43,11 @@ on:
         type: string
       payload:
         description: >-
-          A JSON object: slug, the first target's slug of the plan; model, the campaigns' agents' model;
-          targets, a list of 1 to 4 campaigns that share the pod, each an object with schema, points,
-          mode, backend, loop_hours and start_from.
+          A JSON object. For optimize-and-deliver-kernels: slug, the first target's slug of the plan; model,
+          the campaigns' agents' model; targets, a list of 1 to 4 campaigns that share the pod, each an object
+          with schema, points, mode, backend, loop_hours and start_from. For
+          optimize-and-deliver-inference-workload: slug, stage, suite, model, framework, branch, points,
+          duration_s, profile_windows and capture_minutes of one workload stage.
         required: true
         type: string
 
@@ -62,6 +64,7 @@ defaults:
 
 env:
   CAMPAIGN_DIR: harness/automations/shepherd/scripts/campaign
+  WORKLOAD_DIR: harness/automations/shepherd/scripts/workload
 
 jobs:
   provision:
@@ -95,7 +98,7 @@ jobs:
           TASK: ${{ inputs.task }}
           SHEPHERD_SAFE_KNOWN_HOSTS: ${{ secrets.SHEPHERD_SAFE_KNOWN_HOSTS }}
         run: |
-          if [[ $TASK != optimize-and-deliver-kernels ]]; then
+          if [[ $TASK != optimize-and-deliver-kernels && $TASK != optimize-and-deliver-inference-workload ]]; then
             echo "::error::no campaign does the task $TASK"
             exit 1
           fi
@@ -108,10 +111,14 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           GH_TOKEN: ${{ github.token }}
           SHEPHERD_INPUTS_JSON: ${{ toJSON(inputs) }}
-        run: >-
-          python3 -I "$CAMPAIGN_DIR/manager.py" check
-          --playbook harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md
-          --out "$RUNNER_TEMP/check"
+          TASK: ${{ inputs.task }}
+        run: |
+          manager=$CAMPAIGN_DIR/manager.py playbook=optimize-and-deliver-kernels
+          if [[ $TASK == optimize-and-deliver-inference-workload ]]; then
+            manager=$WORKLOAD_DIR/manager.py playbook=optimize-and-deliver-inference-workload
+          fi
+          python3 -I "$manager" check --playbook "harness/automations/shepherd/playbooks/$playbook.md" \
+            --out "$RUNNER_TEMP/check"
       - id: launch
         name: Create SaFE workload
         env:
@@ -121,6 +128,7 @@ jobs:
         run: >-
           python3 -I harness/automations/shepherd/scripts/safe/workload.py provision
           --config harness/automations/shepherd/workflows/shared/safe-mcp.md --stack stack.json
+          --checked "$RUNNER_TEMP/check"
           | tee "$RUNNER_TEMP/launch.json"
       - name: Record SaFE workload metadata
         run: |
@@ -213,11 +221,14 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
           GH_TOKEN: ${{ github.token }}
           SHEPHERD_INPUTS_JSON: ${{ toJSON(inputs) }}
-        run: >-
-          python3 -I "$CAMPAIGN_DIR/manager.py" check
-          --playbook harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md
-          --out "$RUNNER_TEMP/campaign"
-          | tee -a "$GITHUB_STEP_SUMMARY"
+          TASK: ${{ inputs.task }}
+        run: |
+          manager=$CAMPAIGN_DIR/manager.py playbook=optimize-and-deliver-kernels
+          if [[ $TASK == optimize-and-deliver-inference-workload ]]; then
+            manager=$WORKLOAD_DIR/manager.py playbook=optimize-and-deliver-inference-workload
+          fi
+          python3 -I "$manager" check --playbook "harness/automations/shepherd/playbooks/$playbook.md" \
+            --out "$RUNNER_TEMP/campaign" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Wait for SaFE pod
         env:
           SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
@@ -234,11 +245,15 @@ jobs:
           SHEPHERD_SAFE_CA: ${{ secrets.SHEPHERD_SAFE_CA }}
           WORKLOAD_ID: ${{ needs.provision.outputs.workload_id }}
           SHEPHERD_SAFE_KNOWN_HOSTS: ${{ secrets.SHEPHERD_SAFE_KNOWN_HOSTS }}
-          ANTHROPIC_API_KEY: ${{ secrets.SHEPHERD_LLM_API_KEY }}
-          ANTHROPIC_BASE_URL: ${{ vars.SHEPHERD_LLM_BASE_URL }}
-        run: >-
-          python3 -I harness/automations/shepherd/scripts/campaign/execute.py
-          --config harness/automations/shepherd/workflows/shared/safe-mcp.md
+          ANTHROPIC_API_KEY: ${{ inputs.task == 'optimize-and-deliver-kernels' && secrets.SHEPHERD_LLM_API_KEY || '' }}
+          ANTHROPIC_BASE_URL: ${{ inputs.task == 'optimize-and-deliver-kernels' && vars.SHEPHERD_LLM_BASE_URL || '' }}
+          TASK: ${{ inputs.task }}
+        run: |
+          if [[ $TASK == optimize-and-deliver-inference-workload ]]; then
+            unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL
+            exec python3 -I "$WORKLOAD_DIR/execute.py" --config harness/automations/shepherd/workflows/shared/safe-mcp.md
+          fi
+          exec python3 -I "$CAMPAIGN_DIR/execute.py" --config harness/automations/shepherd/workflows/shared/safe-mcp.md
       - name: Upload campaign artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

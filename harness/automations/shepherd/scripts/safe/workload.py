@@ -21,6 +21,11 @@ WORKLOAD_PAGE_SIZE = 1000
 WORKLOAD_KIND = "PyTorchJob"
 PENDING_TIMEOUT_SECONDS = 6 * 60 * 60
 IDLE_ENTRYPOINT = "exec sleep {seconds}\n"
+WORKLOAD_TASK = "optimize-and-deliver-inference-workload"
+POD_SPEC_FILENAME = "pod_spec.json"
+POD_SPEC_FIELDS = ("task", "gpu", "image_key", "use_workspace_storage", "workspace_storage_readonly")
+WORKLOAD_IMAGE_KEYS = ("sglang_image", "vllm_image")
+MAX_POD_GPUS = 8
 
 
 def require_env_vars(environ, *names):
@@ -29,18 +34,58 @@ def require_env_vars(environ, *names):
         raise ValueError(f"needs {', '.join(missing)}")
 
 
-def read_aiter_image(path):
-    image = json.loads(Path(path).read_text(encoding="utf-8")).get("aiter_image")
+def read_stack_image(path, key):
+    image = json.loads(Path(path).read_text(encoding="utf-8")).get(key)
     if not isinstance(image, str) or "@sha256:" not in image:
-        raise ValueError("stack.json's aiter_image is not an image pinned by digest")
+        raise ValueError(f"stack.json's {key} is not an image pinned by digest")
     return image
 
 
-def build_provision_plan(given_inputs, config):
+def read_aiter_image(path):
+    return read_stack_image(path, "aiter_image")
+
+
+def read_pod_spec(checked):
+    if checked is None:
+        return None
+    path = Path(checked) / POD_SPEC_FILENAME
+    if not path.exists() and not path.is_symlink():
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"{path} is not a regular file")
+    pod_spec = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(pod_spec, dict) or set(pod_spec) != set(POD_SPEC_FIELDS):
+        raise ValueError(f"{path} is not an object of {', '.join(POD_SPEC_FIELDS)}")
+    wrong = []
+    if pod_spec["task"] != WORKLOAD_TASK:
+        wrong.append(f"task {pod_spec['task']!r} is not {WORKLOAD_TASK}")
+    gpu = pod_spec["gpu"]
+    if not safe_config.is_strict_integer(gpu) or not 1 <= gpu <= MAX_POD_GPUS:
+        wrong.append(f"gpu {gpu!r} is not a whole number from 1 to {MAX_POD_GPUS}")
+    if pod_spec["image_key"] not in WORKLOAD_IMAGE_KEYS:
+        wrong.append(f"image_key {pod_spec['image_key']!r} is not one of {', '.join(WORKLOAD_IMAGE_KEYS)}")
+    storage, readonly = pod_spec["use_workspace_storage"], pod_spec["workspace_storage_readonly"]
+    if not isinstance(storage, bool) or not isinstance(readonly, bool):
+        wrong.append("use_workspace_storage or workspace_storage_readonly is not true or false")
+    elif storage and not readonly:
+        wrong.append("use_workspace_storage is true, and workspace_storage_readonly is not")
+    if wrong:
+        raise ValueError(f"{path}: {'; '.join(wrong)}")
+    return pod_spec
+
+
+def build_provision_plan(given_inputs, config, pod_spec=None):
     workspace = given_inputs.get("workspace")
     if not isinstance(workspace, str) or workspace not in config["allowed_workspaces"]:
         raise SafeRequestError(f"workspace {workspace!r} is not one of allowed_workspaces")
-    return {"workspace": workspace, "sizes": safe_config.resolve_resource_sizes(given_inputs, config)}
+    task = given_inputs.get("task")
+    if (task == WORKLOAD_TASK) != (pod_spec is not None):
+        raise SafeRequestError(
+            f"task {task!r} with{'' if pod_spec else 'out'} a checked {POD_SPEC_FILENAME}: "
+            f"only {WORKLOAD_TASK} has one"
+        )
+    sizes = safe_config.resolve_resource_sizes(given_inputs, config, workload=pod_spec is not None)
+    return {"workspace": workspace, "sizes": sizes}
 
 
 def count_active_workloads(api_client, config):
@@ -82,21 +127,25 @@ def rollback_step(operation, step):
     return f"; removed {operation}"
 
 
-def create_workload(api_client, image, plan, run, output):
+def create_workload(api_client, image, plan, run, output, pod_spec=None):
     workload_name, sizes = safe_config.workload_name(*run), plan["sizes"]
     entry = IDLE_ENTRYPOINT.format(seconds=sizes["timeout_minutes"] * 60)
+    storage = {"useWorkspaceStorage": False}
+    if pod_spec is not None and pod_spec["use_workspace_storage"]:
+        storage = {"useWorkspaceStorage": True, "workspaceStorageReadOnly": True}
+    utilization = {} if pod_spec is None else {"lowUtilizationExempt": True}
     body = {
         "displayName": workload_name,
         "description": f"run {run[0]} attempt {run[1]} of {WORKFLOW}",
         "workspaceId": plan["workspace"],
         "groupVersionKind": {"kind": WORKLOAD_KIND, "version": "v1"},
         "images": [image],
-        "useWorkspaceStorage": False,
+        **storage,
         "entryPoints": [base64.b64encode(entry.encode()).decode("ascii")],
         "resources": [
             {
                 "replica": 1,
-                "gpu": "1",
+                "gpu": "1" if pod_spec is None else str(pod_spec["gpu"]),
                 "cpu": str(sizes["cpu"]),
                 "memory": f"{sizes['memory_gi']}Gi",
                 "sharedMemory": f"{sizes['shared_memory_gi']}Gi",
@@ -105,6 +154,7 @@ def create_workload(api_client, image, plan, run, output):
         ],
         "timeout": sizes["timeout_minutes"] * 60,
         "pendingTimeout": PENDING_TIMEOUT_SECONDS,
+        **utilization,
     }
     _, workload = api_client.request("POST", "/workloads", body)
     workload_id = workload.get("workloadId") if isinstance(workload, dict) else None
@@ -128,7 +178,11 @@ def create_workload(api_client, image, plan, run, output):
 
 
 def provision(args, environ):
-    config, image = safe_config.read_config(args.config), read_aiter_image(args.stack)
+    config, pod_spec = safe_config.read_config(args.config), read_pod_spec(args.checked)
+    if pod_spec is None:
+        image = read_aiter_image(args.stack)
+    else:
+        image = read_stack_image(args.stack, pod_spec["image_key"])
     legacy = environ.get("SHEPHERD_INPUTS") and not environ.get("SHEPHERD_INPUTS_JSON")
     inputs_var = "SHEPHERD_INPUTS" if legacy else "SHEPHERD_INPUTS_JSON"
     require_env_vars(environ, inputs_var, "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_OUTPUT")
@@ -140,14 +194,14 @@ def provision(args, environ):
         raise ValueError(f"{inputs_var} is not a JSON object")
     api_client = client.SafeClient(config, environ)
     try:
-        plan = build_provision_plan(given_inputs, config)
+        plan = build_provision_plan(given_inputs, config, pod_spec)
         try:
             running = count_active_workloads(api_client, config)
         except SafeRequestError as error:
             raise SafeRequestError(f"could not count the running pods: {error}") from None
         if running >= config["max_concurrent"]:
             raise SafeRequestError(f"{running} pods run, and max_concurrent is {config['max_concurrent']}")
-        provision_result = create_workload(api_client, image, plan, run, environ["GITHUB_OUTPUT"])
+        provision_result = create_workload(api_client, image, plan, run, environ["GITHUB_OUTPUT"], pod_spec)
     except (SafeRequestError, safe_config.ResourceRequestError) as error:
         print(redact(f"workload.py: refused: {error}"), file=sys.stderr)
         return 1
@@ -228,6 +282,10 @@ def main(argv, environ=None):
         command.add_argument("--config", required=True)
         if command_name == "provision":
             command.add_argument("--stack", required=True)
+            command.add_argument(
+                "--checked",
+                help="the directory manager.py check wrote; its pod_spec.json, when there is one, sizes the pod",
+            )
     args = parser.parse_args(argv)
     try:
         return {"provision": provision, "cleanup": cleanup}[args.command](args, environ)

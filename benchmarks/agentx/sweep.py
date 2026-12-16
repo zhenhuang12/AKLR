@@ -77,6 +77,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id", help="Run identifier; must match the plan for report --plan")
     parser.add_argument("--duration", type=int, help="Override per-point duration in seconds (smoke run)")
     parser.add_argument("--model-path", help="Model path visible inside the container")
+    parser.add_argument(
+        "--diagnostic",
+        action="store_true",
+        help="serve AKLR enabled only, with the torch profiler on and up.json for a profiler; never published",
+    )
     args = parser.parse_args(argv)
     if args.duration is not None and args.duration <= 0:
         parser.error("--duration must be positive")
@@ -93,6 +98,8 @@ def main(argv: list[str] | None = None) -> int:
         value = getattr(args, name)
         if value is not None:
             command.extend(["--" + name.replace("_", "-"), str(value)])
+    if args.diagnostic:
+        command.append("--diagnostic")
     if args.in_container:
         from agentx import runtime
 

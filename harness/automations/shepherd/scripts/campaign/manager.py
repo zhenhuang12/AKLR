@@ -32,8 +32,10 @@ from safe.config import (
     workload_name,
 )
 from safe.config import SECTION as RESOURCE_SECTION
+from workload.pod.run_workload import WORKLOAD_ARTIFACT_FILES
 
 TASK_ID = "optimize-and-deliver-kernels"
+RETURNED_ARTIFACT_FILES = tuple(dict.fromkeys((*CAMPAIGN_ARTIFACT_FILES, *WORKLOAD_ARTIFACT_FILES)))
 WORKLOAD_RECORD_FILENAME = "workload.json"
 WORKLOAD_RECORD_FIELDS = {"workload_id", "workspace", "run_id", "workload_name", "attempt"}
 WORKLOAD_RECORD_MAX_BYTES = 4 << 10
@@ -394,7 +396,7 @@ def extract_campaign_artifacts(archive, output_dir, max_bytes_per_campaign, max_
         with zipfile.ZipFile(io.BytesIO(archive)) as packed:
             members = {member.filename: member for member in packed.infolist() if not member.is_dir()}
             for folder in ["", *(f"{campaign_index}/" for campaign_index in range(max_campaigns_per_gpu))]:
-                names = [folder + name for name in CAMPAIGN_ARTIFACT_FILES if folder + name in members]
+                names = [folder + name for name in RETURNED_ARTIFACT_FILES if folder + name in members]
                 if sum(members[name].file_size for name in names) > max_bytes_per_campaign:
                     raise ValueError(
                         f"the artifact unpacks to more than {max_bytes_per_campaign} bytes for one campaign"

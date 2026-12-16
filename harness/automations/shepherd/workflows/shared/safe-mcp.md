@@ -51,7 +51,7 @@ For a pod that waits or ended badly, read `workload_events`, then `workload_logs
 The server is optional: a run whose gateway cannot reach SaFE starts without it. When the `primus-safe`
 tools are absent or their calls fail, do not guess what is free. For a dispatch, take workspaces from
 `allowed_workspaces` in their listed order, spreading a pass's pods over them, and keep the `defaults`
-sizes unless the request says otherwise. Write under `## Log` that SaFE could not be read. Matching a run's
+(`workload_defaults` for a workload pod) sizes unless the request says otherwise. Write under `## Log` that SaFE could not be read. Matching a run's
 pod needs no SaFE: its `workload_id` comes from the campaign index or, for a run the index has no pod
 for, its `Track` link. Nothing else changes: a run's own `Wait for SaFE pod` bounds how long its pod
 waits.
@@ -61,9 +61,11 @@ ended. That is expected: never wait for it to appear.
 
 ## Resource configuration
 
-Every shepherd pod has one GPU and only these workspaces. A size left out takes its default; a size given
-stays within its `limits`. `max_concurrent` counts the shepherd pods that have not ended in all these
-workspaces.
+A kernel campaign's pod (`optimize-and-deliver-kernels`) has one GPU; a workload pod
+(`optimize-and-deliver-inference-workload`) has the eight GPUs of one MI355X node and the workspace storage
+mounted read-only. Both run in these workspaces alone. A size left out takes its default, `defaults` for a
+kernel campaign's pod and `workload_defaults` for a workload pod; a size given stays within `limits` or
+`workload_limits`. `max_concurrent` counts the shepherd pods that have not ended in all these workspaces.
 
 ```json
 {
@@ -84,6 +86,20 @@ workspaces.
     "memory_gi": {"min": 32, "max": 256},
     "shared_memory_gi": {"min": 8, "max": 64},
     "ephemeral_storage_gi": {"min": 20, "max": 128},
+    "timeout_minutes": {"min": 30, "max": 360}
+  },
+  "workload_defaults": {
+    "cpu": 64,
+    "memory_gi": 1024,
+    "shared_memory_gi": 64,
+    "ephemeral_storage_gi": 200,
+    "timeout_minutes": 300
+  },
+  "workload_limits": {
+    "cpu": {"min": 16, "max": 96},
+    "memory_gi": {"min": 64, "max": 1900},
+    "shared_memory_gi": {"min": 16, "max": 128},
+    "ephemeral_storage_gi": {"min": 64, "max": 300},
     "timeout_minutes": {"min": 30, "max": 360}
   }
 }

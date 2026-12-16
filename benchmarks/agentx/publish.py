@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from utils import history
+from utils.diagnostic import reject_diagnostic_results
 from utils.files import read_json, utc_now, write_json
 from utils.gh import repo_url
 from utils.site import remove_tree
@@ -64,6 +65,8 @@ def section_summary(manifest: dict, source: dict) -> dict:
 
 def merge(site: Path, section: Path, source: dict, *, config: Path | str = DEFAULT_CONFIG) -> dict:
     """Replace the run's targets in section, keep the others, and drop targets no longer enabled."""
+    for path in sorted(site.rglob("results.json")):
+        reject_diagnostic_results(read_json(path), path)
     run = indexed_targets(read_json(site / "manifest.json"))
     enabled = select_runs(load_config(config))
     prior_path = section / "manifest.json"

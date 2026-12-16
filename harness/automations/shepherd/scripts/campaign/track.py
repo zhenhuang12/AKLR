@@ -66,6 +66,11 @@ def extract_campaign_schemas(environ):
         payload = json.loads(environ.get("CAMPAIGN_PAYLOAD", ""))
     except json.JSONDecodeError as error:
         raise ValueError(f"CAMPAIGN_PAYLOAD is not JSON: {error}") from None
+    if isinstance(payload, dict) and "stage" in payload and "targets" not in payload:
+        slug = payload.get("slug")
+        if not isinstance(slug, str) or not CAMPAIGN_SLUG_PATTERN.fullmatch(slug):
+            raise ValueError("CAMPAIGN_PAYLOAD has no slug")
+        return slug, None
     targets = payload.get("targets") if isinstance(payload, dict) else None
     if not isinstance(targets, list) or not targets:
         raise ValueError("CAMPAIGN_PAYLOAD has no targets")
@@ -110,8 +115,43 @@ def find_track_rows(lines):
     return rows
 
 
+def find_workload_rows(lines, slug):
+    """The rows tagged `run:<slug>`; with none, the first planned row whose first cell names the slug."""
+    rows = find_track_rows(lines)
+    tagged = [row for row in rows if f"run:{slug}" in CODE_SPAN_PATTERN.findall(row[1][0])]
+    if tagged:
+        return tagged
+    named = re.compile(rf"(?<![a-z0-9-]){re.escape(slug)}(?![a-z0-9-])")
+    planned = [
+        row
+        for row in rows
+        if row[3] is not None and row[1][row[3]].strip() == "planned" and named.search(row[1][0])
+    ]
+    if not planned:
+        raise TrackError(f"the progress comment has no row tagged `run:{slug}` and no planned row of {slug}")
+    return planned[:1]
+
+
+def edit_track_rows(lines, edits, links, run_url, live):
+    for label, (index, cells, track, status) in edits:
+        state = cells[status].strip() if status is not None else ""
+        current = cells[track].strip()
+        if not (current in EMPTY_TRACKS or f"({run_url})" in current or state in RELAUNCHED_STATUSES):
+            raise TrackError(f"the Track of {label} is another run's: {current}")
+        cells[track] = f" {links} "
+        if state in LIVE_STATUSES and LIVE_STATUSES.index(state) < LIVE_STATUSES.index(live):
+            cells[status] = cells[status].replace(state, live)
+        line = lines[index]
+        lines[index] = f"{line[: line.index('|')]}|{'|'.join(cells)}|{line[line.rindex('|') + 1 :]}"
+
+
 def insert_track_links(body, slug, schemas, links, run_url, legacy_block, live):
     lines = body.split("\n")
+    if schemas is None:
+        edit_track_rows(
+            lines, [(f"run:{slug}", row) for row in find_workload_rows(lines, slug)], links, run_url, live
+        )
+        return "\n".join(lines).removesuffix(f"\n\n{legacy_block}")
     rows_by_schema = {schema: [] for schema in schemas}
     unique_schemas = list(rows_by_schema)
     for row in find_track_rows(lines):
@@ -135,16 +175,7 @@ def insert_track_links(body, slug, schemas, links, run_url, legacy_block, live):
                 f"the progress comment has {len(own) or 'no'} rows for {schema}, not {schemas.count(schema)}"
             )
         edits.extend((schema, row) for row in own)
-    for schema, (index, cells, track, status) in edits:
-        state = cells[status].strip() if status is not None else ""
-        current = cells[track].strip()
-        if not (current in EMPTY_TRACKS or f"({run_url})" in current or state in RELAUNCHED_STATUSES):
-            raise TrackError(f"the Track of {schema} is another run's: {current}")
-        cells[track] = f" {links} "
-        if state in LIVE_STATUSES and LIVE_STATUSES.index(state) < LIVE_STATUSES.index(live):
-            cells[status] = cells[status].replace(state, live)
-        line = lines[index]
-        lines[index] = f"{line[: line.index('|')]}|{'|'.join(cells)}|{line[line.rindex('|') + 1 :]}"
+    edit_track_rows(lines, edits, links, run_url, live)
     edited = "\n".join(lines)
     return edited.removesuffix(f"\n\n{legacy_block}")
 

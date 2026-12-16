@@ -15,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from utils import history
+from utils.diagnostic import reject_diagnostic_results
 from utils.files import read_json
 from utils.gh import ConfigError, repo_url
 from utils.site import git_descends, merge_groups, rerender_groups, write_summary
@@ -64,6 +65,8 @@ def merge(
     Groups are dropped only when no published group is newer than this run, so an older config cannot
     remove groups added since.
     """
+    for path in sorted(site.rglob("results.json")):
+        reject_diagnostic_results(read_json(path), path)
     loaded = load_config(config)
     configured = [
         group_key(g["model"]["id"], g["target"]["id"], g["framework"]["id"]) for g in groups(loaded)

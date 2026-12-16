@@ -19,6 +19,7 @@ The initial layout is intentionally small: the skills are usable guidance, and
 `read-validation` reads a validation result, local or from CI, per Point.
 `release` writes the notes of a draft GitHub Release of a commit of `main` that a full CI run found green, and says how the latest release is patched; it never approves, tags or publishes.
 `upgrade-stack` moves `stack.json` to new SGLang, vLLM and aiter and adapts AKLR to them, in a pull request of its own.
+`analyze-workload-profile` attaches to a live `benchmarks/agentx` or `benchmarks/e2e_perf` server, captures profiler windows, and reports hotspots in engine code, kernels and host time.
 `tdd` is the red-green loop for a change to what code under `aklr/` does, and for any test.
 `bad-cases` lists mistakes agents have made in AKLR, checked when reviewing a change or opening a pull request.
 

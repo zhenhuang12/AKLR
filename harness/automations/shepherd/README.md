@@ -1,7 +1,8 @@
 # shepherd
 
-shepherd optimizes AKLR kernels on request, with nobody watching: a team member asks in a GitHub issue, a GPU
-node does the work, and the results come back as draft pull requests for a person to review and merge. It also
+shepherd optimizes AKLR kernels, and inference workloads end to end, on request, with nobody watching: a team
+member asks in a GitHub issue, a GPU node does the work, and the results come back as draft pull requests for
+a person to review and merge. It also
 maintains selected shepherd pull requests on request, upgrades AKLR's stack and releases AKLR every two weeks,
 and changes the kernel optimization book every week. It runs on
 [GitHub Agentic Workflows](https://github.github.com/gh-aw/) (gh-aw).
@@ -24,6 +25,15 @@ that issue's group.
 Whoever labels it or starts the run must have write access to the repository (gh-aw's default `roles`). A request
 can name what to optimize (schemas, a model, an op), how far (a speedup; the default is AKLR's entry bar) and
 limits (loop hours, number of campaigns, a deadline) within the ranges the kernel playbook's `## Task configuration` gives.
+A request for a model's end-to-end speed on one of AKLR's benchmark workloads ("make GLM-5.2 AgentX throughput
+15% faster on MI355X", "improve DeepSeek-V4.1-Flash 8k1k E2E throughput without hurting TTFT") goes to the
+[workload playbook](playbooks/optimize-and-deliver-inference-workload.md): it profiles the workload, adds
+the plugin routes and ops its hotspots need, runs kernel campaigns on them, and verifies the result with AKLR
+off and on in the same pod, in one draft pull request per request. `run-on-safe` has two tasks:
+`optimize-and-deliver-kernels` runs kernel campaigns in a one-GPU pod without workspace storage and in
+`stack.json`'s `aiter_image`; `optimize-and-deliver-inference-workload` runs one workload stage (`profile`,
+`capture` or `e2e-verify`) in an eight-GPU pod with the workspace storage mounted read-only and
+`stack.json`'s `sglang_image` or `vllm_image`.
 For questions, reviews and changes to code or documents, the agent follows the ordinary task playbook.
 
 The agent keeps one comment on the issue, which it rewrites as the request moves. The request's status is a label: `shepherd:running` (a playbook's
@@ -85,6 +95,7 @@ workflow.
    file, and passes over different requests run side by side. A fan-out run is in a group of its own
    (`shepherd-fanout-<run id>`), and so is a pull request's routing (`shepherd-pr-<run id>`).
 2. **Route.** The agent records `Playbook: <name>` in the issue's file. It reads the
+   [workload playbook](playbooks/optimize-and-deliver-inference-workload.md), the
    [kernel playbook](playbooks/optimize-and-deliver-kernels.md) or the
    [ordinary task playbook](playbooks/ordinary-task.md) and follows it in the same run. A request asking
    why the shepherd stopped goes to `diagnose-stops` through the `shepherd:needs-diagnose` label.
@@ -112,9 +123,11 @@ workflow.
 5. **Pods.** Nothing holds a GPU while no campaign needs one. The agent reads Primus-SaFE through a
    read-only MCP server (`workflows/shared/safe-mcp.md`) and picks each run's workspace and pod sizes.
    The run's job `provision`, on the dedicated SaFE runner (see [The SaFE runner](#the-safe-runner)), runs
-   `scripts/campaign/manager.py check` and then `scripts/safe/workload.py provision`: it checks the
-   workspace and sizes and submits the one-GPU pod `shepherd-<run id>-<attempt>`, whose entry point only
-   sleeps. It registers no runner and dispatches nothing. After a successful launch, `provision` adds the
+   the task's check (`scripts/campaign/manager.py check` or `scripts/workload/manager.py check`) and then
+   `scripts/safe/workload.py provision`: it checks the workspace and sizes and submits the pod
+   `shepherd-<run id>-<attempt>` (one GPU for kernel campaigns; the recipe's GPUs, eight today, with
+   read-only workspace storage for a workload stage), whose entry point only sleeps. It registers no
+   runner and dispatches nothing. After a successful launch, `provision` adds the
    pod's SaFE link to its Actions step summary; that best-effort write never fails the job, and `provision`
    writes nothing to the issue. It keeps the workload `workload.py` printed it created as `workload.json`, the only
    file of the artifact `safe-workload-<run attempt>`, which the pass's `index.json` reads.
@@ -297,8 +310,9 @@ whole, and a window is at most 21 days: a longer one is read three weeks at a ti
 | [`workflows/shared/safe-mcp.md`](workflows/shared/safe-mcp.md) | Primus-SaFE's read-only MCP server, how agents read it, and its `## Resource configuration`: `allowed_workspaces`, `defaults` and `limits` for `cpu`, `memory_gi`, `shared_memory_gi`, `ephemeral_storage_gi` and `timeout_minutes`, and `max_concurrent`. Every pod is a `PyTorchJob` with one MI355X GPU, fixed in code; its image is `stack.json`'s `aiter_image`, and `workload.py`'s API origin comes from the MCP URL. The shepherd and `diagnose-stops` have it in their prompts; `scripts/safe/config.py` reads its resources for `workload.py`, from this path in the run's checkout. |
 | [`scripts/safe/`](scripts/safe) | `config.py` names the pod sizes (`RESOURCE_FIELDS`) and reads the resource configuration; only its `safe_origin` parses the frontmatter, with PyYAML imported there, so `scripts/campaign/manager.py` and the pods need no PyYAML. `client.py` is the SaFE API client (its origin, TLS trust, errors and retries). `workload.py` is `run-on-safe`'s jobs `provision` (check the call and submit the pod) and `cleanup` (stop the exact pod of the run attempt). `ssh.py` reaches the pod over SaFE's SSH, trusting only the host keys of `SHEPHERD_SAFE_KNOWN_HOSTS`, which it writes to a temporary file of its own when it runs: it is `execute`'s step `Wait for SaFE pod` (`wait`) and `cleanup`'s step `Revoke temporary SSH key` (`revoke`). |
 | [`scripts/campaign/`](scripts/campaign) | The kernel playbook's own code (see [Kernel campaigns](#kernel-campaigns)). On the runner: `manager.py` (checks a campaign, fetches what campaigns returned), `execute.py` (`execute`'s step `Run campaigns as UID 65534`, over `scripts/safe/ssh.py`) and `track.py` (`run-on-safe`'s job `publish-track`: the Track links). In the pod, `pod/` is the trusted supervisor and collector: `run.sh` (what that step runs in the pod as root), `reap.py` (ends every process a campaign left), `collect_outputs.py` (takes in what each campaign returned, or writes the outputs of one that did not start), `result.py` (the returned files and the shape of `result.json`, which `runtime/campaign_io.py` shares) and `read_output.py` (reads one returned file, run after `setpriv` as the campaign's user). `runtime/` is what a campaign runs as its user, copied whole into each campaign's own directory in the pod, with its agent's prompt `campaign.md`. Only `pod/` and `runtime/` go into the pod. |
+| [`scripts/workload/`](scripts/workload) | The workload playbook's `run-on-safe` code. On the runner: `manager.py check` checks one workload stage against the suites and writes its spec and the pod's spec (`pod_spec.json`), and `execute.py` is `execute`'s step `Run campaigns as UID 65534` for that task, with no model key. In the pod: `pod/run.sh` drops to UID 65534 and `pod/run_workload.py` installs AKLR over the framework image and runs `profile`, `capture` or `e2e-verify`, returning `result.json`, `log_tail.txt` and the stage's files. |
 | [`scripts/github/`](scripts/github), [`scripts/http_transport.py`](scripts/http_transport.py) | What the scripts share, standard library alone: `http_transport.py` is the HTTPS transport of `github/api.py` and `safe/client.py`; `api.py` reads GitHub's REST API (pages, errors), and `run_on_safe.py` is what they agree on about a `run-on-safe` run (its published path, its title, its job `execute` and that job's states). |
-| [`playbooks/`](playbooks) | Each agent reads its task instructions from `main`. The kernel playbook also defines campaign limits under `## Task configuration`. [`example-playbook.md`](playbooks/example-playbook.md) is a template for issue playbooks. |
+| [`playbooks/`](playbooks) | Each agent reads its task instructions from `main`. The issue playbooks are `optimize-and-deliver-inference-workload`, `optimize-and-deliver-kernels` and `ordinary-task`; the first two define their limits under `## Task configuration`, and a campaign's check reads the kernel playbook's. [`example-playbook.md`](playbooks/example-playbook.md) is a template for issue playbooks. |
 | [`.github/workflows/run-on-safe.yml`](../../../.github/workflows/run-on-safe.yml) | The campaign's workflow, written by hand there: it has no agent of gh-aw's. On the dedicated SaFE runner, `provision` checks the call and submits the pod, `execute` waits for the pod and runs the campaigns in it over SSH, and `cleanup` stops the pod; `publish-track`, on `aklr-shepherd`, puts the run's and the pod's links in its targets' rows of the request's comment. `provision` dispatches nothing; the run's end wakes `shepherd-wake`. |
 | [`workflows/shared/run-on-safe.md`](workflows/shared/run-on-safe.md) | Grants the issue agent the `run_on_safe` tool, at most 32 calls a pass. The kernel playbook decides when to use it and how to choose a workspace. |
 | [`scripts/pr_maintenance.py`](scripts/pr_maintenance.py) | Checks the requester and the pull request for `shepherd` and `maintain-pull-requests`. Maintenance and stack upgrades share the checks in `workflows/shared/code-lint.md`. |
@@ -496,13 +510,17 @@ The shepherd's agent, following the playbook, starts a run of the workflow `run-
 (`.github/workflows/run-on-safe.yml`) with gh-aw's `dispatch-workflow` tool `run_on_safe`, on `main`, at most 32 a pass:
 `task` `optimize-and-deliver-kernels`, `issue`, `workspace`, optional pod sizes as strings of whole numbers,
 and `payload`, a JSON string `{"slug", "model", "targets"}` with 1 to `limits.campaigns_per_gpu.max`
-targets. The agent chooses the workspace and sizes within `runner`; the image, entry command and runner
-are not its to give.
+targets; or `task` `optimize-and-deliver-inference-workload` with `payload` `{"slug", "stage", "suite",
+"model", "framework", "branch", "points", "duration_s", "profile_windows", "capture_minutes"}`, as the
+[workload playbook](playbooks/optimize-and-deliver-inference-workload.md) says. The agent chooses the
+workspace and sizes within `runner`; the image, GPU count, storage, entry command and runner are not its to
+give.
 
 | Value | More about it |
 |---|---|
 | `runner.allowed_workspaces` | The agent picks one per run from what Primus-SaFE's MCP tools show free; `provision` refuses any other. |
-| `runner.defaults`, `runner.limits` | The pod's sizes when the call gives none, and the ranges a call's sizes stay within. Every pod has one GPU, which is not a setting. |
+| `runner.defaults`, `runner.limits` | A kernel campaign pod's sizes when the call gives none, and the ranges a call's sizes stay within. That pod has one GPU, which is not a setting. |
+| `runner.workload_defaults`, `runner.workload_limits` | The same for a workload pod, whose GPU count comes from the suite's recipe and whose workspace storage is read-only. Its stage runs for `timeout_minutes` less 30, at most 280 minutes. |
 | `runner.defaults.ephemeral_storage_gi` | What the campaign writes in the pod (its clones, its environment, its caches), not the image. |
 | `runner.defaults.timeout_minutes` | SaFE's time limit of a pod, counted from when it runs: it must cover the 320 minutes of `execute`'s step `Run campaigns as UID 65534` (`campaign.timeout_minutes` and 20 more), and at least `limits.loop_hours.max` and 90 minutes more. It and `runner.limits.timeout_minutes.max` are 360: SaFE refuses a longer timeout in the allowed workspaces without the long-runtime grant. A test holds all three. |
 | `runner.max_concurrent` | The most shepherd pods not yet ended, over every allowed workspace; `provision` refuses a run past it. |
@@ -521,9 +539,11 @@ run's scripts, configuration, `stack.json` and playbook are those of one commit,
 `aklr-shepherd`.
 
 `provision` runs one at a time, only on `main` and only for a run `aklr-shepherd[bot]` dispatched. It runs
-`scripts/campaign/manager.py check` with `SHEPHERD_INPUTS_JSON` before spending anything, then
+the task's check, `scripts/campaign/manager.py check` or `scripts/workload/manager.py check`, with
+`SHEPHERD_INPUTS_JSON` before spending anything, then
 [`scripts/safe/workload.py`](scripts/safe/workload.py) `provision`, which submits one pod on Primus-SaFE
-named `shepherd-<run id>-<run attempt>`: one replica with one GPU, in the image, whose entry point only
+named `shepherd-<run id>-<run attempt>`: one replica with one GPU, or for a workload stage the recipe's
+GPUs and read-only workspace storage, in the image, whose entry point only
 sleeps until the pod's time limit. No credential is in the pod's `entryPoints`. It writes `workload_id`
 and `attempt` as outputs, then adds the pod's SaFE link to the step summary; a summary write failure is
 only a warning. The step prints the workload it created, which `Record SaFE workload metadata` keeps, with the run id, as

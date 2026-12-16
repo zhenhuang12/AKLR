@@ -3,6 +3,8 @@
 This directory is reserved for tests of the AKLR skills, the scripts in
 `harness/scripts/`, automation pack helpers, and the end-to-end kernel lifecycle.
 
+- `analyze_workload_profile/`: the workload profiling skill's capture, trace reduction, code attribution,
+  hotspot handoff and report rendering scripts, CPU only: `python -m pytest harness/tests/analyze_workload_profile`.
 - `forge_task/`: the forge_task tool against a AKLR stand-in, CPU only:
   `python -m pytest harness/tests/forge_task`.
 - `kernel_optimization_book/`: the book's lint refuses citations of this repository, and the book lints clean,
