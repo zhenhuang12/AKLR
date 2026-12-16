@@ -36,6 +36,7 @@ CHECKPOINT_SKIPPED_DIRS = {
     ".pytest_cache",
     ".ruff_cache",
     "__pycache__",
+    "aiter_cache",
     "build",
     "flydsl_cache",
     "jit_cache",

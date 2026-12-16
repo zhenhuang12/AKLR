@@ -916,6 +916,9 @@ def checkpoint(task, output, code=0, key=None):
 def test_time_paused_loop_checkpoint_restores_at_the_same_path(tmp_path):
     parent = tmp_path / "tasks"
     task = make_task(parent)
+    jit = task / "workspace/forge_experiments/aiter_cache/jit"
+    jit.mkdir(parents=True)
+    (jit / "module.so").symlink_to(tmp_path / "previous-pod.so")
     archive = tmp_path / "out/checkpoint.tar.gz"
     archive.parent.mkdir()
     status = checkpoint(task, archive)
@@ -926,6 +929,7 @@ def test_time_paused_loop_checkpoint_restores_at_the_same_path(tmp_path):
     assert "task/workspace/.git/HEAD" in names and "task/baseline.json" in names
     assert not [name for name in names if "__pycache__" in name or ".forge_task_reference" in name]
     assert "task/forge_loop.log" not in names
+    assert not any("aiter_cache" in name for name in names)
     shutil.move(parent / "c77", tmp_path / "old-pod")
     root = Path(run("restore", archive, parent, START, "triton", FORGE_TASK).strip())
     assert root == parent / "c77"
