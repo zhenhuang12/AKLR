@@ -96,8 +96,16 @@ be established, go to `diagnose-stops`. Never substitute a fresh default budget.
 ## Targets
 
 Targets are schemas on `main` (`git ls-files 'aklr/**/impls/**/*.json'`). `mode` is `new` for empty
-`kernel.sources`, else `reoptimize`, and never changes. Points are null or the exact JSON of
-`workloads[].axes` (`16`, never `16.0`). An op, backend or "the kernel-less ones" covers its schemas, a
+`kernel.sources`, else `reoptimize`, and never changes.
+
+**Scored Points** determine the optimization score and the reported speedup. Derive them from the
+performance objective in `Goal:`. For "maximize M=8 and 16, keep M=32 correct and avoid regressions",
+send `"points": [{"m":8},{"m":16}]`. Stress and validation already cover **all** Points. Keep
+correctness-only and regression-only Points out of the score. Use exact `workloads[].axes` JSON
+(`16`, never `16.0`), or null to score all. Before the first dispatch, correct any plan, Track row or
+cached list that includes guard-only Points. Keep the scored set fixed across resumes.
+
+An op, backend or "the kernel-less ones" covers its schemas, a
 model only those you can name with a reason, and nothing is guessed. Split small-M and large-M into
 separate targets. Exclude kernel-less non-GEMM schemas `forge_task` cannot seed. Slugs are short,
 unique and stable: lowercase letters, digits and hyphens, the schema name plus a regime when one schema
@@ -242,8 +250,8 @@ two sentences after.
 `[<run id>](<url>)`, plus ` · [pod](https://global.primus-safe.amd.com/training/detail?id=<workload id>)`
 once matched, or `—`. Keep existing links unless a new run starts and never invent one. The first cell
 holds the full `schema` path in backticks, then `` `target:<slug>` ``, and `` `run:<slug>` `` with the
-run's payload slug when a path starts several rows. Include the pinned comparator and any Point
-selection in that cell so the next pass can reconstruct the same experiment without notes.
+run's payload slug when a path starts several rows. Give the pinned comparator and scored Points
+in that cell. Describe other correctness or regression checks separately.
 
 | Target | Status | Track |
 |---|---|---|
