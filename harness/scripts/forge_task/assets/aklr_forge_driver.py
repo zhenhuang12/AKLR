@@ -172,7 +172,13 @@ def _validate(out: Path, *, validators: str = "audit,bench", extra_args: tuple[s
     if report.is_file():
         return json.loads(report.read_text(encoding="utf-8"))
     ranks = _schema_ranks()
+    # A driver killed while validate ran left its candidate in the checkout; the marker names it.
+    marker = VALIDATE_DIR / "published_candidate"
+    if marker.is_file():
+        (AKLR_ROOT / marker.read_text(encoding="utf-8").strip()).unlink(missing_ok=True)
     path = _publish()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(str(path), encoding="utf-8")
     # `python -m` run from the checkout's root imports that checkout's aklr.
     command = [
         sys.executable,
@@ -198,6 +204,7 @@ def _validate(out: Path, *, validators: str = "audit,bench", extra_args: tuple[s
     finally:
         # Another kernel's file left in the checkout would be served beside the next one.
         (AKLR_ROOT / path).unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
     if not report.is_file():
         sys.stderr.write(completed.stdout[-3000:] + completed.stderr[-3000:])
         raise SystemExit(f"aklr validate wrote no report (exit {completed.returncode})")
@@ -299,6 +306,8 @@ def _write_baseline(path: Path) -> int:
         "case_times": case_times,
         "label": "AKLR baseline",
     }
+    if SCORED_CASES:
+        payload["unscored"] = sorted(case_id for case_id in case_times if case_id not in SCORED_CASES)
     _aklr()
     from aklr.core.platform import env
 
@@ -360,7 +369,9 @@ def _run_bench(warmup: int, iterations: int) -> int:
             return 1
         times = {case_id: outcome["candidate_ms"] for case_id, outcome in outcomes.items()}
     else:
-        times = _measure_candidate(warmup, max(1, iterations))
+        # Each reading of AKLR's graph timer already replays the workload many times. KernelForge's default
+        # --iters 30 would repeat that 30 times per workload and outrun its benchmark timeout on large schemas.
+        times = _measure_candidate(warmup, min(max(1, iterations), 3))
     for case_id, milliseconds in times.items():
         tag = " unscored" if SCORED_CASES and case_id not in SCORED_CASES else ""
         print(f"case_ms: {case_id} {milliseconds:.6f}{tag}")
@@ -422,22 +433,48 @@ def _load_candidate():
     return importlib.import_module(f"{package_name}.{KERNEL.stem}")
 
 
+def _roctx():
+    """The roctx library the process loaded, whose ``roctxProfilerResume(0)`` and ``roctxProfilerPause(0)`` bound
+    what rocprofv3 collects under ``ROCPROF_SELECTED_REGIONS``; None where none loads."""
+    import ctypes
+
+    try:
+        return ctypes.CDLL("librocprofiler-sdk-roctx.so.1")
+    except OSError:
+        return None
+
+
 def _run_profile() -> int:
-    """Dispatch only the candidate on the largest workload, so a profiler sees its kernels."""
+    """Dispatch only the candidate on the largest workload, so a profiler sees its kernels. Where roctx loads, the
+    profiler collects only those runs: input generation and the candidate's load dispatch hundreds of kernels more.
+    It reads ``ROCPROF_SELECTED_REGIONS`` when the process starts, so under ``rocprofv3 --pmc``, which sets
+    ``ROCPROF_COUNTER_COLLECTION``, the driver starts itself again with it set."""
     if _schema_ranks() > 1:
         outcomes = _outcomes(_validate(VALIDATE_DIR / f"{_kernel_digest()}-profile"))
         return 1 if any(outcome["incorrect"] for outcome in outcomes.values()) else 0
     import torch
 
+    roctx = _roctx()
+    counting = os.environ.get("ROCPROF_COUNTER_COLLECTION") == "1"
+    if roctx is not None and counting and os.environ.get("ROCPROF_SELECTED_REGIONS") != "1":
+        os.execve(
+            sys.executable,
+            [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
+            {**os.environ, "ROCPROF_SELECTED_REGIONS": "1"},
+        )
     calls = _calls("cuda")
     largest = max(
         calls,
         key=lambda case_id: sum(int(part.split("=")[1]) for part in case_id.split(",")),
     )
     candidate = _load_candidate()
+    if roctx is not None:
+        roctx.roctxProfilerResume(0)
     for _ in range(6):
         candidate.run(**calls[largest])
     torch.cuda.synchronize()
+    if roctx is not None:
+        roctx.roctxProfilerPause(0)
     return 0
 
 
@@ -637,6 +674,8 @@ def main() -> int:
     # KernelForge sends SIGUSR1 to a driver that outruns its timeout before killing it: every thread's stack is the
     # only record of where it hung.
     faulthandler.register(signal.SIGUSR1, all_threads=True)
+    # ...then SIGTERM: leaving through SystemExit stops validate and takes the published candidate back out.
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     parser = argparse.ArgumentParser(description=f"KernelForge driver for {SCHEMA_JSON.stem}")
     parser.add_argument("--bench-mode", action="store_true")
     parser.add_argument("--profile-run", action="store_true")
@@ -660,7 +699,7 @@ def main() -> int:
         "--iters",
         type=int,
         default=30,
-        help="readings of AKLR's graph timer per workload",
+        help="upper bound on readings of AKLR's graph timer per workload; at most 3 are taken",
     )
     args, _unknown = parser.parse_known_args()
     if args.publish:

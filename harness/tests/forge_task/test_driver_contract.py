@@ -160,7 +160,7 @@ def test_the_driver_reads_aklrs_own_report_of_a_wrong_workload(real_run):
 
 def test_bench_output_parses_into_every_case(run, monkeypatch, capsys):
     """KernelForge's `parse_case_timings` must find every scored workload, none unscored."""
-    runner = pytest.importorskip("kernelforge.evaluation.benchmark.runner")
+    runner = pytest.importorskip("kernelforge.utils.timing")
     driver = _import_driver(run)
     monkeypatch.setattr(driver, "_measure_candidate", lambda warmup, rounds: {"m=8": 0.01, "m=16": 0.02})
     assert driver._run_bench(1, 2) == 0
@@ -178,11 +178,27 @@ def test_bench_tags_the_workloads_outside_the_points_unscored(aklr_root: Path, t
     stdout = capsys.readouterr().out
     assert "case_ms: m=8 0.010000 unscored\n" in stdout and "case_ms: m=16 0.020000\n" in stdout
     assert re.search(r"^median_ms: 0\.030000$", stdout, re.MULTILINE)
-    runner = pytest.importorskip("kernelforge.evaluation.benchmark.runner")
-    case_times, unscored, _ = runner.parse_case_timings(stdout)
+    timing = pytest.importorskip("kernelforge.utils.timing")
+    case_times, unscored, _ = timing.parse_case_timings(stdout)
     assert unscored == ["m=8"]
-    baseline = {"m=8": 1.0, "m=16": 0.04}
-    assert runner.calculate_mean_case_speedup(case_times, baseline, unscored) == pytest.approx(2.0)
+    anchor_path = tmp_path / "anchor.json"
+    anchor_path.write_text(
+        json.dumps({"wall_ms": 1.04, "case_times": {"m=8": 1.0, "m=16": 0.04}, "unscored": unscored}),
+        encoding="utf-8",
+    )
+    wall_ms, anchor = timing.load_anchor(anchor_path)
+    assert anchor == {"m=16": 0.04} and wall_ms == pytest.approx(0.04)
+    assert timing.mean_case_speedup(anchor, case_times) == pytest.approx(2.0)
+
+
+def test_the_baseline_names_the_workloads_outside_the_points(aklr_root: Path, tmp_path: Path):
+    path = tmp_path / "baseline.json"
+    _run_driver(_materialize(aklr_root, tmp_path, scored=("m=16",)), "--baseline-json", str(path))
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["unscored"] == ["m=8"]
+    timing = pytest.importorskip("kernelforge.utils.timing")
+    wall_ms, anchor = timing.load_anchor(path)
+    assert set(anchor) == {"m=16"} and wall_ms == pytest.approx(payload["case_times"]["m=16"])
 
 
 def test_bench_times_the_candidate_without_validating_it(run, aklr_root: Path, monkeypatch):
@@ -191,6 +207,24 @@ def test_bench_times_the_candidate_without_validating_it(run, aklr_root: Path, m
     monkeypatch.setattr(driver, "_measure_candidate", lambda warmup, rounds: {"m=8": 0.01, "m=16": 0.02})
     driver._run_bench(1, 2)
     assert _validate_calls(aklr_root) == 0
+
+
+@pytest.mark.parametrize(("iterations", "readings"), [(0, 1), (2, 2), (3, 3), (30, 3)])
+def test_bench_mode_takes_at_most_three_timer_readings(run, monkeypatch, capfd, iterations, readings):
+    """Each AKLR graph-timer reading replays the workload many times; KernelForge's default 30 readings outrun its
+    benchmark timeout on large schemas, so --iters is an upper bound."""
+    driver = _import_driver(run)
+    requested = []
+
+    def measure(warmup, rounds):
+        requested.append(rounds)
+        return {"m=8": 0.01, "m=16": 0.02}
+
+    monkeypatch.setattr(driver, "_measure_candidate", measure)
+    monkeypatch.setattr(sys, "argv", ["driver.py", "--bench-mode", "--iters", str(iterations)])
+    assert driver.main() == 0
+    assert requested == [readings]
+    assert "median_ms: 0.030000" in capfd.readouterr().out
 
 
 def test_correctness_is_reported_as_allclose(run):
@@ -214,7 +248,7 @@ def test_the_baseline_is_what_kernelforge_reads_as_its_anchor(run, tmp_path: Pat
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert set(payload["case_times"]) == set(CASES)
     assert payload["wall_ms"] == pytest.approx(sum(payload["case_times"].values()))
-    loop = pytest.importorskip("kernelforge.cli.forge_loop_command")
+    loop = pytest.importorskip("kernelforge.cli")
     assert loop._load_external_baseline(str(path))[1] == payload["case_times"]
     assert loop._load_anchor_presentation(str(path)) == ("AKLR baseline", 1.05)
 
@@ -256,6 +290,16 @@ def test_the_published_candidate_leaves_the_checkout(run, aklr_root: Path):
         if json.loads(path.read_text())["kernel"]["sources"]
     ]
     assert published == []
+
+
+def test_a_candidate_a_killed_driver_left_is_taken_out_by_the_next_validate(run, aklr_root: Path):
+    stale = Path("aklr/plugins/aiter/provider/left_behind.json")
+    (aklr_root / stale).write_text("{}", encoding="utf-8")
+    run.validate_dir.mkdir(parents=True, exist_ok=True)
+    (run.validate_dir / "published_candidate").write_text(str(stale), encoding="utf-8")
+    _run_driver(run)
+    assert not (aklr_root / stale).exists()
+    assert not (run.validate_dir / "published_candidate").exists()
 
 
 def test_publish_keeps_the_kernel_in_the_checkout_to_commit(run, aklr_root: Path, capsys):
@@ -745,3 +789,83 @@ def test_a_kernel_of_a_model_plugin_schema_is_published_beside_it(tmp_path: Path
     assert published.startswith(f"aklr/plugins/{op_path}/impls/flydsl/{SCHEMA_NAME}/")
     assert json.loads((aklr_root / published).read_text())["kernel"]["sources"]
     assert not list(aklr_root.glob("aklr/plugins/aiter/**/*.json"))
+
+
+class _Roctx:
+    """librocprofiler-sdk-roctx's region controls, recording each call beside the candidate's runs."""
+
+    def __init__(self, events: list[str]):
+        self.events = events
+
+    def roctxProfilerResume(self, thread: int) -> int:
+        self.events.append(f"resume {thread}")
+        return 0
+
+    def roctxProfilerPause(self, thread: int) -> int:
+        self.events.append(f"pause {thread}")
+        return 0
+
+
+def _profiled(aklr_root: Path, tmp_path: Path, monkeypatch, roctx_loads: bool):
+    """The driver with the GPU work of its profile run replaced: each candidate run and the final synchronize are
+    recorded, so is the exec a profile run asks for."""
+    driver = _import_driver(_materialize(aklr_root, tmp_path))
+    events: list[str] = []
+    candidate = type("Candidate", (), {"run": staticmethod(lambda **call: events.append("run"))})
+    monkeypatch.setattr(driver, "_calls", lambda device: {"m=8": {}, "m=16": {}})
+    monkeypatch.setattr(driver, "_load_candidate", lambda: candidate)
+    monkeypatch.setattr("torch.cuda.synchronize", lambda: events.append("synchronize"))
+    monkeypatch.setattr(driver, "_roctx", lambda: _Roctx(events) if roctx_loads else None)
+
+    def execve(path, argv, environment):
+        events.append(f"exec {environment.get('ROCPROF_SELECTED_REGIONS')}")
+        raise SystemExit(0)
+
+    monkeypatch.setattr(driver.os, "execve", execve)
+    return driver, events
+
+
+def test_a_profile_run_has_the_profiler_collect_only_the_candidates_runs(
+    aklr_root: Path, tmp_path: Path, monkeypatch
+):
+    """Input generation and the candidate's load dispatch hundreds of kernels before its own: under rocprofv3's
+    selected regions only what runs between roctxProfilerResume(0) and roctxProfilerPause(0) is collected. The
+    profiler reads the switch when the process starts, so the driver starts itself again with it set."""
+    pytest.importorskip("torch")
+    driver, events = _profiled(aklr_root, tmp_path, monkeypatch, roctx_loads=True)
+    monkeypatch.setenv("ROCPROF_COUNTER_COLLECTION", "1")
+    monkeypatch.delenv("ROCPROF_SELECTED_REGIONS", raising=False)
+    with pytest.raises(SystemExit):
+        driver._run_profile()
+    assert events == ["exec 1"]
+    events.clear()
+    monkeypatch.setenv("ROCPROF_SELECTED_REGIONS", "1")
+    assert driver._run_profile() == 0
+    assert events == ["resume 0", *["run"] * 6, "synchronize", "pause 0"]
+
+
+def test_a_profile_run_without_roctx_collects_every_dispatch(aklr_root: Path, tmp_path: Path, monkeypatch):
+    pytest.importorskip("torch")
+    driver, events = _profiled(aklr_root, tmp_path, monkeypatch, roctx_loads=False)
+    monkeypatch.delenv("ROCPROF_SELECTED_REGIONS", raising=False)
+    assert driver._run_profile() == 0
+    assert events == [*["run"] * 6, "synchronize"]
+
+
+def test_a_profile_run_of_several_ranks_collects_every_dispatch(tmp_path: Path, monkeypatch):
+    """A schema of several ranks is profiled through AKLR's validate, whose rank processes no region selects."""
+    driver = _import_driver(_ranked_run(tmp_path, 2))
+    monkeypatch.delenv("ROCPROF_SELECTED_REGIONS", raising=False)
+    monkeypatch.setattr(driver.os, "execve", lambda *args: pytest.fail("a rank process would start paused"))
+    driver._run_profile()
+    assert "ROCPROF_SELECTED_REGIONS" not in driver.os.environ
+
+
+def test_a_profile_run_outside_counter_collection_starts_once(aklr_root: Path, tmp_path: Path, monkeypatch):
+    """Without ``rocprofv3 --pmc``, which sets ``ROCPROF_COUNTER_COLLECTION``, no profiler reads the region switch."""
+    pytest.importorskip("torch")
+    driver, events = _profiled(aklr_root, tmp_path, monkeypatch, roctx_loads=True)
+    monkeypatch.delenv("ROCPROF_COUNTER_COLLECTION", raising=False)
+    monkeypatch.delenv("ROCPROF_SELECTED_REGIONS", raising=False)
+    assert driver._run_profile() == 0
+    assert events == ["resume 0", *["run"] * 6, "synchronize", "pause 0"]
