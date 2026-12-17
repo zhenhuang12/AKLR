@@ -36,6 +36,9 @@ permissions:
   actions: read
 
 
+checkout:
+  pull-request: false
+
 tools:
   bash: [":*"]
 
