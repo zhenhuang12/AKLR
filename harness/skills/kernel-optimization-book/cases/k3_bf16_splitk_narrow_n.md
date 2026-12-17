@@ -16,8 +16,8 @@ measured:
 
 # bf16 GEMM at N 144–3584, K 7168 (Kimi-K3): split K across workgroups, fold it inside the launch
 
-> **Which aiter.** Speedups here were measured against aiter `dbd8bf5`. aiter 0.1.30's tuned tables name FlyDSL
-> kernels at many GEMM shapes, so at some shapes the newer baseline is the faster one. Time the baseline at your shape.
+> **Which aiter.** Speedups here were measured against aiter `dbd8bf5`. A newer aiter can be faster: time it at your
+> shape (`k3_bf16_band_stream.md`).
 
 FlyDSL kernels for `out = a @ b.T` at K 7168; the Kimi-K3 set is n144, n768, n1280, n1536, n2112, n3584, a kernel
 per m each (§ Mechanism; "m" is M). Wide N and K 35840: [k3_bf16_splitk_wide_n.md](../cases/k3_bf16_splitk_wide_n.md).
@@ -228,8 +228,7 @@ Counter-signals:
 ## N 384 × K 7168 at m 7–256 (DeepSeek-V4-Pro's router): N 1024's ring on narrower tiles, a tagged fold at m 256
 
 One kernel (5.25 MiB of weight) for 21 of the 27 router sizes at TP8: m = 7 × b to 224, and 256; other m go to
-`torch.matmul` (m 512, 1024, 4096: a second kernel, § Counter-signals). Rows tuned at m 1, 2, 4, …, 256, then raced
-over a few candidates per m (`../gemm/autotune.md` §2).
+`torch.matmul` (m 512, 1024, 4096: a second kernel, § Counter-signals).
 
 - **m 7–154**: N 1024's per-wave ring on tiles narrow enough for 144–240 workgroups in one round (16×2 at m 7,
   8-row M-blocks × 4–16 columns at m 14–70, 16×16 at m 84–154); XCD-blocked order at m 42, 84, 126.

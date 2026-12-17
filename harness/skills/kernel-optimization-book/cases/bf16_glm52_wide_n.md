@@ -16,9 +16,8 @@ measured:
 
 # bf16 GEMM at wide N: a wave per output column at M ≤ 2
 
-> **Which aiter.** The speedups E1–E7 are against aiter `dbd8bf5`; E8–E10 do not say which. aiter 0.1.30's tuned
-> tables name FlyDSL kernels at many GEMM shapes, so at some shapes the newer baseline is the faster one. Time the
-> baseline at your shape.
+> **Which aiter.** The speedups E1–E7 are against aiter `dbd8bf5`; E8–E10 do not say which. A newer aiter can be
+> faster: time it at your shape (`k3_bf16_band_stream.md`).
 
 FlyDSL kernels for `out = a @ b.T` on GLM-5.2 shapes, one per shape ("m" is M). N 2624 × K 6144 (QKV projection; this
 book does not carry its FlyDSL kernel) and N 6144 × K 2048 (output projection) also have a Triton kernel; the latter

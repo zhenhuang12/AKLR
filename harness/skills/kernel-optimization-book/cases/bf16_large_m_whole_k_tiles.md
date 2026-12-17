@@ -16,8 +16,8 @@ measured:
 
 # bf16 GEMM at m 256–4096: whole-K tiles on one round, persistent past it
 
-> **Which aiter.** E1–E10 are against aiter `dbd8bf5`; E11–E15 do not say which. aiter 0.1.30's tuned tables name
-> FlyDSL kernels at many GEMM shapes: time the baseline at your shape.
+> **Which aiter.** E1–E10 are against aiter `dbd8bf5`; E11–E15 do not say which. A newer aiter can be faster: time it
+> at your shape (`k3_bf16_band_stream.md`).
 
 Five FlyDSL kernels for `out = a @ b.T` at m 256–4096 ("m" is M), one per (N, K), each on the builder of an earlier
 kernel: N 2048 × K 2048 that of N 512 × K 4096 ([bf16_k4096_splitk_hgemm.md](bf16_k4096_splitk_hgemm.md)); N 3584 ×

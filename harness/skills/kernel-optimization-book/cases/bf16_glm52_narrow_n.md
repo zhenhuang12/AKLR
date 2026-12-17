@@ -17,8 +17,8 @@ measured:
 
 # bf16 GEMM at narrow N, K 6144: one dot product per wave at small M
 
-> **Which aiter.** The speedups here were measured against aiter `dbd8bf5`. aiter 0.1.30's tuned tables name
-> FlyDSL kernels at many GEMM shapes, so time the baseline at your shape.
+> **Which aiter.** The speedups here were measured against aiter `dbd8bf5`. A newer aiter can be faster: time it at
+> your shape (`k3_bf16_band_stream.md`).
 
 Three FlyDSL kernels (GLM-5.2, one per N at K 6144) and one at N 64 × K 4096; and three plain-Triton kernels,
 named by shape: N 128 × K 7168, N 32 × K 7168, N 32 × K 4096 (§ The same structure in plain Triton).
