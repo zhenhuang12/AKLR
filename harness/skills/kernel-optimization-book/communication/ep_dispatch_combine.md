@@ -73,6 +73,10 @@ Rows 2–3 are not upstream.
   the workgroup barrier** (S9). After the barrier from one wave leaves the others reading stale lines; in every wave it
   is the per-wave cost again. With the barrier gone and the acquire per workgroup the dispatch went from 37.4 to 19.4 µs
   per layer, +4.72% throughput *(field, E9)*; with both changes EP8 trailed TP8 by 15% instead of 22.5% *(field, E10)*.
+- **A flag after the payload makes the producer drain its peer stores first** (`vmcnt(0)`, barrier, flag). Words that
+  show their own arrival skip it: a (word, tag) pair (`../cases/decoder_layer_one_call_flydsl_dim6144_tp8.md` §2), or
+  a slot pre-filled with a word the producer never stores, polled until it changes and re-armed by its reader; on a
+  one-launch MLA front over 8 GPUs, such words in place of the flag took 3.9–4.3% off at 5 and 10 rows *(field, E13)*.
 
 ## 3. Changes that did not move it
 
@@ -104,6 +108,7 @@ Rows 2–3 are not upstream.
 - E10 [2026-09, gfx950 (MI355X ×8), FlyDSL 0.3.2, N=1 (one bench per candidate), E8's ruler; TP8/EP1 from E2, a separate measurement and protocol] EP8 1063.08 → 1167.52 tok/s against TP8/EP1's 1372.10
 - E11 [2026-09, gfx950 (MI355X ×8), FlyDSL 0.3.2, N=1 (one bench per arm), E8's ruler, a subtractive probe] GEMM1 K 24 → 2 steps: 1167 → 1308 tok/s, TPOT 8.27 → 7.29 ms
 - E12 [2026-09, gfx950 (MI355X ×8), FlyDSL 0.3.2 per aiter's pin, N=?, E1's workload at concurrency 8 and 16; in isolation, the operator's cross-rank maximum per token bucket] tuned against untuned `MegaMoEV2`: 4.6–11.5% faster in isolation; 898.08 → 922.45 output tok/s at concurrency 8, 1491.59 → 1543.57 at 16 (https://github.com/ROCm/aiter/issues/5322)
+- E13 [2026-12, gfx950 (MI355X ×8), FlyDSL 0.5.3, N=3 unpaired readings per arm, each the median of graph-replay readings of the call, cache flush not recorded; then 3 alternating pairs, A-vs-A noise floor 0.41%] one launch a rank for a Kimi-K3 MLA layer's front (model dim 7168, q_lora 1536, kv_lora 512, 12 heads a rank, the fp8 packed query pushed with `sc0 sc1` stores to all 8 ranks), the push's `vmcnt(0)`, barrier and per-task flag against sentinel words (all-ones slot words, never pushed, polled and re-armed): 5 rows 29.62 / 29.57 / 29.79 → 28.53 / 28.07 / 28.55 µs, 10 rows 31.61 / 31.66 / 32.14 → 30.52 / 30.39 / 30.79 µs; paired before/after mean over both row counts 1.050, 1.036, 1.046
 - S1 ROCm/aiter@dbd8bf5:aiter/ops/flydsl/kernels/mega_moe/mega_moe_v2.py:52 `compact = self.mtpr > FIXED_SLOT_MAX_MTPR`, with `FIXED_SLOT_MAX_MTPR = 255` at `mega_moe_config.py:27`; the reserve must be a power of two (`mega_moe_v2.py:37-38`)
 - S2 ROCm/aiter@dbd8bf5:aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage1.py:42 `_use_direct_fixed_slot` is true only with fixed slots enabled and `npes == 8 and experts_per_rank == 48 and cap == required_cap`
 - S3 ROCm/aiter@dbd8bf5:aiter/ops/flydsl/kernels/mega_moe/mega_moe_stage1.py:251-252 the owner workgroup's first `npes` threads store this launch's epoch into each peer's `launch_ready` slot, then wait until the peer's has arrived; the other workgroups wait at the owner's gate (:277)
