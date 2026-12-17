@@ -180,6 +180,8 @@ In FlyDSL: `../flydsl/gemm.md` § datapath §5.
 - **LDS immediates have windows**: the DS offset is 16 bits (a base ≥ `0x10000` goes in the VGPR), `ds_read2st64`'s 8 bits
   (256 B units) break as tiles widen: *(field, E20)* on a cast kernel, +38% `ds_read`s per unit of work going from a
   512 to a 1024 B row stride.
+- **Choose `nt` per operand by its reuse.** *(field, E51)* On a bf16 band GEMM at m 240, `nt` on A, whose rows all
+  48 column bands re-read, cost 24%; on B every cache-bit set tied.
 
 ## 7. Prefetch inside the K loop
 
@@ -291,7 +293,7 @@ Recorded once, on kernels this book does not carry; measure before acting.
 - (§6) **Stores go out in 64-byte requests**: pairing two columns per lane halves `TCP_TCC_WRITE_REQ`; `dwordx2` alone
   only cuts instructions *(field, E16)*. Watch it with `TA_BUFFER_WRITE_WAVEFRONTS`.
 - (§6) **Separate `nt` from whole-row coalescing before crediting either.** *(field, E18, E19)* On one shape, dropping `nt`
-  cost 10.4–10.8% whatever the row width; restoring coalescing alone saved 2.2%; both per shape and tile. Choose `nt` per load by reuse class.
+  cost 10.4–10.8% whatever the row width; restoring coalescing alone saved 2.2%; both per shape and tile.
 - (§7) **Bypassing LDS for an operand several waves share costs twice** (each wave reloads; nothing hides L2 latency at
   one workgroup per CU). *(field, E22, E23)* In an 8-wave kernel, B direct-to-VGPR 77.8% of B through LDS; A direct 2.5×
   slower on a long K. B can skip
@@ -353,4 +355,5 @@ Recorded once, on kernels this book does not carry; measure before acting.
 - E48 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, flushed graph replays, two GPUs] row stride K/2 + 32, + 64 and + 96 B over K/2, K fixed: m 32768 n 5120 k 3072 1.0931, 1.0674, 1.0904; m 2048 n 5120 k 3072 1.1310, 1.0906, 1.1287; m 32768 n 5120 k 512 1.0566, 1.0564, 1.0690; m 64 n 5120 k 3072 1.1453, 1.0782, 1.1427; m 8192 n 16384 k 7168 1.0947, 1.0713, 1.1032; control 1.0000; outputs bit-identical (aiter's Triton MXFP4 GEMM `gemm_afp4wfp4`)
 - E49 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, flushed graph replays, two GPUs] K-tight rows over K zero-padded to 3072, and over the row stride padded to 1536 B at the same K: K 2944 (phase 64 B), 2880 (32 B), 3008 (96 B) at m 32768 1.1498 / 1.0302, 1.1743 / 1.0465, 1.1754 / 1.0428 (397.7 against 346.4 µs at K 2944); at m 2048 1.1657 / 1.0444, 1.1891 / 1.0576, 1.1971 / 1.0670; at m 64 1.0836 / 1.0384, 1.1193 / 1.0791, 1.1029 / 1.0774; control 1.0000 (aiter's Triton MXFP4 GEMM `gemm_afp4wfp4`, n 5120)
 - E50 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, output SNR against the correct kernel, two GPUs] a build using K tile 0's A exponents at every K tile: with the scales from the quantizer 24.08, 23.63, 25.35, 25.16 and 29.37 dB, with uniform random A exponents 117–137 −1.86, −2.33, −1.99, −2.01 and 2.17 dB (the five shapes of E28)
+- E51 [2026-12, gfx950 (MI355X), FlyDSL 0.5.3, N=2, flushed graph replays] A `nt` 9.17 against 7.37 µs; every B cache-bit set 7.37–7.38 (bf16 GEMM m 240, N 2304, K 1536)
 - S1 ROCm/aiter@a6c759b1f:aiter/ops/flydsl/kernels/gemm_a8w8_blockscale_8wave.py:346 `load_scale_b_inline`: two `s_buffer_load_dword` in one inline-asm op, the S_b of the tile's left and right 128 columns, called once per K tile (:750); "ScaleB is wave-uniform and stays on the scalar global-memory path" (:119); the wave grid is four N groups by two M groups of a 256×256 tile (:246); S_a goes through a ping-pong LDS buffer filled by DMA (:331, :394)
