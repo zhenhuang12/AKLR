@@ -1,0 +1,1285 @@
+{
+  "claims": [
+    {
+      "id": "c1",
+      "page": "cases/fused_moe_expert_mask_shuffled_16x16_dim4096_top2.md",
+      "old": "- E1 [2026-12, gfx950 (MI355X), FlyDSL 0.3.2 or later as the kernel requires (the version of the run is not recorded), N=1, the speedup over the baseline and the kernel time, one run per kernel; the ruler's settings not recorded] hidden 4096, inter 4096, top-2, 32 of 257 experts on the rank behind a mask, baseline aiter's fused MoE with SiLU on MXFP4 activations and the mask; tokens: speedup (\u00b5s), 8: 1.299 (24.5); 16: 1.21 (31.5); 32: 1.075 (44.3); 64: 1.054 (72.7); 128: 1.114 (96.7); 192: 1.072 (121.0); 256: 1.069 (122.0); 320: 1.051 (138.0); 384: 1.054 (145.0); 448: 1.047 (141.0); 512: 1.052 (146.0); 576: 1.058 (145.0); 640: 1.056 (145.0); 704: 1.052 (147.0); 768: 1.07 (147.0); 832: 1.055 (148.0); 896: 1.036 (149.0); 960: 1.064 (149.0); 1024: 1.041 (152.0); 1088: 1.031 (155.0); 1152: 1.049 (153.0); 1216: 1.048 (154.0); 1280: 1.044 (156.0); 1344: 1.098 (149.0); 1408: 1.091 (150.0); 1472: 1.072 (152.0); 1536: 1.072 (153.0); 1600: 1.068 (153.0); 1664: 1.051 (154.0); 1728: 1.05 (157.0); 1792: 1.03 (159.0); 1856: 1.034 (158.0); 1920: 1.033 (158.0); 1984: 1.022 (161.0); 2048: 1.068 (162.0); 2176: 1.073 (164.0); 2304: 1.057 (164.0); 2432: 1.069 (164.0); 2560: 1.054 (167.0); 2688: 1.043 (168.0); 2816: 1.061 (171.0); 2944: 1.052 (172.0); 3072: 1.103 (171.0); 3200: 1.071 (173.0); 3328: 1.1 (173.0); 3456: 1.118 (177.0); 3584: 1.122 (175.0); 3712: 1.161 (177.0); 3840: 1.185 (181.0); 3968: 1.188 (181.0); 4096: 1.232 (184.0); 8192: 1.109 (225.0); 8208: 1.048 (230.0); 8640: 1.075 (232.0); 9152: 1.111 (230.0); 12288: 1.134 (243.0); 13528: 1.14 (247.0); 16384: 1.029 (309.0); 16432: 1.02 (306.0); 20480: 1.014 (360.0); 24576: 1.149 (364.0); 24584: 1.157 (360.0); 26984: 1.227 (370.0); 28672: 1.275 (371.0); 32768: 1.159 (441.0); 36864: 1.124 (505.0); 40960: 1.144 (540.0); 41064: 1.163 (541.0); 41280: 1.169 (535.0); 45056: 1.189 (561.0); 49152: 1.198 (601.0); 49232: 1.21 (599.0); 53248: 1.203 (644.0); 57344: 1.243 (654.0); 57368: 1.254 (653.0); 57672: 1.26 (653.0); 58184: 1.276 (652.0); 59144: 1.283 (656.0); 61440: 1.317 (672.0); 65032: 1.282 (715.0); 65536: 1.266 (721.0); accuracy passed at every size (MXFP4 fused MoE under an expert mask)",
+      "new": "- E2 [2026-12, gfx950 (MI355X), FlyDSL 0.3.2 or later as the kernel requires (the version of the run is not recorded), N=1, the speedup over the baseline and the kernel time, one run per kernel; the ruler's settings not recorded] hidden 4096, inter 4096, top-2, 32 of 257 experts on the rank behind a mask, baseline aiter's fused MoE with SiLU on MXFP4 activations and the mask; tokens: speedup (\u00b5s), 8: 1.184 (24.8); 16: 1.149 (31.1); 32: 1.05 (44.1); 64: 1.015 (72.1); 128: 1.098 (95.6); 192: 1.049 (121.0); 256: 1.055 (121.0); 320: 1.042 (137.0); 384: 1.036 (145.0); 448: 1.041 (141.0); 512: 1.056 (145.0); 576: 1.051 (146.0); 640: 1.048 (147.0); 704: 1.048 (149.0); 768: 1.058 (149.0); 832: 1.052 (150.0); 896: 1.043 (150.0); 960: 1.046 (151.0); 1024: 1.039 (153.0); 1088: 1.037 (155.0); 1152: 1.033 (155.0); 1216: 1.035 (155.0); 1280: 1.029 (157.0); 1344: 1.069 (151.0); 1408: 1.074 (151.0); 1472: 1.071 (153.0); 1536: 1.07 (153.0); 1600: 1.072 (150.0); 1664: 1.082 (149.0); 1728: 1.062 (152.0); 1792: 1.056 (154.0); 1856: 1.064 (153.0); 1920: 1.058 (153.0); 1984: 1.053 (154.0); 2048: 1.074 (156.0); 2176: 1.051 (159.0); 2304: 1.059 (158.0); 2432: 1.071 (159.0); 2560: 1.064 (161.0); 2688: 1.047 (161.0); 2816: 1.036 (171.0); 2944: 1.032 (172.0); 3072: 1.081 (169.0); 3200: 1.049 (172.0); 3328: 1.083 (172.0); 3456: 1.102 (174.0); 3584: 1.107 (174.0); 3712: 1.148 (175.0); 3840: 1.18 (178.0); 3968: 1.178 (179.0); 4096: 1.23 (182.0); 8192: 1.114 (221.0); 8208: 1.063 (220.0); 8640: 1.092 (225.0); 9152: 1.096 (223.0); 12288: 1.121 (235.0); 13528: 1.169 (239.0); 16384: 1.028 (300.0); 16432: 1.025 (297.0); 20480: 1.015 (353.0); 24576: 1.152 (358.0); 24584: 1.151 (356.0); 26984: 1.23 (360.0); 28672: 1.268 (367.0); 32768: 1.163 (435.0); 36864: 1.129 (498.0); 40960: 1.151 (533.0); 41064: 1.151 (536.0); 41280: 1.159 (532.0); 45056: 1.174 (561.0); 49152: 1.184 (594.0); 49232: 1.203 (594.0); 53248: 1.184 (642.0); 57344: 1.232 (652.0); 57368: 1.246 (650.0); 57672: 1.259 (647.0); 58184: 1.277 (647.0); 59144: 1.274 (652.0); 61440: 1.313 (668.0); 65032: 1.3 (708.0); 65536: 1.276 (709.0); accuracy passed at every size (MXFP4 fused MoE under an expert mask)",
+      "copies": [
+        {
+          "page": "cases/fused_moe_expert_mask_shuffled_16x16_dim4096_top2.md",
+          "old": "  - {metric: \"speedup over aiter's fused MoE with an expert mask, one run\", value: \"1.299, 1.21, 1.075, 1.054, 1.114 at 8, 16, 32, 64, 128 tokens; 1.047\u20131.072 at the 5 sizes from 192 to 448; 1.031\u20131.07 at the 13 from 512 to 1280; 1.022\u20131.232 at the 28 from 1344 to 4096; 1.048\u20131.14 at the 6 from 8192 to 13528; 1.029, 1.02, 1.014 at 16384, 16432, 20480; 1.124\u20131.317 at the 21 from 24576 to 65536; 16 of 81 sizes less than 5% faster, none slower\", gpu: MI355X, workload: \"bf16 tokens \u00d7 MXFP4 experts in aiter's 16\u00d716 preshuffle, SiLU, MXFP4 activations, hidden 4096, inter 4096, top-2 over 257 global experts of which 32 are on the rank behind a mask; 81 token counts from 8 to 65536\", date: \"2026-12\"}",
+          "new": "  - {metric: \"speedup over aiter's fused MoE with an expert mask, one run\", value: \"1.184, 1.149, 1.05, 1.015, 1.098 at 8, 16, 32, 64, 128 tokens; 1.036\u20131.055 at the 5 sizes from 192 to 448; 1.029\u20131.058 at the 13 from 512 to 1280; 1.032\u20131.23 at the 28 from 1344 to 4096; 1.063\u20131.169 at the 6 from 8192 to 13528; 1.028, 1.025, 1.015 at 16384, 16432, 20480; 1.129\u20131.313 at the 21 from 24576 to 65536; 21 of 81 sizes less than 5% faster, none slower\", gpu: MI355X, workload: \"bf16 tokens \u00d7 MXFP4 experts in aiter's 16\u00d716 preshuffle, SiLU, MXFP4 activations, hidden 4096, inter 4096, top-2 over 257 global experts of which 32 are on the rank behind a mask; 81 token counts from 8 to 65536\", date: \"2026-12\"}"
+        },
+        {
+          "page": "cases/fused_moe_expert_mask_shuffled_16x16_dim4096_top2.md",
+          "old": "- **16 of 81 sizes less than 5% faster than the baseline, none slower:** 448 tokens 1.047; 896 and 1024\u20131280 (six sizes) 1.031\u20131.049;\n  1792\u20131984 (four) 1.022\u20131.034; 2688 1.043; 8208 1.048; 16384, 16432, 20480 1.029, 1.02, 1.014 *(field, E1)*. 1728\n  measured 1.05, 320 and 1664 1.051.",
+          "new": "- **21 of 81 sizes less than 5% faster than the baseline, none slower:** 64 tokens 1.015; 192, 320, 384, 448\n  1.036\u20131.049; 640, 704, 896, 960 and 1024\u20131280 (nine sizes) 1.029\u20131.048; 2688\u20132944 (three) 1.032\u20131.047; 3200 1.049;\n  16384, 16432, 20480 1.028, 1.025, 1.015 *(field, E2)*. 32 measured 1.05, 576 and 2176 1.051."
+        },
+        {
+          "page": "cases/fused_moe_expert_mask_shuffled_16x16_dim4096_top2.md",
+          "old": "24576 tokens. Kernel 247.0, 309.0, 360.0, 364.0 \u00b5s, baseline about 282, 318, 365, 418 (computed): the kernel\n  steps when the second tile starts, stays within 360.0\u2013371.0 \u00b5s to 28672 tokens (223 rows, 1.275) while the\n  baseline rises to about 473, and steps again at 32768 (255 rows, 441.0 \u00b5s) *(field, E1)*.",
+          "new": "24576 tokens. Kernel 239.0, 300.0, 353.0, 358.0 \u00b5s, baseline about 279, 308, 358, 412 (computed): the kernel\n  steps when the second tile starts, stays within 356.0\u2013367.0 \u00b5s to 28672 tokens (223 rows, 1.268) while the\n  baseline rises to about 465, and steps again at 32768 (255 rows, 435.0 \u00b5s) *(field, E2)*."
+        },
+        {
+          "page": "cases/fused_moe_expert_mask_shuffled_16x16_dim4096_top2.md",
+          "old": "- **896\u20131280 tokens: six of the last seven sizes of the 16-row plan (not 960, 1.064).** At 1344\n  the plan moves to 32-row tiles whose waves no longer split K and measured 1.098 (149.0 \u00b5s after 156.0 at 1280)\n  *(field, E1)*;",
+          "new": "- **640\u20131280 tokens: nine of the last eleven sizes of the 16-row plan (not 768, 832).** At 1344\n  the plan moves to 32-row tiles whose waves no longer split K and measured 1.069 (151.0 \u00b5s after 157.0 at 1280)\n  *(field, E2)*;"
+        },
+        {
+          "page": "cases/fused_moe_expert_mask_shuffled_16x16_dim4096_top2.md",
+          "old": "Per size in E1.\n\n| Tokens | Sizes | Plan | Speedup | Less than 5% faster | Kernel, \u00b5s |\n|---|---|---|---|---|---|\n| 8\u2013128 | 5 | 3 launches, routing in the gather, 16-row tiles | 1.054\u20131.299 | none | 24.5\u201396.7 |\n| 192\u2013448 | 5 | 3 launches, route and gather, 16-row tiles | 1.047\u20131.072 | 448 | 121.0\u2013145.0 |\n| 512\u20131280 | 13 | the same, 256-thread stage 2 | 1.031\u20131.07 | 896 and the 5 from 1024 | 145.0\u2013156.0 |\n| 1344\u20134096 | 28 | the same, 32-row tiles | 1.022\u20131.232 | 1792\u20131984, 2688 | 149.0\u2013184.0 |\n| 8192\u201313528 | 6 | 5 launches, 128-row tiles | 1.048\u20131.14 | 8208 | 225.0\u2013247.0 |\n| 16384\u201320480 | 3 | the same, `out` zeroed in stage 1 | 1.014\u20131.029 | all 3 | 306.0\u2013360.0 |\n| 24576\u201365536 | 21 | the same | 1.124\u20131.317 | none | 360.0\u2013721.0 |\n\nOn 32-row tiles the value rises with the tile's fill: 1.022\u20131.098 at 1344\u20132944 tokens, 1.071\u20131.122 at 3072\u20133584,\n1.161\u20131.232 at 3712\u20134096, where an expert holds about 29 to 32 rows (estimated).",
+          "new": "Per size in E2, run after the ruler's floor fell (`../pitfalls/profiled_timer_floor.md`): its lower speedups at 8\nand 16 tokens than an earlier run's, for the same kernel times, are the ruler's as much as the kernel's.\n\n| Tokens | Sizes | Plan | Speedup | Less than 5% faster | Kernel, \u00b5s |\n|---|---|---|---|---|---|\n| 8\u2013128 | 5 | 3 launches, routing in the gather, 16-row tiles | 1.015\u20131.184 | 64 | 24.8\u201395.6 |\n| 192\u2013448 | 5 | 3 launches, route and gather, 16-row tiles | 1.036\u20131.055 | all but 256 | 121.0\u2013145.0 |\n| 512\u20131280 | 13 | the same, 256-thread stage 2 | 1.029\u20131.058 | 640, 704, 896 and the 6 from 960 | 145.0\u2013157.0 |\n| 1344\u20134096 | 28 | the same, 32-row tiles | 1.032\u20131.23 | 2688\u20132944, 3200 | 149.0\u2013182.0 |\n| 8192\u201313528 | 6 | 5 launches, 128-row tiles | 1.063\u20131.169 | none | 220.0\u2013239.0 |\n| 16384\u201320480 | 3 | the same, `out` zeroed in stage 1 | 1.015\u20131.028 | all 3 | 297.0\u2013353.0 |\n| 24576\u201365536 | 21 | the same | 1.129\u20131.313 | none | 356.0\u2013709.0 |\n\nOn 32-row tiles the value rises with the tile's fill: 1.032\u20131.082 at 1344\u20132944 tokens, 1.049\u20131.107 at 3072\u20133584,\n1.148\u20131.23 at 3712\u20134096, where an expert holds about 29 to 32 rows (estimated)."
+        },
+        {
+          "page": "patterns/slower_than_baseline_at_some_sizes.md",
+          "old": "| 16384, 16432, 20480 tokens | 1.014\u20131.029 where",
+          "new": "| 16384, 16432, 20480 tokens | 1.015\u20131.028 where"
+        },
+        {
+          "page": "patterns/slower_than_baseline_at_some_sizes.md",
+          "old": "| 896, 1024\u20131280 tokens | 1.031\u20131.049, the last sizes of the 16-row plan; 1.098 after the switch",
+          "new": "| 640, 704, 896\u20131280 tokens | 1.029\u20131.048, the last sizes of the 16-row plan; 1.069 after the switch"
+        },
+        {
+          "page": "patterns/slower_than_baseline_at_some_sizes.md",
+          "old": "16 of 81 sizes less than 5% faster; the 128-row tile; the 16-row plan's last sizes (its E1)",
+          "new": "21 of 81 sizes less than 5% faster; the 128-row tile; the 16-row plan's last sizes (its E2)"
+        }
+      ],
+      "test": {
+        "kind": "validate",
+        "under": "aklr/plugins/aiter/provider/fused_moe/impls/flydsl/fused_moe_has_expert_mask_shuffled_16x16_model_dim4096_n_experts32_topk2_inter_dim4096_global_experts257",
+        "where": {
+          "n_tokens": [
+            8,
+            16,
+            32,
+            64,
+            128,
+            192,
+            256,
+            320,
+            384,
+            448,
+            512,
+            576,
+            640,
+            704,
+            768,
+            832,
+            896,
+            960,
+            1024,
+            1088,
+            1152,
+            1216,
+            1280,
+            1344,
+            1408,
+            1472,
+            1536,
+            1600,
+            1664,
+            1728,
+            1792,
+            1856,
+            1920,
+            1984,
+            2048,
+            2176,
+            2304,
+            2432,
+            2560,
+            2688,
+            2816,
+            2944,
+            3072,
+            3200,
+            3328,
+            3456,
+            3584,
+            3712,
+            3840,
+            3968,
+            4096,
+            8192,
+            8208,
+            8640,
+            9152,
+            12288,
+            13528,
+            16384,
+            16432,
+            20480,
+            24576,
+            24584,
+            26984,
+            28672,
+            32768,
+            36864,
+            40960,
+            41064,
+            41280,
+            45056,
+            49152,
+            49232,
+            53248,
+            57344,
+            57368,
+            57672,
+            58184,
+            59144,
+            61440,
+            65032,
+            65536
+          ]
+        }
+      },
+      "expect": [
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.184,
+            1.184
+          ],
+          "at": {
+            "n_tokens": 8
+          }
+        }
+      ],
+      "old_expect": [
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.299,
+            1.299
+          ],
+          "at": {
+            "n_tokens": 8
+          }
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "page": "cases/fused_moe_swiglu_shuffled_16x16_dim6144_top4.md",
+      "old": "- E1 [2026-12, gfx950 (MI355X), FlyDSL 0.3.2 or later as the kernel requires (the version of the run is not recorded), N=1, the speedup over the baseline and the kernel time, one run per kernel; the ruler's settings not recorded] hidden 6144, 128 experts, top-4, inter 384, SwiGLU limit 7.0, baseline aiter's fused MoE with SwiGLU on bf16 activations; tokens: speedup (\u00b5s), 1: 5.306 (10.3); 2: 5.041 (11.2); 4: 3.59 (16.2); 5: 3.275 (18.3); 8: 2.584 (23.9); 9: 2.358 (27.8); 16: 1.778 (40.3); 17: 1.232 (59.3); 24: 1.243 (62.3); 32: 1.225 (66.4); 64: 1.173 (90.6); 128: 1.124 (98.9); accuracy passed at every size (MXFP4 fused MoE with gpt-oss's SwiGLU)",
+      "new": "- E4 [2026-12, gfx950 (MI355X), FlyDSL 0.3.2 or later as the kernel requires (the version of the run is not recorded), N=1, the speedup over the baseline and the kernel time, one run per kernel; the ruler's settings not recorded] hidden 6144, 128 experts, top-4, inter 384, SwiGLU limit 7.0, baseline aiter's fused MoE with SwiGLU on bf16 activations; tokens: speedup (\u00b5s), 1: 5.782 (9.7); 2: 5.061 (11.2); 4: 3.58 (16.3); 5: 3.259 (18.3); 8: 2.569 (23.9); 9: 2.382 (27.5); 16: 1.776 (40.1); 17: 1.223 (57.6); 24: 1.228 (60.2); 32: 1.213 (64.4); 64: 1.161 (88.9); 128: 1.121 (97.9); accuracy passed at every size (MXFP4 fused MoE with gpt-oss's SwiGLU)",
+      "copies": [
+        {
+          "page": "cases/fused_moe_swiglu_shuffled_16x16_dim6144_top4.md",
+          "old": "  - {metric: \"speedup over aiter's fused MoE with SwiGLU on bf16 activations, one run\", value: \"5.306, 5.041, 3.59, 3.275, 2.584, 2.358, 1.778 at 1, 2, 4, 5, 8, 9, 16 tokens (two launches); 1.232, 1.243, 1.225, 1.173, 1.124 at 17, 24, 32, 64, 128 (four launches)\", gpu: MI355X, workload: \"bf16 tokens \u00d7 MXFP4 experts in aiter's 16\u00d716 preshuffle, gate and up rows separated, SwiGLU limit 7.0, hidden 6144, 128 experts, top-4, inter 384; 12 token counts from 1 to 128\", date: \"2026-12\"}",
+          "new": "  - {metric: \"speedup over aiter's fused MoE with SwiGLU on bf16 activations, one run\", value: \"5.782, 5.061, 3.58, 3.259, 2.569, 2.382, 1.776 at 1, 2, 4, 5, 8, 9, 16 tokens (two launches); 1.223, 1.228, 1.213, 1.161, 1.121 at 17, 24, 32, 64, 128 (four launches)\", gpu: MI355X, workload: \"bf16 tokens \u00d7 MXFP4 experts in aiter's 16\u00d716 preshuffle, gate and up rows separated, SwiGLU limit 7.0, hidden 6144, 128 experts, top-4, inter 384; 12 token counts from 1 to 128\", date: \"2026-12\"}"
+        },
+        {
+          "page": "cases/fused_moe_swiglu_shuffled_16x16_dim6144_top4.md",
+          "old": "measured 1.124\u20131.243 on the same plan** (17\u2013128 tokens) *(field, E1)*",
+          "new": "measured 1.121\u20131.228 on the same plan** (17\u2013128 tokens) *(field, E4)*"
+        },
+        {
+          "page": "cases/fused_moe_swiglu_shuffled_16x16_dim6144_top4.md",
+          "old": "inter 384 40.3 \u00b5s at 16 tokens, 59.3 at\n  17, the baseline about 71.7 and 73.1 \u00b5s (computed) *(field, E1)*;",
+          "new": "inter 384 40.1 \u00b5s at 16 tokens, 57.6 at\n  17, the baseline about 71.2 and 70.4 \u00b5s (computed) *(field, E4)*;"
+        },
+        {
+          "page": "cases/fused_moe_swiglu_shuffled_16x16_dim6144_top4.md",
+          "old": "| 384, two launches | 1\u201316 | 5.306 at 1 to 1.778 at 16 | 10.3 to 40.3 |\n| 384, four launches | 17\u2013128 | 1.232, 1.243, 1.225, 1.173, 1.124 | 59.3, 62.3, 66.4, 90.6, 98.9 |",
+          "new": "| 384, two launches | 1\u201316 | 5.782 at 1 to 1.776 at 16 | 9.7 to 40.1 |\n| 384, four launches | 17\u2013128 | 1.223, 1.228, 1.213, 1.161, 1.121 | 57.6, 60.2, 64.4, 88.9, 97.9 |"
+        },
+        {
+          "page": "cases/fused_moe_swiglu_shuffled_16x16_dim6144_top4.md",
+          "old": "At 128 tokens the kernels measured 98.9 \u00b5s (inter 384) and 171.0 \u00b5s (768), the baseline about 111.2 and 166.6 \u00b5s\n(estimated): doubling inter cost the kernel 1.73\u00d7, the baseline 1.50\u00d7.",
+          "new": "At 128 tokens the kernels measured 97.9 \u00b5s (inter 384) and 171.0 \u00b5s (768), the baseline about 109.7 and 166.6 \u00b5s\n(estimated, E4 and E2 on different rulers): doubling inter cost the kernel 1.75\u00d7, the baseline 1.52\u00d7."
+        },
+        {
+          "page": "patterns/ops_in_one_launch.md",
+          "old": "inter 384 1.124\u20131.243; inter 768",
+          "new": "inter 384 1.121\u20131.228; inter 768"
+        }
+      ],
+      "test": {
+        "kind": "validate",
+        "under": "aklr/plugins/aiter/provider/fused_moe/impls/flydsl/fused_moe_swiglu_has_swiglu_limit_shuffled_16x16_model_dim6144_n_experts128_topk4_inter_dim384",
+        "where": {
+          "n_tokens": [
+            1,
+            2,
+            4,
+            5,
+            8,
+            9,
+            16,
+            17,
+            24,
+            32,
+            64,
+            128
+          ]
+        }
+      },
+      "expect": [
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            5.782,
+            5.782
+          ],
+          "at": {
+            "n_tokens": 1
+          }
+        }
+      ],
+      "old_expect": [
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            5.306,
+            5.306
+          ],
+          "at": {
+            "n_tokens": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "c3",
+      "page": "cases/fp8_moe_gluon_dim6144.md",
+      "old": "",
+      "new": "- E5 [2026-12, gfx950 (MI355X), Triton 3.8 or later, N=1, as E1, a later run] tokens: speedup (\u00b5s): 1: 2.593 (15.3); accuracy passed (the shape of E1)",
+      "copies": [
+        {
+          "page": "cases/fp8_moe_gluon_dim6144.md",
+          "old": "  - {metric: \"speedup over what SGLang runs for the layer on aiter, one run per kernel\", value: \"0.956\u20132.831; 0.956 at 64 tokens\", gpu: MI355X, workload: \"bf16 correction bias, intermediate dim 256, 40 token counts from 1 to 256\", date: \"2026-12\"}",
+          "new": "  - {metric: \"speedup over what SGLang runs for the layer on aiter, one run per kernel\", value: \"0.956\u20132.593; 0.956 at 64 tokens, 2.593 at 1 in a later run\", gpu: MI355X, workload: \"bf16 correction bias, intermediate dim 256, 40 token counts from 1 to 256\", date: \"2026-12\"}"
+        },
+        {
+          "page": "cases/fp8_moe_gluon_dim6144.md",
+          "old": "baseline: 128 tokens bf16/256 (1.047). Up to 3.008",
+          "new": "baseline: 128 tokens bf16/256 (1.047). A later run, after the ruler's floor fell (`../pitfalls/profiled_timer_floor.md`), gave\nthe 1-token kernel (bf16, I 256) 2.593 (15.3 \u00b5s) *(field, E5)*. Up to 3.008"
+        }
+      ],
+      "test": {
+        "kind": "validate",
+        "under": "aklr/plugins/sglang/models/deepseek_v2/impls/triton/deepseek_v2_fp8_moe_num_expert_group1_topk_group1_shuffled_16x16_model_dim6144_n_routed256_inter_dim256",
+        "where": {
+          "n_tokens": 1
+        }
+      },
+      "expect": [
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            2.593,
+            2.593
+          ],
+          "at": {
+            "n_tokens": 1
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0153,
+            0.0153
+          ],
+          "at": {
+            "n_tokens": 1
+          }
+        }
+      ],
+      "old_expect": [
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            2.831,
+            2.831
+          ],
+          "at": {
+            "n_tokens": 1
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0195,
+            0.0195
+          ],
+          "at": {
+            "n_tokens": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "c4",
+      "page": "cases/gated_attention_gluon.md",
+      "old": "| 1 | 1-row kernel | 2.127 (17.1) | 2.029 (19.0) | 2.065 (26.0) |",
+      "new": "| 1 | 1-row kernel | 2.245 (11.5) | 2.047 (14.1) | 2.098 (21.2) |",
+      "copies": [
+        {
+          "page": "cases/gated_attention_gluon.md",
+          "old": "",
+          "new": "- E8 [2026-12, gfx950 (MI355X), Triton 3.8 or later, N=1, as E1, a later run] fp8 output; rows: speedup (\u00b5s) at mean keys per row: 1: 2.245 (11.5) at 4096, 2.047 (14.1) at 32768, 2.098 (21.2) at 131072"
+        },
+        {
+          "page": "cases/gated_attention_gluon.md",
+          "old": "per size in \u00a7 Mechanism and E1\u2013E3: Qwen3.5 fp8 1.116\u20132.128 (31 sizes)",
+          "new": "per size in \u00a7 Mechanism, E1\u2013E3 and E8: Qwen3.5 fp8 1.116\u20132.245 (31 sizes)"
+        },
+        {
+          "page": "cases/gated_attention_gluon.md",
+          "old": "Qwen3.5, speedup (kernel \u00b5s), one run *(field, E1, E2)*, by mean keys a row:",
+          "new": "Qwen3.5, speedup (kernel \u00b5s), one run *(field, E1, E2, E8)*, by mean keys a row; fp8 at 1 and 16 rows from E8, run\nafter the ruler's floor fell (`../pitfalls/profiled_timer_floor.md`):"
+        },
+        {
+          "page": "patterns/ops_in_one_launch.md",
+          "old": "Qwen3.5 fp8 out 1.116\u20132.128,",
+          "new": "Qwen3.5 fp8 out 1.116\u20132.245,"
+        }
+      ],
+      "test": {
+        "kind": "validate",
+        "under": "aklr/plugins/sglang/models/qwen3_5/impls/triton/gated_attention_decode_group_fp8_quant_qkv_dim4608_n_kv_heads1_head_dim256",
+        "where": {
+          "n_slots": [
+            4097,
+            32769,
+            131073
+          ]
+        }
+      },
+      "expect": [
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0115,
+            0.0115
+          ],
+          "at": {
+            "n_slots": 4097
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0141,
+            0.0141
+          ],
+          "at": {
+            "n_slots": 32769
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0212,
+            0.0212
+          ],
+          "at": {
+            "n_slots": 131073
+          }
+        }
+      ],
+      "old_expect": [
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0171,
+            0.0171
+          ],
+          "at": {
+            "n_slots": 4097
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.019,
+            0.019
+          ],
+          "at": {
+            "n_slots": 32769
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.026,
+            0.026
+          ],
+          "at": {
+            "n_slots": 131073
+          }
+        }
+      ]
+    },
+    {
+      "id": "c5",
+      "page": "cases/gated_attention_gluon.md",
+      "old": "| 16 | 16-row kernel | 1.975 (26.7) | 1.913 (90.0) |",
+      "new": "| 16 | 16-row kernel | 2.069 (21.2) | 1.924 (83.7) |",
+      "copies": [
+        {
+          "page": "cases/gated_attention_gluon.md",
+          "old": "",
+          "new": "16: 2.069 (21.2) at 4096, 1.924 (83.7) at 32768; accuracy passed at each"
+        }
+      ],
+      "test": {
+        "kind": "validate",
+        "under": "aklr/plugins/sglang/models/qwen3_5/impls/triton/gated_attention_decode_group_fp8_quant_qkv_dim4608_n_kv_heads1_head_dim256",
+        "where": {
+          "n_slots": [
+            65552,
+            524304
+          ]
+        }
+      },
+      "expect": [
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0212,
+            0.0212
+          ],
+          "at": {
+            "n_slots": 65552
+          }
+        }
+      ],
+      "old_expect": [
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0267,
+            0.0267
+          ],
+          "at": {
+            "n_slots": 65552
+          }
+        }
+      ]
+    },
+    {
+      "id": "c6",
+      "page": "cases/mla_qkv_a_norm_gluon_hidden6144.md",
+      "old": "| 1 | 1.126 | 11.0 | `_project_async`, 984 \u00d7 1:",
+      "new": "| 1 | 1.062 | 8.63 | `_project_async`, 984 \u00d7 1:",
+      "copies": [
+        {
+          "page": "cases/mla_qkv_a_norm_gluon_hidden6144.md",
+          "old": "",
+          "new": "the 1-token kernel, 1: 1.062 (8.63)"
+        },
+        {
+          "page": "cases/mla_qkv_a_norm_gluon_hidden6144.md",
+          "old": "bf16 reads 1.07\u20131.158 *(field, E1)*",
+          "new": "bf16 reads 1.062\u20131.158 *(field, E1, E3)*"
+        },
+        {
+          "page": "cases/mla_qkv_a_norm_gluon_hidden6144.md",
+          "old": "bf16 1.07\u20131.158 over 22 sizes *(field, E1)*",
+          "new": "bf16 1.062\u20131.158 over 22 sizes *(field, E1, E3)*"
+        },
+        {
+          "page": "patterns/ops_in_one_launch.md",
+          "old": "bf16 1.07\u20131.158; fp8",
+          "new": "bf16 1.062\u20131.158; fp8"
+        }
+      ],
+      "test": {
+        "kind": "validate",
+        "under": "aklr/plugins/sglang/models/deepseek_common/impls/triton/mla_qkv_a_norm_hidden_dim6144_q_lora_rank2048_kv_lora_rank512_latent_dim2624",
+        "where": {
+          "n_tokens": 1
+        }
+      },
+      "expect": [
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.00863,
+            0.00863
+          ],
+          "at": {
+            "n_tokens": 1
+          }
+        }
+      ],
+      "old_expect": [
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.011,
+            0.011
+          ],
+          "at": {
+            "n_tokens": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "c8",
+      "page": "cases/mla_qkv_a_norm_gluon_hidden6144.md",
+      "old": "| 18\u201332 | 2.167\u20132.204 | 10.6\u201310.7 |",
+      "new": "| 18\u201332 | 1.723\u20131.805 | 9.12\u20139.14 |",
+      "copies": [
+        {
+          "page": "cases/mla_qkv_a_norm_gluon_hidden6144.md",
+          "old": "",
+          "new": "fp8 weight, from 18 tokens: 18: 1.723 (9.14); 20: 1.723 (9.14); 24: 1.756 (9.14); 28: 1.799 (9.13); 32: 1.805 (9.12); 36: 1.297 (13.4); 40: 1.284 (13.3); 44: 1.279 (13.5); 48: 1.283 (13.5); 52: 1.291 (13.5); 56: 1.298 (13.6); 60: 1.316 (13.6); 64: 1.307 (13.8); 68: 1.744 (15.7); 72: 1.745 (15.8); 76: 1.746 (15.8); 80: 1.74 (15.9)"
+        },
+        {
+          "page": "cases/mla_qkv_a_norm_gluon_hidden6144.md",
+          "old": "  - {metric: \"speedup over what SGLang runs for the step on aiter (per-1 \u00d7 128 quantization, the preshuffled fp8 GEMM, the fused norm, the quantization of q), one run\", value: \"2.34\u20132.503 at 1\u201316 tokens but 4.485 at 2; 2.167\u20132.204 at 18\u201332; 1.675\u20131.709 at 36\u201364; 1.76\u20131.77 at 68\u201380\", gpu: MI355X, workload: \"fp8 weight 2624 \u00d7 6144 in the 16 \u00d7 16 shuffled layout with 128 \u00d7 128 block scales, 33 token counts from 1 to 80, one kernel\", date: \"2026-12\"}",
+          "new": "  - {metric: \"speedup over what SGLang runs for the step on aiter (per-1 \u00d7 128 quantization, the preshuffled fp8 GEMM, the fused norm, the quantization of q), one run\", value: \"2.34\u20132.503 at 1\u201316 tokens but 4.485 at 2; 1.723\u20131.805 at 18\u201332, 1.279\u20131.316 at 36\u201364, 1.74\u20131.746 at 68\u201380 in a later run\", gpu: MI355X, workload: \"fp8 weight 2624 \u00d7 6144 in the 16 \u00d7 16 shuffled layout with 128 \u00d7 128 block scales, 33 token counts from 1 to 80, one kernel\", date: \"2026-12\"}"
+        },
+        {
+          "page": "cases/mla_qkv_a_norm_gluon_hidden6144.md",
+          "old": "fp8 1.675\u20132.503 (four calls",
+          "new": "fp8 1.279\u20132.503 (four calls"
+        },
+        {
+          "page": "cases/mla_qkv_a_norm_gluon_hidden6144.md",
+          "old": "64 tokens) *(field, E2)*. A reduce launch",
+          "new": "64 tokens) *(field, E2, E3)*. A reduce launch"
+        },
+        {
+          "page": "cases/mla_qkv_a_norm_gluon_hidden6144.md",
+          "old": "- **fp8 36\u201364 tokens: 1.675\u20131.709** *(field, E2)*. The 64-row producer computes and stores all 64 rows whatever the\n  count; the times are flat per band (10.6\u201310.7 \u00b5s at 18\u201332, 14.8\u201315.1 at 36\u201364, 18.4\u201318.5 at 68\u201380 on 128 padded rows),",
+          "new": "- **fp8 36\u201364 tokens: 1.279\u20131.316** *(field, E3)*. The 64-row producer computes and stores all 64 rows whatever the\n  count; the times are flat per band (9.12\u20139.14 \u00b5s at 18\u201332, 13.3\u201313.8 at 36\u201364, 15.7\u201315.9 at 68\u201380 on 128 padded rows),"
+        },
+        {
+          "page": "cases/mla_qkv_a_norm_gluon_hidden6144.md",
+          "old": "2.167\u20132.204 (18\u201332), 1.675\u20131.709 (36\u201364), 1.76\u20131.77 (68\u201380) *(field, E2)*.",
+          "new": "1.723\u20131.805 (18\u201332), 1.279\u20131.316 (36\u201364), 1.74\u20131.746 (68\u201380) *(field, E3)*."
+        },
+        {
+          "page": "cases/mla_qkv_a_norm_gluon_hidden6144.md",
+          "old": "| 36\u201364 | 1.675\u20131.709 | 14.8\u201315.1 |",
+          "new": "| 36\u201364 | 1.279\u20131.316 | 13.3\u201313.8 |"
+        },
+        {
+          "page": "cases/mla_qkv_a_norm_gluon_hidden6144.md",
+          "old": "| 68\u201380 | 1.76\u20131.77 | 18.4\u201318.5 |",
+          "new": "| 68\u201380 | 1.74\u20131.746 | 15.7\u201315.9 |"
+        },
+        {
+          "page": "patterns/ops_in_one_launch.md",
+          "old": "; fp8 1.675\u20132.503 *(field, E2)*",
+          "new": "; fp8 1.279\u20132.503 *(field, E2)*"
+        }
+      ],
+      "test": {
+        "kind": "validate",
+        "under": "aklr/plugins/sglang/models/deepseek_common/impls/triton/mla_qkv_a_norm_fp8_shuffled_16x16_hidden_dim6144_q_lora_rank2048_kv_lora_rank512_latent_dim2624",
+        "where": {
+          "n_tokens": [
+            18,
+            20,
+            24,
+            28,
+            32,
+            36,
+            40,
+            44,
+            48,
+            52,
+            56,
+            60,
+            64,
+            68,
+            72,
+            76,
+            80
+          ]
+        }
+      },
+      "expect": [
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.723,
+            1.723
+          ],
+          "at": {
+            "n_tokens": 18
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.00914,
+            0.00914
+          ],
+          "at": {
+            "n_tokens": 18
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.723,
+            1.723
+          ],
+          "at": {
+            "n_tokens": 20
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.00914,
+            0.00914
+          ],
+          "at": {
+            "n_tokens": 20
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.756,
+            1.756
+          ],
+          "at": {
+            "n_tokens": 24
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.00914,
+            0.00914
+          ],
+          "at": {
+            "n_tokens": 24
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.799,
+            1.799
+          ],
+          "at": {
+            "n_tokens": 28
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.00913,
+            0.00913
+          ],
+          "at": {
+            "n_tokens": 28
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.805,
+            1.805
+          ],
+          "at": {
+            "n_tokens": 32
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.00912,
+            0.00912
+          ],
+          "at": {
+            "n_tokens": 32
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.297,
+            1.297
+          ],
+          "at": {
+            "n_tokens": 36
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0134,
+            0.0134
+          ],
+          "at": {
+            "n_tokens": 36
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.284,
+            1.284
+          ],
+          "at": {
+            "n_tokens": 40
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0133,
+            0.0133
+          ],
+          "at": {
+            "n_tokens": 40
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.279,
+            1.279
+          ],
+          "at": {
+            "n_tokens": 44
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0135,
+            0.0135
+          ],
+          "at": {
+            "n_tokens": 44
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.283,
+            1.283
+          ],
+          "at": {
+            "n_tokens": 48
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0135,
+            0.0135
+          ],
+          "at": {
+            "n_tokens": 48
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.291,
+            1.291
+          ],
+          "at": {
+            "n_tokens": 52
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0135,
+            0.0135
+          ],
+          "at": {
+            "n_tokens": 52
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.298,
+            1.298
+          ],
+          "at": {
+            "n_tokens": 56
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0136,
+            0.0136
+          ],
+          "at": {
+            "n_tokens": 56
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.316,
+            1.316
+          ],
+          "at": {
+            "n_tokens": 60
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0136,
+            0.0136
+          ],
+          "at": {
+            "n_tokens": 60
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.307,
+            1.307
+          ],
+          "at": {
+            "n_tokens": 64
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0138,
+            0.0138
+          ],
+          "at": {
+            "n_tokens": 64
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0157,
+            0.0157
+          ],
+          "at": {
+            "n_tokens": 68
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0158,
+            0.0158
+          ],
+          "at": {
+            "n_tokens": 72
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0158,
+            0.0158
+          ],
+          "at": {
+            "n_tokens": 76
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0159,
+            0.0159
+          ],
+          "at": {
+            "n_tokens": 80
+          }
+        }
+      ],
+      "old_expect": [
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            2.172,
+            2.172
+          ],
+          "at": {
+            "n_tokens": 18
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0106,
+            0.0106
+          ],
+          "at": {
+            "n_tokens": 18
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            2.17,
+            2.17
+          ],
+          "at": {
+            "n_tokens": 20
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0107,
+            0.0107
+          ],
+          "at": {
+            "n_tokens": 20
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            2.167,
+            2.167
+          ],
+          "at": {
+            "n_tokens": 24
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0107,
+            0.0107
+          ],
+          "at": {
+            "n_tokens": 24
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            2.179,
+            2.179
+          ],
+          "at": {
+            "n_tokens": 28
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0107,
+            0.0107
+          ],
+          "at": {
+            "n_tokens": 28
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            2.204,
+            2.204
+          ],
+          "at": {
+            "n_tokens": 32
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0106,
+            0.0106
+          ],
+          "at": {
+            "n_tokens": 32
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.701,
+            1.701
+          ],
+          "at": {
+            "n_tokens": 36
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0149,
+            0.0149
+          ],
+          "at": {
+            "n_tokens": 36
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.676,
+            1.676
+          ],
+          "at": {
+            "n_tokens": 40
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0149,
+            0.0149
+          ],
+          "at": {
+            "n_tokens": 40
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.675,
+            1.675
+          ],
+          "at": {
+            "n_tokens": 44
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0148,
+            0.0148
+          ],
+          "at": {
+            "n_tokens": 44
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.69,
+            1.69
+          ],
+          "at": {
+            "n_tokens": 48
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0149,
+            0.0149
+          ],
+          "at": {
+            "n_tokens": 48
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.691,
+            1.691
+          ],
+          "at": {
+            "n_tokens": 52
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0149,
+            0.0149
+          ],
+          "at": {
+            "n_tokens": 52
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.701,
+            1.701
+          ],
+          "at": {
+            "n_tokens": 56
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0149,
+            0.0149
+          ],
+          "at": {
+            "n_tokens": 56
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.704,
+            1.704
+          ],
+          "at": {
+            "n_tokens": 60
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.015,
+            0.015
+          ],
+          "at": {
+            "n_tokens": 60
+          }
+        },
+        {
+          "value": "speedup",
+          "op": "range",
+          "bound": [
+            1.709,
+            1.709
+          ],
+          "at": {
+            "n_tokens": 64
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0151,
+            0.0151
+          ],
+          "at": {
+            "n_tokens": 64
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0184,
+            0.0184
+          ],
+          "at": {
+            "n_tokens": 68
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0184,
+            0.0184
+          ],
+          "at": {
+            "n_tokens": 72
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0185,
+            0.0185
+          ],
+          "at": {
+            "n_tokens": 76
+          }
+        },
+        {
+          "value": "candidate_ms",
+          "op": "range",
+          "bound": [
+            0.0184,
+            0.0184
+          ],
+          "at": {
+            "n_tokens": 80
+          }
+        }
+      ]
+    }
+  ]
+}
