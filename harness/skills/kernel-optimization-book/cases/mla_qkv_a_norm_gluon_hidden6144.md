@@ -9,7 +9,7 @@ gens: [gfx950]
 triton: 3.8.0
 basis: "measured N=1 for the speedups, one run per kernel; the rest is read from the kernels' source"
 measured:
-  - {metric: "speedup over what SGLang runs for the step on aiter (its tuned bf16 GEMM, then its fused q and KV RMS norm), one run per kernel", value: "1.062–1.158 over 22 sizes (8.63–13.0 µs up to 64 tokens, 17.2–17.4 at 128, 22.0–22.7 at 256); 1 and 12–56 tokens in a later run", gpu: MI355X, workload: "bf16 weight 2624 × 6144, 14 token counts from 1 to 256 over 18 kernels", date: "2026-12"}
+  - {metric: "speedup over what SGLang runs for the step on aiter (its tuned bf16 GEMM, then its fused q and KV RMS norm), one run per kernel", value: "1.062–1.158 over 22 sizes (8.63–13.0 µs up to 64 tokens, 17.2–17.4 at 128, 22.0–22.7 at 256); 1 token in a later run", gpu: MI355X, workload: "bf16 weight 2624 × 6144, 14 token counts from 1 to 256 over 18 kernels", date: "2026-12"}
   - {metric: "speedup over what SGLang runs for the step on aiter (per-1 × 128 quantization, the preshuffled fp8 GEMM, the fused norm, the quantization of q), one run", value: "2.34–2.503 at 1–16 tokens but 4.485 at 2; 1.723–1.805 at 18–32, 1.279–1.316 at 36–64, 1.74–1.746 at 68–80 in a later run", gpu: MI355X, workload: "fp8 weight 2624 × 6144 in the 16 × 16 shuffled layout with 128 × 128 block scales, 33 token counts from 1 to 80, one kernel", date: "2026-12"}
 ---
 
@@ -49,8 +49,8 @@ and the launch that adds them in fixed order rounds, normalizes and stores. Rela
   Untried: the norm in the GEMM's launch, folded by the last split ([gemm/wait_free_fold](../gemm/wait_free_fold.md);
   a separate merge took 0.03–0.65 of such a fold's costliest form in toys, [triton/authoring](../triton/authoring.md)
   §7; `../patterns/ops_in_one_launch.md`); split count: [triton/gemm/small_m_gemm](../triton/gemm/small_m_gemm.md) §6.
-- **bf16 weakest: 1.062 at 1 token** *(field, E3)*, then 1.078 at 16 (the other kernel there 1.158) *(field, E1)*; the
-  12–56-token kernel 1.091–1.131 *(field, E3)*, the rest 1.101–1.158 *(field, E1)*. No cause is visible in the source read.
+- **bf16 weakest: 1.062 at 1 token** *(field, E3)*, then 1.07 at 40 tokens and 1.071 at 48, both on the 12–56-token
+  kernel, the one kernel there; then 1.078 at 16 (the other kernel there 1.158); the rest 1.089–1.158 *(field, E1)*. No cause is visible in the source read.
 - **fp8 36–64 tokens: 1.279–1.316** *(field, E3)*. The 64-row producer computes and stores all 64 rows whatever the
   count; the times are flat per band (9.12–9.14 µs at 18–32, 13.3–13.8 at 36–64, 15.7–15.9 at 68–80 on 128 padded rows),
   so 36 tokens pays for 64 (read from source and the measured times; not timed).
@@ -96,8 +96,8 @@ of its own had little to give (the Triton RMSNorm at hidden 6144 read 1.006–1.
 both quantization passes go, the input's codes living only in producer registers up to 64 tokens and q's formed in
 the finish ([triton/numerics](../triton/numerics.md) §2).
 
-**The family by size,** speedup and time, one run per kernel *(field, E1, E2, E3)*; bf16 at 1 and 12–56 tokens and fp8
-from 18 from E3; each kernel has its own copies of a
+**The family by size,** speedup and time, one run per kernel *(field, E1, E2, E3)*; bf16 at 1 token and fp8 from 18
+from E3; each kernel has its own copies of a
 function name; "× w" is waves a program.
 
 | Tokens (bf16 weight) | Speedup | µs | Launch 1: the projection | Launch 2: the finish | Kernel |
@@ -109,7 +109,7 @@ function name; "× w" is waves a program.
 | 4 | 1.156 | 10.8 | `_project_async`, 984 × 1, `DEPTH` 5 | `_finish`, (4, 2) × 8 | — |
 | 8 | 1.124 | 11.3 | `_project_private_weights`, 246 × 4: 41 tiles of 64 columns × 6 splits, 16-row tile, 4 weight stages | `_finish`, (8, 3) × 4 | 8-token |
 | 8 | 1.128 | 10.9 | `_project_async_small`, 984 × 1 | `_finish_two`, 16 × 8 | — |
-| 12, 24, 40, 48, 56 | 1.091, 1.131, 1.093, 1.109, 1.106 | 9.68, 9.67, 10.2, 10.4, 10.7 | `_project`, 246 × 4: 64-row × 64-column tiles × 6 splits, 64-K steps, 4 stages | `_normalize_regular`, (tokens, 3) × 4: two q programs, one KV + RoPE | 12–56-token |
+| 12, 24, 40, 48, 56 | 1.089, 1.102, 1.07, 1.071, 1.109 | 11.7, 12.0, 12.5, 12.6, 12.6 | `_project`, 246 × 4: 64-row × 64-column tiles × 6 splits, 64-K steps, 4 stages | `_normalize_regular`, (tokens, 3) × 4: two q programs, one KV + RoPE | 12–56-token |
 | 16 | 1.078 | 12.0 | `_project_async`, 984 × 1 | `_finish`, 32 × 8 | — |
 | 16 | 1.158 | 11.2 | `_project_async`, 246 × 4: 64 columns, 128-K panels, 3 stages | `_finish`, (16, 3) × 4 | — |
 | 32 | 1.111 | 12.0 | `_project_pipelined`, 246 × 4: 32-row × 64-column tiles, 64-K steps | `_finish`, 64 × 4 | — |
@@ -289,4 +289,4 @@ at 64 with both norms: different runs and rulers, not a measured difference.
 
 - E1 [2026-12, gfx950 (MI355X), Triton 3.8 or later (its version was not recorded), N=1, the speedup over the baseline and the kernel time, one run per kernel; the ruler's settings not recorded] tokens: speedup (µs), two kernels where two values are given: 1: 1.126 (11.0); 2: 1.144 (11.1), 1.147 (10.9); 4: 1.149 (10.8), 1.156 (10.8); 8: 1.124 (11.3), 1.128 (10.9); 12: 1.089 (11.7); 16: 1.078 (12.0), 1.158 (11.2); 24: 1.102 (12.0); 32: 1.111 (12.0), 1.144 (11.5); 40: 1.07 (12.5); 48: 1.071 (12.6); 56: 1.109 (12.6); 64: 1.106 (12.5), 1.129 (13.0); 128: 1.101 (17.2), 1.108 (17.4); 256: 1.141 (22.7), 1.158 (22.0); 12, 24, 40, 48 and 56 are one kernel; accuracy passed at every size (MLA qkv_a projection with the latent norms, bf16 weight 2624 × 6144)
 - E2 [2026-12, gfx950 (MI355X), Triton 3.8 or later (its version was not recorded), N=1, the speedup over the baseline and the kernel time, one run per kernel; the ruler's settings not recorded] tokens: speedup (µs): 1: 2.46 (9.02); 2: 4.485 (9.06); 3: 2.476 (9.1); 4: 2.503 (9.04); 5: 2.421 (9.34); 6: 2.382 (9.45); 7: 2.379 (9.52); 8: 2.446 (9.3); 9: 2.355 (9.7); 10: 2.351 (9.67); 11: 2.34 (9.71); 12: 2.356 (9.73); 13: 2.359 (9.69); 14: 2.346 (9.73); 15: 2.35 (9.72); 16: 2.39 (9.56); 18: 2.172 (10.6); 20: 2.17 (10.7); 24: 2.167 (10.7); 28: 2.179 (10.7); 32: 2.204 (10.6); 36: 1.701 (14.9); 40: 1.676 (14.9); 44: 1.675 (14.8); 48: 1.69 (14.9); 52: 1.691 (14.9); 56: 1.701 (14.9); 60: 1.704 (15.0); 64: 1.709 (15.1); 68: 1.764 (18.4); 72: 1.768 (18.4); 76: 1.76 (18.5); 80: 1.77 (18.4); accuracy passed at every size (MLA qkv_a projection with the latent norms and q's fp8 quantization, fp8 weight 2624 × 6144 in the 16 × 16 shuffled layout)
-- E3 [2026-12, gfx950 (MI355X), Triton 3.8 or later, N=1, as E1, a later run] tokens: speedup (µs). bf16 weight: the 1-token kernel, 1: 1.062 (8.63); the 12–56-token kernel, 12: 1.091 (9.68); 24: 1.131 (9.67); 40: 1.093 (10.2); 48: 1.109 (10.4); 56: 1.106 (10.7). fp8 weight, from 18 tokens: 18: 1.723 (9.14); 20: 1.723 (9.14); 24: 1.756 (9.14); 28: 1.799 (9.13); 32: 1.805 (9.12); 36: 1.297 (13.4); 40: 1.284 (13.3); 44: 1.279 (13.5); 48: 1.283 (13.5); 52: 1.291 (13.5); 56: 1.298 (13.6); 60: 1.316 (13.6); 64: 1.307 (13.8); 68: 1.744 (15.7); 72: 1.745 (15.8); 76: 1.746 (15.8); 80: 1.74 (15.9); accuracy passed at every size (MLA qkv_a projection with the latent norms)
+- E3 [2026-12, gfx950 (MI355X), Triton 3.8 or later, N=1, as E1, a later run] tokens: speedup (µs). bf16 weight: the 1-token kernel, 1: 1.062 (8.63). fp8 weight, from 18 tokens: 18: 1.723 (9.14); 20: 1.723 (9.14); 24: 1.756 (9.14); 28: 1.799 (9.13); 32: 1.805 (9.12); 36: 1.297 (13.4); 40: 1.284 (13.3); 44: 1.279 (13.5); 48: 1.283 (13.5); 52: 1.291 (13.5); 56: 1.298 (13.6); 60: 1.316 (13.6); 64: 1.307 (13.8); 68: 1.744 (15.7); 72: 1.745 (15.8); 76: 1.746 (15.8); 80: 1.74 (15.9); accuracy passed at every size (MLA qkv_a projection with the latent norms); two GPUs, 2026-12, MI355X, Triton 3.8.0, aiter 0.1.30.post2: within tolerance at 1 token (bf16) and 18–80 tokens (fp8)
