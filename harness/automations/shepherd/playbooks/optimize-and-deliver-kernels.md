@@ -20,6 +20,17 @@ rerouting. For new work write `/tmp/gh-aw/cache-memory/request.json` following t
 }
 ```
 
+Before any safe output, check the file with the `progress.read_status` that the safe-output gate
+runs. Run this from the checkout root.
+
+```bash
+python3 -I -c 'import json, sys; from datetime import datetime, timezone; sys.path.insert(0, "harness/automations/shepherd/scripts"); from campaign.progress import read_status; read_status(json.load(open(sys.argv[1])), datetime.now(timezone.utc)); print("request.json passes progress.read_status")' /tmp/gh-aw/cache-memory/request.json
+```
+
+If it fails, remove or correct the fields its error names and rerun it until it passes. Keep every
+explicit limit it accepts. State the comparator and statistic in `goal`, and record per-target
+attempt limits such as one attempt per target in the working notes.
+
 - Record the UTC start and full baseline SHA. Resolve every schema there, its backend and op
   benchmark ranks. Empty `kernel.sources` means `new`, otherwise `reoptimize`. Explain exclusions
   such as kernel-less non-GEMMs that forge_task cannot seed.
