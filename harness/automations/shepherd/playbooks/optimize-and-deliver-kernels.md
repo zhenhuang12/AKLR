@@ -108,22 +108,23 @@ the platform maximum. Encode payload as a JSON string:
 
 ## Deliver after search
 
-Honor merged or owner-closed PRs. Check `shepherd-target: <issue>-<slug>` before creating at most
-one kernel draft per target on `shepherd/<issue>-<slug>`. When PR capacity is full retain the
-eligible result and stay running for later delivery. Never rerun for a PR slot.
+Find existing PRs in all states by head `shepherd/<issue>-<slug>` or body marker
+`shepherd-target: <issue>-<slug>`. Honor closed and merged PRs. Open at most one kernel draft
+per target. If capacity is full retain the eligible result and wait. Never rerun for a PR slot.
 
-Inspect the best eligible changes.patch as a mailbox. Split with git mailsplit and review each
-message and diff. Reject paths outside aklr/, tests/ and harness/skills/kernel-optimization-book/,
-including aklr/core/runtime/. Apply reviewed messages with `git am --3way` from the result's start.
+Split the best eligible changes.patch with git mailsplit. Review each diff. For the kernel branch
+apply only messages confined to aklr/ and tests/ with `git am --3way` from the result's start.
+Reject aklr/core/runtime/ and mixed or unexpected paths. Check the final branch diff before delivery.
 For one schema wait for all regimes. Prefer a single validated candidate covering them all.
 Combine compatible changes in one draft with all markers. Use ci:gpu to validate the exact
 combined head across the full schema. Keep it pending until CI passes and matching measurements
 confirm its gains. Report conflicts or missing evidence as blockers.
 
-Follow harness/skills/open-pr/SKILL.md. Include Refs #<issue>, marker, validation.base, comparator,
-Point results, goal and gap. Use `feat(<language>): <schema name> kernel` and ci:gpu for code.
-Only deliver reusable, verified knowledge. Select the actual standalone book message from the
-mailbox, combining related lessons across this issue where appropriate. Report absent deliverables.
+Follow harness/skills/open-pr/SKILL.md. Include Refs #<issue>, a plain-text
+`shepherd-target: <issue>-<slug>` line, validation.base, comparator, Point results, goal and gap. Use
+`feat(<language>): <schema name> kernel` and ci:gpu for code. Deliver reusable verified lessons
+in a separate draft from standalone harness/skills/kernel-optimization-book/ messages only.
+Combine related lessons across this issue. Report absent deliverables.
 Leave CI to PR maintenance. Never edit, rebase, ready or merge PRs.
 
 When open runs and pending deliveries drain, finish with `shepherd:done`, or `shepherd:idle` for
