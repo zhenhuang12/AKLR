@@ -1,0 +1,114 @@
+{
+  "request": {
+    "issue": 791,
+    "baseline_sha": "ebf858195934cbcf16097d07ade0ff998c81f322",
+    "started": "2026-12-17T15:04:10Z",
+    "goal": "Per file, over all its Points: each GEMM file (bf16 trans_b, no bias) reaches a geometric-mean speedup of at least 1.1x over the pinned AITER provider; each RMSNorm file reaches a geometric-mean speedup of at least 1.05x over the original Triton kernel it starts from (main's hidden-size-6144 kernel). Every Point of a delivered file passes validate (accuracy against the contract reference and the stress check); no Point loses accuracy. Report each Point's time before and after. Change only these files' kernels; nothing under aklr/core/ or aklr/plugins/vllm/.",
+    "loop_hours": 4,
+    "campaigns_per_gpu": 1,
+    "targets": [
+      {
+        "slug": "gemm-n1280-k8192",
+        "name": "gemm_n1280_k8192",
+        "schema": "aklr/plugins/aiter/provider/gemm/impls/flydsl/gemm_n1280_k8192/8dda2808eedc8b18.json",
+        "points": null,
+        "mode": "new",
+        "backend": "flydsl",
+        "gpus": 1
+      },
+      {
+        "slug": "gemm-n1024-k8192",
+        "name": "gemm_n1024_k8192",
+        "schema": "aklr/plugins/aiter/provider/gemm/impls/flydsl/gemm_n1024_k8192/6b87da9de76b4204.json",
+        "points": null,
+        "mode": "new",
+        "backend": "flydsl",
+        "gpus": 1
+      },
+      {
+        "slug": "gemm-n8192-k2048",
+        "name": "gemm_n8192_k2048",
+        "schema": "aklr/plugins/aiter/provider/gemm/impls/flydsl/gemm_n8192_k2048/7b50865c1fe6a816.json",
+        "points": null,
+        "mode": "new",
+        "backend": "flydsl",
+        "gpus": 1
+      },
+      {
+        "slug": "gemm-n8192-k40960",
+        "name": "gemm_n8192_k40960",
+        "schema": "aklr/plugins/aiter/provider/gemm/impls/flydsl/gemm_n8192_k40960/0e933cca9f20ad3d.json",
+        "points": null,
+        "mode": "new",
+        "backend": "flydsl",
+        "gpus": 1
+      },
+      {
+        "slug": "gemm-n8192-k1024",
+        "name": "gemm_n8192_k1024",
+        "schema": "aklr/plugins/aiter/provider/gemm/impls/flydsl/gemm_n8192_k1024/680a4074c09bff99.json",
+        "points": null,
+        "mode": "new",
+        "backend": "flydsl",
+        "gpus": 1
+      },
+      {
+        "slug": "gemm-n4096-k8192",
+        "name": "gemm_n4096_k8192",
+        "schema": "aklr/plugins/aiter/provider/gemm/impls/flydsl/gemm_n4096_k8192/347eb4e24ada57e2.json",
+        "points": null,
+        "mode": "new",
+        "backend": "flydsl",
+        "gpus": 1
+      },
+      {
+        "slug": "gemm-n8192-k4096",
+        "name": "gemm_n8192_k4096",
+        "schema": "aklr/plugins/aiter/provider/gemm/impls/flydsl/gemm_n8192_k4096/1d7e36553a0d69a7.json",
+        "points": null,
+        "mode": "new",
+        "backend": "flydsl",
+        "gpus": 1
+      },
+      {
+        "slug": "rmsnorm-h8192",
+        "name": "rmsnorm_hidden_size8192",
+        "schema": "aklr/plugins/aiter/provider/rms_norm/impls/triton/rmsnorm_hidden_size8192/fb29750be6b7c4c7.json",
+        "points": null,
+        "mode": "reoptimize",
+        "backend": "triton",
+        "gpus": 1
+      },
+      {
+        "slug": "rmsnorm-with-add-h8192",
+        "name": "rmsnorm_with_add_hidden_size8192",
+        "schema": "aklr/plugins/aiter/provider/rms_norm/impls/triton/rmsnorm_with_add_hidden_size8192/94d10e3ec598c765.json",
+        "points": null,
+        "mode": "reoptimize",
+        "backend": "triton",
+        "gpus": 1
+      }
+    ],
+    "source_sha256": "6dd17029e308f90fbe78e69ea0e0ccd5de9a0b4f960b3aa58254a22263a9fc42"
+  },
+  "status": "active",
+  "gpu_minutes_used": 277,
+  "remaining_gpu_minutes": null,
+  "active_slugs": [
+    "gemm-n1280-k8192",
+    "gemm-n1024-k8192",
+    "gemm-n8192-k2048",
+    "gemm-n8192-k40960",
+    "gemm-n8192-k1024",
+    "gemm-n4096-k8192",
+    "gemm-n8192-k4096",
+    "rmsnorm-h8192",
+    "rmsnorm-with-add-h8192"
+  ],
+  "insufficient_slugs": [],
+  "launchable": [],
+  "max_targets_per_pod": 1,
+  "min_minutes_by_count": [
+    150
+  ]
+}
