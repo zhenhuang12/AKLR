@@ -145,10 +145,12 @@ One launch with this fold against the same kernel without a split:
   cross-workgroup reductions. Whether a one-launch split pays is a separate question, and the split count decides it
   as much as M: the folder reads `SPLIT - 1` planes, against the launches a separate reduce adds. With 4 splits the
   one-launch fold (counters zeroed in the call, the zero kernel timed with it) beat a separate fixed-order reduce at
-  N=6144 (36.693 against 39.417 µs at K=16384, m=32); with 8 splits there was no difference *(field, E39)*. Split-K 1
-  read 1.83–3.53× the fold's time with the same tile *(field, E39)*, and still 119.921 against 48.533 µs with tiles
-  that fill all 256 CUs (K=16384, m=128) *(field, E40)*. Outside N=6144, K 4096–16384, m 32–256, or above 4 splits,
-  time the fold against split-K 1 on a filling tile and against a separate reduce at each M you are scored on.
+  N=6144 (36.693 against 39.417 µs at K=16384, m=32); with 8 splits there was no difference *(field, E39)*, but on
+  100–150 µs kernels (N 8192 × K 40960) per-wave slots lost to a fold launch, 1.03× at m=1 to 1.49× at m=224
+  *(field, E48)*. Split-K 1 read 1.83–3.53× the fold's time with the same tile *(field, E39)*, and still 119.921
+  against 48.533 µs with tiles that fill all 256 CUs (K=16384, m=128) *(field, E40)*. Outside N=6144, K 4096–16384,
+  m 32–256, or above 4 splits, time the fold against split-K 1 on a filling tile and against a separate reduce at
+  each M you are scored on.
 - The result is bitwise reproducible when the fold adds in split order: fp32 atomics in arrival order changed a
   median of 4–36 outputs every call, which only a bitwise repeat test catches *(field, E29)*.
 
@@ -254,3 +256,4 @@ Recorded once; measure before acting.
 - E45 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, graph timer with the cache flushed, arms interleaved, 48 readings each, run again on a second GPU] split 4, N=2048 K=7168, 256 workgroups, per-(tile, wave) tag slots / tagged counter reset by compare-and-swap then one atomic add / tagged counter by compare-and-swap chain: m=16 7.908 / 7.959 / 8.888 µs, m=32 8.845 / 8.762 / 9.583, m=56 10.628 / 10.394 / 11.133, m=64 11.015 / 10.784 / 11.486, m=126 14.026 / 13.428 / 14.367, m=128 14.071 / 13.716 / 14.648; copy of the slot kernel 1.000; over every GPU's runs, time ratio reset-then-add counter / slots m=16 1.007, m=32 0.989, m=56 0.979, m=64 0.982, m=126 0.953, m=128 0.976, compare-and-swap chain / slots 1.126, 1.087, 1.050, 1.046, 1.018, 1.040 (bf16 GEMM)
 - E46 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, graph timer with the cache flushed, arms interleaved, 48 readings each, run again on a second GPU] N=64 K=4096 split 4, reset-then-add counter, counters 256 B apart: m=2048 (128 workgroups) / m=4096 (256): partials only 6.694 / 7.895 µs, planes stored with `vmcnt(0)` and barrier 7.332 / 8.777, with the counter round trip 7.765 / 9.408, full fold 8.744 / 10.418 (arrival 0.430 / 0.629, peer reads 0.979 / 1.012); counters 8 B apart 9.016 / 10.500 (1.031 / 1.008; over every GPU's runs 1.034 / 1.016), 64 B apart 8.680 / 10.391 (0.993 / 0.997); against the unsplit whole-K kernel: m=1024 (64 workgroups) 8.236 / 5.332, m=2048 8.744 / 7.074, m=4096 10.418 / 14.268, m=8192 (512) 19.064 / 37.820; copy of the fold kernel 0.999 (bf16 GEMM)
 - E47 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, graph timer with the cache flushed, arms interleaved, 48 readings each, run again on a second GPU] N=256 K=6144, split across workgroups with a tagged per-wave counter against the same builder unsplit (4 waves splitting K): m=256 split 2 32×32 (128 workgroups) 7.408 / 16×16 (256) 6.341 µs; m=512 split 2 32×32 8.044 / 32×16 9.156 (256 each); m=1024 split 4 64×64 11.052 / 32×32 12.212 (256 each); m=2048 20.694 / 23.416 (512 each); copy of the split kernel 1.001 (bf16 GEMM)
+- E48 [2026-12, gfx950, FlyDSL 0.5.3, N=1 run, CUDA-graph timer, median of 3 readings per workload, arm and incumbent timed in the same run] one launch with per-(tile, wave) launch-tagged slots (planes and tags stored `sc0 sc1`) against the same main loop and a fixed-order fold launch, N=8192 K=40960, 256 workgroups, 64–224 × 256 tiles, split 8: m=1 104 / 101 µs (1.029), m=56 120 / 107 (1.128), m=112 146 / 117 (1.248), m=224 222 / 149 (1.491); split 4, two 160–256-row blocks: m=294 1.104, m=483 1.137 (bf16 GEMM)

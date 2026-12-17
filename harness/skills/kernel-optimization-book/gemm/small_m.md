@@ -195,12 +195,12 @@ split-K protocol stubbed out; its share grows as the call gets shorter.
 - **aiter's FlyDSL split-K is not bitwise reproducible at split-K ≥ 3, or at split-K 2 with a bias** (partials added
   in arrival order); split-K 1 and split-K 2 without a bias repeated bitwise *(field, E161)*. Where runs must match,
   use those or a fixed-order reduction (`../flydsl/kernels/flydsl_kernel_library.md` § Split-K).
-- **Gate every split-K row on accuracy: bf16 partials failed aiter's tuner gate from split-K 4** (0.11–0.31 of outputs
+- **Gate every split-K row on accuracy: bf16 partials added into a bf16 C failed aiter's tuner gate from split-K 4** (0.11–0.31 of outputs
   outside `isclose(rtol=atol=1e-2)` against a gate of 0.02; fp32 partials 0). The share grows with the outputs'
   magnitude, so a row can pass at one shape and fail at another *(field, E162)*.
 - **Race the partial format: fp32, fp32 rounded to 24 bits (four packed in three dwords), or bf16 folded in fp32.**
   bf16 partials folded in fp32 in split order beat 24-bit ones by 2.1–6.6% at three of four m, with fp32's SNR;
-  24-bit ones against fp32 won or lost a few % by m *(field, E176)*. bf16 partials added into a bf16 C with atomics fail the gate above.
+  24-bit ones against fp32 won or lost a few % by m *(field, E176)*.
   Below fp32 a partial errs by its own size: cancelling partials 65537 and −65536 fold to 0 or 2 at 24 bits, 0 in bf16,
   not 1 (computed), which random inputs never show.
 - **Race the partials' scope together with where a tile's splits run: neither decides alone.** Splits on different
@@ -390,13 +390,17 @@ Recorded once; measure before acting.
 - §4: **No result may depend on a split that is not running.** A split that polls until another has written assumes
   it runs; on a CU-limited stream it may not, and a capped poll has no correct value to write unless it hands its
   share to the last arriving split (`../attention/split_kv.md` §2, Bounded wait). A capped poll writing NaN returned
-  millions of NaN on 64 and 128 CUs; the wait-free rewrite passed *(field, E106)*.
+  millions of NaN on 64 and 128 CUs; the wait-free rewrite passed *(field, E106)*. Another such kernel, 256
+  workgroups at one per CU, differed from its call alone on 16 and 64 CUs at split-K 16; its split-K 8 launches
+  passed, which proves nothing *(field, E213)*.
 - §4: **Fold by arrival instead.** Each split stores its partial at `sc1` or wider, waits `s_waitcnt vmcnt(0)`, then
   adds one to its tile's counter with a device-scope atomic returning the old value; the split that sees `s − 1`
   arrivals sums every partial in split order (bitwise the same whoever folds). It took a 2048×2048, M=1, split-K 8
   kernel from 4.66 to 3.85 µs *(field, E33)*. Step by step: `wait_free_fold.md`.
 - §4: **Price split-K with this fold:** the last split reads every partial through one CU; it was up to 24% slower than
   folds that spread the sum, and a pairwise counter tree no faster *(field, E107)*.
+- §4: **Drop the partials of rows past m** (store and load them at an out-of-range offset): 1–8.5% faster where 20–45%
+  of the computed rows were padding, at most 2% under 5% *(field, E212)*.
 - §4: **A fully co-resident grid hides a broken split-K hand-off:** test on a grid larger than one round and on a
   CU-limited stream (`correctness.md` §3) *(field, E57)*.
 - §4: XCD-local scope on split-K scratch traffic cost or tied on three kernels at N 128–8448 *(field, E115)*, and
@@ -508,4 +512,6 @@ every GPU's runs.
 - E209 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, graph timer with the cache flushed, run again on a second GPU] (N=896, K=7168, B 12.25 MiB) a torch row sum of B with fp32 accumulation 19.12 and 19.13 µs in two readings, against 4.30 µs for the 4-wave LDS-ring kernel at m=1 (E174) (torch row sum; FlyDSL bf16 GEMM)
 - E210 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=1 a run, four tuning runs of 7–8 h on one node, each run's kept kernels timed beside the baseline in one process, graph timer with the cache flushed, 8 paired rounds] N=2560 K=5120 bf16, m 1–256: two runs that ported aiter's skinny kernel, each final kernel 5.63 / 5.58 µs at m=1, 5.81 / 5.78 at m=4 (aiter `gemm_a16w16_skinny_gfx950.py` as ported in round 1, 160 workgroups: 1.53 / 1.54× hipBLASLt at m=1; final table m ≤ 8: block_m 8, 10-column slab, block_k 128, 6–8 stages, 2 K waves); two runs that kept other designs 6.29 / 6.70 µs at m=1, 6.40 / 7.31 at m=4; baseline (hipBLASLt) 9.56 at m=1 (FlyDSL bf16 GEMM; aiter FlyDSL skinny)
 - E211 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=1 a kernel, a stress test (each size on streams limited to 16 and 64 CUs and beside a second call on another stream, outputs compared bitwise with the call alone)] N=2560 K=5120 bf16: kernels of rounds 1, 3 and 4 of one run, all with a workspace and counters allocated once per shape: outputs differed at m=32/64/128 (round 4), m=32–256 (round 3), m=64–256 (round 1); the best kernel of another run on the same shape: none differed (FlyDSL bf16 GEMM)
+- E212 [2026-12, gfx950, FlyDSL 0.5.3, N=3 arm/base pairs, graph timer with the cache flushed] the fp32 partials of rows past m dropped over kept, time: 0.922 at m=70 (9.27 against 10.05 µs, 45% of rows padding) to 1.007 (m 70–768; FlyDSL bf16 split-K GEMM N=1024 K=8192, split-K 8–16, a tile's splits spread over the XCDs)
+- E213 [2026-12, gfx950, FlyDSL 0.5.3, N=1 a size (a size counts as differing at its first of up to 3 tries), a stress test (each size on streams limited to 16 and 64 CUs and beside a second call on another stream, outputs compared with the call alone)] a split-K kernel whose splits poll launch-tagged flags up to 65536 times and then write NaN, 256 workgroups at one per CU: outputs differed on 16 and 64 CUs at all 17 split-K 16 sizes (m 70–189), at none of the 29 split-K 8 sizes (m 196–768) (FlyDSL bf16 split-K GEMM N=1024 K=8192, a tile's splits spread over the XCDs)
 - S1 ROCm/aiter@a6c759b1f:aiter/ops/flydsl/kernels/gemm_a16w16_skinny_gfx950.py:127 `skinny_config_error`: LDS bytes are `k_waves * wave_elems * 2` with `wave_elems = min(stages, K chunks per wave) * (block_m + block_n) * block_k` (:117), rejected above the gfx950 LDS capacity (:128); each wave streams its K slice through a wave-private ring with no workgroup barrier in the K loop (the file's docstring, :14-19)
