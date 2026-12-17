@@ -15,8 +15,8 @@ measured:
 
 # bf16 GEMM at m 1–128, N 6144 × K 4096 and K 6144: one column strip of B per workgroup
 
-> **Which aiter.** Speedups here were measured against aiter `dbd8bf5`. aiter 0.1.30's tuned tables name FlyDSL
-> kernels at many GEMM shapes, so at some shapes the newer baseline is the faster one. Time the baseline at your shape.
+> **Which aiter.** Speedups here were measured against aiter `dbd8bf5`. A newer aiter can be faster: time it at your
+> shape (`k3_bf16_band_stream.md`).
 
 Two FlyDSL kernels for `out = a @ b.T` on 48 and 72 MiB weights, one per (N, K), each built for m 1, 2, 4, …, 128
 ("m" is M). The K 4096 kernel extends a strip builder first written for N 6144 × K 16384. Band kernels of the same

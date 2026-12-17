@@ -21,7 +21,6 @@ sources:
   - cases/dsa_sparse_mla_speculative_steps.md
   - cases/fp8_paged_mqa_logits.md
   - cases/fused_moe_interleave_swiglu_hidden7168.md
-  - cases/k3_bf16_splitk_narrow_n.md
   - cases/kda_chunked_flydsl.md
   - cases/mhc_fused_post_pre.md
   - cases/mla_cprr_split_kv.md

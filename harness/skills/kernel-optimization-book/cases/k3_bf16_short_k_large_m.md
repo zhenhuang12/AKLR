@@ -16,8 +16,8 @@ measured:
 
 # bf16 GEMM at short K or large M only (Kimi-K3): no K loop to split, a persistent grid where M is large
 
-> **Which aiter.** The speedups here were measured against aiter `dbd8bf5`. aiter 0.1.30's tuned tables name
-> FlyDSL kernels at many GEMM shapes, so time the baseline at your shape.
+> **Which aiter.** The speedups here were measured against aiter `dbd8bf5`. A newer aiter can be faster: time it at
+> your shape (`k3_bf16_band_stream.md`).
 
 FlyDSL kernels for `out = a @ b.T`, one per (N, K), each built for a list of m; none splits K across workgroups.
 n1536, n163840, n2304, n3072, n7168 are N 1536 × K 128, N 163840 × K 256, N 2304 × K 1536, N 3072 × K 512,

@@ -16,8 +16,8 @@ measured:
 
 # fp8 block-scaled GEMM with a row-major a_scale and shuffled B
 
-> **Which aiter.** The speedups here were measured against aiter `dbd8bf5`. Checked on aiter 0.1.30: its tuned
-> tables name FlyDSL kernels at many GEMM shapes, so at some shapes the newer baseline is the faster one. Time the baseline at your shape.
+> **Which aiter.** The speedups here were measured against aiter `dbd8bf5`. A newer aiter can be faster: time it at
+> your shape (`k3_bf16_band_stream.md`).
 
 ## Applies when
 
