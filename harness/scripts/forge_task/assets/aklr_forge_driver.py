@@ -447,16 +447,16 @@ def _roctx():
 def _run_profile() -> int:
     """Dispatch only the candidate on the largest workload, so a profiler sees its kernels. Where roctx loads, the
     profiler collects only those runs: input generation and the candidate's load dispatch hundreds of kernels more.
-    It reads ``ROCPROF_SELECTED_REGIONS`` when the process starts, so under KernelForge's profiler
-    (``AKLR_FORGE_PROFILE_RUN``) the driver starts itself again with it set."""
+    It reads ``ROCPROF_SELECTED_REGIONS`` when the process starts, so under ``rocprofv3 --pmc``, which sets
+    ``ROCPROF_COUNTER_COLLECTION``, the driver starts itself again with it set."""
     if _schema_ranks() > 1:
         outcomes = _outcomes(_validate(VALIDATE_DIR / f"{_kernel_digest()}-profile"))
         return 1 if any(outcome["incorrect"] for outcome in outcomes.values()) else 0
     import torch
 
     roctx = _roctx()
-    profiled = os.environ.get("AKLR_FORGE_PROFILE_RUN") == "1"
-    if roctx is not None and profiled and os.environ.get("ROCPROF_SELECTED_REGIONS") != "1":
+    counting = os.environ.get("ROCPROF_COUNTER_COLLECTION") == "1"
+    if roctx is not None and counting and os.environ.get("ROCPROF_SELECTED_REGIONS") != "1":
         os.execve(
             sys.executable,
             [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],

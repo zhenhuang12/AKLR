@@ -833,7 +833,7 @@ def test_a_profile_run_has_the_profiler_collect_only_the_candidates_runs(
     profiler reads the switch when the process starts, so the driver starts itself again with it set."""
     pytest.importorskip("torch")
     driver, events = _profiled(aklr_root, tmp_path, monkeypatch, roctx_loads=True)
-    monkeypatch.setenv("AKLR_FORGE_PROFILE_RUN", "1")
+    monkeypatch.setenv("ROCPROF_COUNTER_COLLECTION", "1")
     monkeypatch.delenv("ROCPROF_SELECTED_REGIONS", raising=False)
     with pytest.raises(SystemExit):
         driver._run_profile()
@@ -861,13 +861,11 @@ def test_a_profile_run_of_several_ranks_collects_every_dispatch(tmp_path: Path, 
     assert "ROCPROF_SELECTED_REGIONS" not in driver.os.environ
 
 
-def test_a_profile_run_outside_kernelforges_profiler_starts_once(
-    aklr_root: Path, tmp_path: Path, monkeypatch
-):
-    """Run by hand, without ``AKLR_FORGE_PROFILE_RUN``, no profiler reads the region switch."""
+def test_a_profile_run_outside_counter_collection_starts_once(aklr_root: Path, tmp_path: Path, monkeypatch):
+    """Without ``rocprofv3 --pmc``, which sets ``ROCPROF_COUNTER_COLLECTION``, no profiler reads the region switch."""
     pytest.importorskip("torch")
     driver, events = _profiled(aklr_root, tmp_path, monkeypatch, roctx_loads=True)
-    monkeypatch.delenv("AKLR_FORGE_PROFILE_RUN", raising=False)
+    monkeypatch.delenv("ROCPROF_COUNTER_COLLECTION", raising=False)
     monkeypatch.delenv("ROCPROF_SELECTED_REGIONS", raising=False)
     assert driver._run_profile() == 0
     assert events == ["resume 0", *["run"] * 6, "synchronize", "pause 0"]
