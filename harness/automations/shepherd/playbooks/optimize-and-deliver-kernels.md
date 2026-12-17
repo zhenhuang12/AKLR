@@ -24,7 +24,18 @@ Before any safe output, check the file with the `progress.read_status` that the 
 runs. Run this from the checkout root.
 
 ```bash
-python3 -I -c 'import json, sys; from datetime import datetime, timezone; sys.path.insert(0, "harness/automations/shepherd/scripts"); from campaign.progress import read_status; read_status(json.load(open(sys.argv[1])), datetime.now(timezone.utc)); print("request.json passes progress.read_status")' /tmp/gh-aw/cache-memory/request.json
+python3 -I - /tmp/gh-aw/cache-memory/request.json <<'PY'
+import json
+import sys
+from datetime import datetime, timezone
+
+sys.path.insert(0, "harness/automations/shepherd/scripts")
+from campaign.progress import read_status
+
+with open(sys.argv[1]) as request:
+    read_status(json.load(request), datetime.now(timezone.utc))
+print("request.json passes progress.read_status")
+PY
 ```
 
 If it fails, remove or correct the fields its error names and rerun it until it passes. Keep every
