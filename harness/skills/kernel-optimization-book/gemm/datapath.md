@@ -190,7 +190,8 @@ In FlyDSL: `../flydsl/gemm.md` § datapath §5.
   than CUs: add it; several workgroups per CU: time both and read VGPR and LDS counts. Transformation:
   `../flydsl/guides.md` § prefetch-data-load.
 - **Prefetch depth and tile order are separate levers; time every depth.** *(field, E21)* Under a bad tile order 3
-  stages beat 2 by 8.7–11.8% at 8192³ and 4096³ (3.0% at k 512, none at k 128); with a good order 3 beat 2 by 5.5–27% at four shapes but lost 3.5% at k 512. Tile order:
+  stages beat 2 by 8.7–11.8% at 8192³ and 4096³ (3.0% at k 512, none at k 128); with a good order 3 beat 2 by 5.5–27% at four shapes but lost 3.5% at k 512. On a bf16 GEMM with
+  one round of workgroups and 16 K blocks a tile, one stage more lost up to 7% (`attribution.md` E48). Tile order:
   `schedule_and_locality.md` §2.
 - A prefetch pushing the kernel over a register tier lowers occupancy: re-read `.amdhsa_next_free_vgpr` and spills, time both.
 - **Gate a prefetched load exactly as its consumer**, in prologue and loop; a mismatched mode gate feeds the other
