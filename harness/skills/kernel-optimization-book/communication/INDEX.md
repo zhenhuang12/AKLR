@@ -16,7 +16,7 @@ included, go here.
 
 | Question | Read |
 |---|---|
-| EP or TP for a MoE layer at a few tokens per GPU (as in decode); what EP's dispatch pays for, and which changes moved it | `ep_dispatch_combine.md` |
+| EP or TP for a MoE layer at a few tokens per GPU (as in decode); what EP's dispatch pays for, and which changes moved it; a flag after a push to peers against words that show their own arrival | `ep_dispatch_combine.md` |
 | A trace gives the allreduce a large share of the step | `../pitfalls/nograph_trace_inflates_collectives.md` |
 | Every TP rank computes the same projection whole: from which row count one rank's columns plus an all-gather is faster, by columns or by rows, and what aiter's all-gather costs | `replicated_projection_shard.md` |
 | aiter's FlyDSL dispatch/combine and `MegaMoEV2` kernels: files, entry points, tuning tables | `../flydsl/kernels/flydsl_kernel_library.md` |
