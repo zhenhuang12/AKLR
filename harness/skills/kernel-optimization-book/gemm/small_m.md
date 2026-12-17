@@ -7,7 +7,7 @@ gens: [gfx950]
 dtypes: [bf16]
 regimes: ["M 1-256", read-once B, small-M, skinny, split-k]
 flydsl: 0.3.2
-basis: "measured N=3 (§1–§8 and the floors: kernel time in a CUDA graph with the cache flushed, run again on a second GPU); E196–E199 are one GPU's record, its runs on other GPUs not all agreeing; the other lines and the Unverified records are field records"
+basis: "measured N=3 (§1–§8 and the floors: kernel time in a CUDA graph with the cache flushed, run again on a second GPU); E196–E199 are one GPU's record, its runs on other GPUs not all agreeing; E212 one GPU's, 2–3 readings an arm; the other lines and the Unverified records are field records"
 sources:
   - ROCm/aiter@dbd8bf5:aiter/ops/flydsl/kernels/splitk_hgemm.py
   - ROCm/aiter@dbd8bf5:aiter/ops/flydsl/kernels/small_m_hgemm.py
@@ -301,7 +301,8 @@ In FlyDSL: `../flydsl/gemm.md` § small_m §4.
   - **Not in the current kernels.**
 - **When the grid leaves CUs idle, workgroups that load later K-tiles of B into L2 (cached, not `nt`) paid at larger m
   and cost heavily at small m:** they paid 7.1% at m=64 and cost 69% at m=14 for one start tile on one kernel *(field, E199)*. Race the
-  first prefetched tile per m with B as cold as deployment.
+  first prefetched tile per m with B as cold as deployment. With only 16 idle CUs beside 240 workgroups (m=240) the best
+  start tied (0.2–0.4%), earlier starts cost 4–11%, the same loads issued by the compute workgroups 3–9% *(field, E212)*.
 - **XCD placement at small grids.**
   - Workgroups whose indices differ by a multiple of 8 share an XCD; which XCD gets workgroup 0 depends on the queue
     (`schedule_and_locality.md` §2): never key work to an absolute XCD number.
@@ -508,4 +509,5 @@ every GPU's runs.
 - E209 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=3, graph timer with the cache flushed, run again on a second GPU] (N=896, K=7168, B 12.25 MiB) a torch row sum of B with fp32 accumulation 19.12 and 19.13 µs in two readings, against 4.30 µs for the 4-wave LDS-ring kernel at m=1 (E174) (torch row sum; FlyDSL bf16 GEMM)
 - E210 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=1 a run, four tuning runs of 7–8 h on one node, each run's kept kernels timed beside the baseline in one process, graph timer with the cache flushed, 8 paired rounds] N=2560 K=5120 bf16, m 1–256: two runs that ported aiter's skinny kernel, each final kernel 5.63 / 5.58 µs at m=1, 5.81 / 5.78 at m=4 (aiter `gemm_a16w16_skinny_gfx950.py` as ported in round 1, 160 workgroups: 1.53 / 1.54× hipBLASLt at m=1; final table m ≤ 8: block_m 8, 10-column slab, block_k 128, 6–8 stages, 2 K waves); two runs that kept other designs 6.29 / 6.70 µs at m=1, 6.40 / 7.31 at m=4; baseline (hipBLASLt) 9.56 at m=1 (FlyDSL bf16 GEMM; aiter FlyDSL skinny)
 - E211 [2026-11, gfx950 (MI355X), FlyDSL 0.5.0, N=1 a kernel, a stress test (each size on streams limited to 16 and 64 CUs and beside a second call on another stream, outputs compared bitwise with the call alone)] N=2560 K=5120 bf16: kernels of rounds 1, 3 and 4 of one run, all with a workspace and counters allocated once per shape: outputs differed at m=32/64/128 (round 4), m=32–256 (round 3), m=64–256 (round 1); the best kernel of another run on the same shape: none differed (FlyDSL bf16 GEMM)
+- E212 [2026-12, gfx950 (MI355X), FlyDSL 0.5.3, N=2–3 readings an arm in sequential processes, graph timer with L2 and MALL flushed before each call] (N=2304, K=1536 in 12 tiles of 128, m=240, B cold) 240 band workgroups (48×48) with / without 16 that touch one dword per 128 B line of their XCD's later B tiles: first tile 2 / 3 / 4–8 8.14 / 7.60 / 7.25–7.30 µs against 7.32–7.34; tile 5 alternated 7.316–7.324 against 7.336–7.344; the touches in the compute workgroups instead 7.52–7.97 (bf16 GEMM)
 - S1 ROCm/aiter@a6c759b1f:aiter/ops/flydsl/kernels/gemm_a16w16_skinny_gfx950.py:127 `skinny_config_error`: LDS bytes are `k_waves * wave_elems * 2` with `wave_elems = min(stages, K chunks per wave) * (block_m + block_n) * block_k` (:117), rejected above the gfx950 LDS capacity (:128); each wave streams its K slice through a wave-private ring with no workgroup barrier in the K loop (the file's docstring, :14-19)
