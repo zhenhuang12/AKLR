@@ -1,0 +1,61 @@
+name: Phase 1 SaFE acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      gpus:
+        type: choice
+        options: ['1', '2']
+        required: true
+permissions:
+  contents: read
+jobs:
+  gpu:
+    if: github.repository == 'zhenhuang12/AKLR' && github.ref == 'refs/heads/main' && github.actor == 'zhenhuang12'
+    runs-on: aklr-shepherd-safe
+    timeout-minutes: 12
+    environment:
+      name: shepherd
+      deployment: false
+    env:
+      WORKSPACE: crusoe-hyperloom-dev
+      PROVISION_ATTEMPT: ${{ github.run_attempt }}
+      POD_GPUS: ${{ inputs.gpus }}
+      POD_MINUTES: '6'
+      PENDING_MINUTES: '3'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        id: source
+        with:
+          path: acceptance-${{ github.run_id }}
+          persist-credentials: false
+          sparse-checkout: .github/phase1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pyyaml==6.0.3
+      - name: Create SaFE workload
+        id: launch
+        working-directory: &dir acceptance-${{ github.run_id }}/.github/phase1
+        env: &safe
+          SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
+          SHEPHERD_SAFE_CA: ${{ secrets.SHEPHERD_SAFE_CA }}
+          SHEPHERD_SAFE_KNOWN_HOSTS: ${{ secrets.SHEPHERD_SAFE_KNOWN_HOSTS }}
+          SHEPHERD_INPUTS_JSON: '{"workspace":"crusoe-hyperloom-dev"}'
+        run: python3 -I scripts/safe/workload.py provision --config workflows/shared/safe-mcp.md --stack stack.json
+      - name: Wait for SaFE pod and verify GPU arithmetic
+        working-directory: *dir
+        env: *safe
+        run: |
+          export WORKLOAD_ID="${{ steps.launch.outputs.workload_id }}"
+          python3 -I scripts/safe/ssh.py wait --config workflows/shared/safe-mcp.md
+          python3 -I verify.py
+      - name: Delete SaFE workload
+        if: always() && steps.launch.outcome != 'skipped'
+        working-directory: *dir
+        env: *safe
+        run: python3 -I scripts/safe/workload.py cleanup --config workflows/shared/safe-mcp.md
+      - name: Revoke temporary SSH key
+        if: always() && steps.launch.outcome != 'skipped'
+        working-directory: *dir
+        env: *safe
+        run: python3 -I scripts/safe/ssh.py revoke --config workflows/shared/safe-mcp.md
