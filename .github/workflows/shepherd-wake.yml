@@ -98,7 +98,7 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-actions: write
-      - name: Start the request's pass of the shepherd
+      - name: Start the request's pass of optimize-kernels
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           ISSUE: ${{ needs.preflight.outputs.issue }}
@@ -106,6 +106,6 @@ jobs:
           ATTEMPT: ${{ needs.preflight.outputs.attempt }}
         run: |
           [[ $ISSUE =~ ^[1-9][0-9]*$ && $RUN_ID =~ ^[1-9][0-9]*$ && $ATTEMPT =~ ^[1-9][0-9]*$ ]]
-          gh workflow run shepherd.lock.yml --repo "$GITHUB_REPOSITORY" --ref main \
+          gh workflow run optimize-kernels.lock.yml --repo "$GITHUB_REPOSITORY" --ref main \
             -f running_issue="$ISSUE" -f resume_run_id="$RUN_ID" -f resume_attempt="$ATTEMPT"
-          echo "started shepherd $ISSUE wake $RUN_ID-$ATTEMPT"
+          echo "started optimize-kernels $ISSUE wake $RUN_ID-$ATTEMPT"

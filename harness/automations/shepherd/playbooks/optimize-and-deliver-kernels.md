@@ -20,28 +20,6 @@ rerouting. For new work write `/tmp/gh-aw/cache-memory/request.json` following t
 }
 ```
 
-Before any safe output, check the file with the `progress.read_status` that the safe-output gate
-runs. Run this from the checkout root.
-
-```bash
-python3 -I - /tmp/gh-aw/cache-memory/request.json <<'PY'
-import json
-import sys
-from datetime import datetime, timezone
-
-sys.path.insert(0, "harness/automations/shepherd/scripts")
-from campaign.progress import read_status
-
-with open(sys.argv[1]) as request:
-    read_status(json.load(request), datetime.now(timezone.utc))
-print("request.json passes progress.read_status")
-PY
-```
-
-If it fails, remove or correct the fields its error names and rerun it until it passes. Keep every
-explicit limit it accepts. State the comparator and statistic in `goal`, and record per-target
-attempt limits such as one attempt per target in the working notes.
-
 - Record the UTC start and full baseline SHA. Resolve every schema there, its backend and op
   benchmark ranks. Empty `kernel.sources` means `new`, otherwise `reoptimize`. Explain exclusions
   such as kernel-less non-GEMMs that forge_task cannot seed.
@@ -59,7 +37,7 @@ attempt limits such as one attempt per target in the working notes.
   `loop_hours` bounds one invocation. Put roofline targets in the goal and require measured
   evidence. Only older Hyperloom baselines accept the optional `roofline_target` fraction.
 - Save the request, comparisons, plan and decisions in the issue's working notes. Set
-  `shepherd:running` with `depends-on` referencing the first dashboard's `output_id`.
+  `shepherd:running` once the request is ready for dispatch.
 
 ## Continue
 
@@ -116,49 +94,12 @@ harness/skills/kernel-optimization-book/ messages in a separate draft. Report ab
 Leave CI to PR maintenance. When runs and deliveries drain, set `shepherd:done` or `shepherd:idle`
 for closure or limits cutting search short. Explain the stop or Reach gap.
 
-## Dashboard
+## Progress
 
-On first publication or material change, use `add_comment` with the issue's `item_number` and
-English `body`. Omit `comment_id`: gh-aw replaces the existing `aklr-shepherd[bot]` dashboard.
-Before deciding, read the last published dashboard on the issue and compare the facts it reports
-with those you would post now. Ignore the whole **Snapshot** line, differences of wording or
-format, and GPU minutes that grew only because live pods ran longer. Refresh them when you post for
-another change. Any other changed fact is material, including one target's phase (Preparing →
-Running) with unchanged counts, a pod's GPU status, a new link, a speedup, a PR, a blocker, a new
-or full-window charge, or an explicit limit or budget threshold reached or changed. With no
-material change, skip `add_comment` and still emit this pass's other outputs. Use `noop` only when
-none remain.
-Never make `add_comment` depend on `run_on_safe` or `dispatch_workflow`. Confirm dispatch from Actions
-on the next wake and refresh links and pod transitions. Lead with **Kernel Optimization**,
-status, workload, platform, **Goal** against the pinned baseline and any explicit limits remaining.
-
-In **Highlights**, explain gains and regressions. Count goals met, eligible targets and distinct
-PRs separately. Count each target once as Pending, Assigned (queued or active), Completed (eligible
-Reach or normal Maximize finish), Stopped (early end or shortfall) or Blocked (needs recovery).
-Keep search status while delivery waits. Only `active_target.slug` gets its observed `phase`
-(Preparing, Running, Finalizing or Validating). Count these under Assigned. Keep queued peers Assigned.
-
-Keep **Campaigns** expanded with `Kernel | Status | Speedup | PR`. List every target in request
-order from the first plan. Link each short name, distinguished by specialization and Points, to
-`https://github.com/<owner>/<repo>/blob/<request.baseline_sha>/<target.schema>` using the full SHA.
-Show status and best validated speedup as plain text. Link PRs by number, flag deferred or
-withheld delivery and use — for missing values. For same-pass drafts give each `create_pull_request`
-a unique `temporary_id` and `output_id`. Use plain `Draft #aw_pr1` for temporary ID `aw_pr1` in
-`add_comment` with `depends-on` referencing those output IDs. Use separate `<details>` for these tables.
-
-- **Benchmark results** — show paired baseline → candidate latency with units and speedup per
-  Point. Link the evidence and separate **Best validated** from **Delivered** when they differ.
-- **GPU resources** — `Kernel | GPU | Status`, one row per attempt including `previous_attempts`
-  and resumes. Group shared kernels in order. Link the workflow until run IDs arrive, then use
-  `Queued · [Actions](url)` in the runner queue. A verified `workload_id` adds the Pod link.
-  Show GPU wait until `pod_ready`, then `Running · [Pod](url) · [Actions](url)`. Use
-  `<SaFE origin>/training/detail?id=<workload_id>` and `<run URL>/attempts/<attempt>`. Count GPUs
-  once per live pod. On completion show Released only for `release: success`, otherwise unconfirmed.
-  Flag failed cleanup and any full-window budget charge.
-
-Show **Blockers** only for unresolved problems, linking affected runs and explaining recovery.
-Close with **What's next** or 3–5 final findings, then a UTC **Snapshot** timestamp linked to this
-Shepherd run. Reconcile counts and include all verified links before posting.
+The shepherd-dashboard workflow owns the status comment. It reads the recorded request,
+Actions runs and campaign artifacts. Keep the target list, measurements and validation
+records current. Put the delivery evidence and point comparisons in the draft PR.
+Use an issue comment only to explain a final decision or ask for missing information.
 
 ## Task configuration
 

@@ -127,7 +127,7 @@ jobs:
     permissions:
       contents: read
       issues: read
-      actions: read
+      actions: write  # dispatch the dashboard after publishing campaign evidence
     outputs:
       released: ${{ steps.delete.outcome == 'success' && steps.revoke.outcome == 'success' }}
     steps:
@@ -197,6 +197,14 @@ jobs:
           path: ${{ runner.temp }}/safe-workload/workload.json
           if-no-files-found: error
           retention-days: 30
+      - name: Report queued workload
+        if: inputs.task == 'optimize-and-deliver-kernels'
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const refresh = require('./harness/automations/shepherd/scripts/progress/dispatch.cjs');
+            await refresh(github, context);
       - name: Wait for SaFE pod
         env:
           SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
@@ -254,14 +262,17 @@ jobs:
           script: |
             const dir = process.env.RUNNER_TEMP + '/progress';
             const fs = require('node:fs');
+            const refresh = require('./harness/automations/shepherd/scripts/progress/dispatch.cjs');
+            const report = () => refresh(github, context).catch(error => core.warning(`Dashboard refresh failed: ${error.message}`));
             async function publish(line) {
               const { default: artifacts } = await import(dir + '/node_modules/@actions/artifact/lib/artifact.js');
               const name = line.replace('phase-', 'phase-' + process.env.GITHUB_RUN_ATTEMPT + '-');
               const file = dir + '/' + name;
               fs.writeFileSync(file, name);
               await artifacts.uploadArtifact(name, [file], dir, {retentionDays: 1});
+              await report();
             }
-            const uploads = [];
+            const uploads = [report()];
             const stdline = line => {
               if (/^campaign-phase-\d+-[a-z]+$/.test(line)) {
                 uploads.push(publish(line).catch(e => core.warning(`Progress upload failed: ${e.message}`)));
