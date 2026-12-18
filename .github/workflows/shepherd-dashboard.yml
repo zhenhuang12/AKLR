@@ -30,7 +30,8 @@ jobs:
     # refresh verifies again through the API. The schedule only fills gaps.
     if: >-
       github.ref == 'refs/heads/main' && (github.event_name == 'schedule' ||
-      github.event_name == 'workflow_run' ||
+      (github.event_name == 'workflow_run' &&
+       (github.event.action == 'completed' || github.event.workflow_run.name == 'run-on-safe')) ||
       contains(fromJSON('["github-actions[bot]","aklr-shepherd[bot]"]'), github.triggering_actor))
     runs-on: ubuntu-slim
     timeout-minutes: 5

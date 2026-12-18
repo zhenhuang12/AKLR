@@ -50,6 +50,13 @@ jobs:
               return core.setFailed("Invalid Shepherd handoff");
             }
             const title = `shepherd-wake route ${item_number} ${source}`;
+            // During a rerun the runs list only exposes the current attempt.
+            for (let attempt = Number(process.env.GITHUB_RUN_ATTEMPT) - 1; attempt > 0; attempt--) {
+              const {data} = await github.rest.actions.getWorkflowRunAttempt({
+                ...context.repo, run_id: context.runId, attempt_number: attempt,
+              });
+              if (data.conclusion === "success") return core.notice("Already handed off");
+            }
             const pages = github.paginate.iterator(github.rest.actions.listWorkflowRuns, {
               ...context.repo, workflow_id: "shepherd-wake.yml", branch: "main", event: "workflow_dispatch",
               actor: "aklr-shepherd[bot]", status: "success", per_page: 100,

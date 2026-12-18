@@ -171,7 +171,8 @@ def target_state(slug, request, snapshot, records, phases):
         if not latest.get("pod_ready"):
             return "Queued"
         event = phases.get(str(latest_id), {}).get(latest["slugs"].index(slug))
-        return f"Running · {event['phase']}" if event else "Running · starting"
+        phase = event["phase"] if event else "starting"
+        return "Running · optimizing" if phase == "running" else f"Running · {phase}"
     validated = snapshot.get("validated", {})
     if slug in validated:
         return f"Validated · `{safe_text(validated[slug][:12])}`"
