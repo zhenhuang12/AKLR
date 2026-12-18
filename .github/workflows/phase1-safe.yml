@@ -4,7 +4,7 @@ on:
     inputs:
       gpus:
         type: choice
-        options: ['1', '2']
+        options: ['1']
         required: true
 permissions:
   contents: read
@@ -20,7 +20,7 @@ jobs:
       WORKSPACE: crusoe-hyperloom-dev
       PROVISION_ATTEMPT: ${{ github.run_attempt }}
       POD_GPUS: ${{ inputs.gpus }}
-      POD_MINUTES: '6'
+      POD_MINUTES: '2'
       PENDING_MINUTES: '3'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
