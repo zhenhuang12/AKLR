@@ -26,7 +26,9 @@ def list_comments(client, item):
 
 
 def is_dashboard(comment, author):
-    return (comment.get("user") or {}).get("login") == author and (comment.get("body") or "").startswith(MARKER)
+    return (comment.get("user") or {}).get("login") == author and (comment.get("body") or "").startswith(
+        MARKER
+    )
 
 
 def publish(client, item, body, author, create):

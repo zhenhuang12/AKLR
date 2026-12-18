@@ -12,7 +12,7 @@ on:
         required: true
         type: string
   workflow_run:
-    workflows: [run-on-safe]
+    workflows: [run-on-safe, shepherd, optimize-kernels]
     types: [in_progress, completed]
     branches: [main]
   schedule:
@@ -26,8 +26,8 @@ defaults:
 
 jobs:
   items:
-    # Dispatches come from the Worker (GITHUB_TOKEN) or the Shepherd app. A run-on-safe event names its
-    # run, which refresh verifies again through the API. The schedule only fills gaps.
+    # Dispatches come from the Worker (GITHUB_TOKEN) or the Shepherd app. A run event names its run, which
+    # refresh verifies again through the API. The schedule only fills gaps.
     if: >-
       github.ref == 'refs/heads/main' && (github.event_name == 'schedule' ||
       github.event_name == 'workflow_run' ||
@@ -35,10 +35,12 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
+      actions: read
       issues: read
     outputs:
       items: ${{ steps.items.outputs.items }}
       worker_run: ${{ steps.items.outputs.worker_run }}
+      request_run: ${{ steps.items.outputs.request_run }}
     steps:
       - id: items
         name: Choose the items to refresh
@@ -56,15 +58,36 @@ jobs:
             }
             if (context.eventName === "workflow_run") {
               const run = context.payload.workflow_run;
-              const match = /^campaign #([1-9][0-9]{0,9}) /.exec(run.display_title || "");
-              const trusted = match && run.event === "workflow_dispatch" && run.head_branch === "main" &&
-                run.path === ".github/workflows/run-on-safe.yml" &&
-                run.head_repository?.id === context.payload.repository.id;
-              if (!trusted) {
-                core.notice(`Run ${run.id} is not a dispatched campaign of main; nothing to refresh.`);
+              const ours = run.head_branch === "main" && run.head_repository?.id === context.payload.repository.id;
+              if (run.path === ".github/workflows/run-on-safe.yml") {
+                const match = /^campaign #([1-9][0-9]{0,9}) /.exec(run.display_title || "");
+                if (!ours || !match || run.event !== "workflow_dispatch") {
+                  core.notice(`Run ${run.id} is not a dispatched campaign of main; nothing to refresh.`);
+                  return core.setOutput("items", "[]");
+                }
+                core.setOutput("worker_run", String(run.id));
+                return core.setOutput("items", JSON.stringify([match[1]]));
+              }
+              // The Router starts on every comment; refresh only for a pass that took up a request, when it ends.
+              const prefix = {
+                ".github/workflows/shepherd.lock.yml": "shepherd",
+                ".github/workflows/optimize-kernels.lock.yml": "optimize-kernels",
+              }[run.path];
+              const match = new RegExp(`^${prefix} (?:pr )?([1-9][0-9]{0,9})(?: wake .*)?$`).exec(run.display_title || "");
+              if (!ours || !prefix || !match || context.payload.action !== "completed") {
                 return core.setOutput("items", "[]");
               }
-              core.setOutput("worker_run", String(run.id));
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+                ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
+              });
+              const agent = jobs.some(job => job.name === "agent" && job.conclusion && job.conclusion !== "skipped");
+              const planning = jobs.some(job => (job.steps || []).some(step =>
+                step.name === "Show the request as planning" && step.conclusion === "success"));
+              if (!agent && !planning) {
+                core.notice(`Run ${run.id} took up no request; nothing to refresh.`);
+                return core.setOutput("items", "[]");
+              }
+              core.setOutput("request_run", String(run.id));
               return core.setOutput("items", JSON.stringify([match[1]]));
             }
             const running = await github.paginate(github.rest.issues.listForRepo, {
@@ -83,7 +106,9 @@ jobs:
     concurrency:
       group: shepherd-dashboard-${{ github.repository }}-${{ matrix.item }}
       cancel-in-progress: false
-    runs-on: aklr-shepherd
+    # Hosted runners start faster than the shared self-hosted pool. Refresh needs only the standard library,
+    # gh for artifact downloads and the GitHub API.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       actions: read
@@ -91,8 +116,6 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - name: Start from an empty workspace
-        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
@@ -101,19 +124,13 @@ jobs:
             harness/automations/shepherd/scripts
             harness/automations/shepherd/playbooks
             harness/automations/shepherd/workflows/shared
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - name: Install Python packages
-        run: python -m pip install pyyaml==6.0.3
-      - name: Check the GitHub CLI that downloads artifacts
-        run: gh --version
       - name: Rebuild the dashboard comment
         env:
           GH_TOKEN: ${{ github.token }}
           ITEM: ${{ matrix.item }}
           WORKER_RUN: ${{ needs.items.outputs.worker_run }}
+          REQUEST_RUN: ${{ needs.items.outputs.request_run }}
           PYTHONDONTWRITEBYTECODE: '1'
         run: >-
-          python -I harness/automations/shepherd/scripts/progress/refresh.py
-          --item "$ITEM" --author 'github-actions[bot]' --worker-run "$WORKER_RUN"
+          python3 -I harness/automations/shepherd/scripts/progress/refresh.py
+          --item "$ITEM" --author 'github-actions[bot]' --worker-run "$WORKER_RUN" --request-run "$REQUEST_RUN"

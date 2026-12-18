@@ -15,6 +15,8 @@ REQUEST_WORKFLOWS = {
     ".github/workflows/optimize-kernels.lock.yml": "optimize-kernels",
     ".github/workflows/shepherd.lock.yml": "shepherd",
 }
+AGENT_JOB = "agent"
+PLANNING_STEP = "Show the request as planning"
 UNSAFE_TEXT = re.compile(r"[^A-Za-z0-9._/:+=-]")
 TEXT_LIMIT = 120
 MAX_RUN_ROWS = 50
@@ -59,14 +61,42 @@ def is_request_run(run, item):
     )
 
 
-def is_planning_run(run, item):
+def is_item_pass(run, item):
+    """A Router or kernel playbook run titled for the item, from main of this repository."""
     titles = request_titles(run, item)
     title = run.get("display_title") or ""
+    head = run.get("head_repository") or {}
+    repository = run.get("repository") or {}
     return (
         titles is not None
-        and run.get("status") != "completed"
+        and run.get("head_branch") == "main"
+        and head.get("id") is not None
+        and head.get("id") == repository.get("id")
         and (title in (titles["pass"], titles["pr"]) or title.startswith(titles["wake"]))
     )
+
+
+def pass_received(jobs):
+    """Whether a pass took up a request: its agent started, or the Router is showing or showed it as planning.
+
+    An unrelated comment also starts the Router, which then skips both. The planning step runs before the
+    agent and asks for the first refresh, so it counts while running and once it succeeded.
+    """
+    jobs = [job for job in jobs if isinstance(job, dict)]
+    agent = any(
+        job.get("name") == AGENT_JOB
+        and job.get("status") in ("in_progress", "completed")
+        and job.get("conclusion") != "skipped"
+        for job in jobs
+    )
+    planning = any(
+        step.get("name") == PLANNING_STEP
+        and (step.get("status") == "in_progress" or step.get("conclusion") == "success")
+        for job in jobs
+        for step in job.get("steps") or []
+        if isinstance(step, dict)
+    )
+    return agent or planning
 
 
 def phase_events(artifacts, attempt):
@@ -84,7 +114,12 @@ def phase_events(artifacts, attempt):
         if not match or int(match[1]) != attempt or match[3] not in LIVE_PHASES:
             continue
         index, phase = int(match[2]), match[3]
-        event = {"index": index, "phase": phase, "sequence": LIVE_PHASES.index(phase), "at": artifact.get("created_at")}
+        event = {
+            "index": index,
+            "phase": phase,
+            "sequence": LIVE_PHASES.index(phase),
+            "at": artifact.get("created_at"),
+        }
         if index not in latest or event["sequence"] > latest[index]["sequence"]:
             latest[index] = event
     return latest
@@ -128,7 +163,9 @@ def target_state(slug, request, snapshot, records, phases):
     snapshot = snapshot or {}
     if slug in request.get("retired", []):
         return "Retired"
-    runs = [(int(run_id), record) for run_id, record in records.items() if slug in (record.get("slugs") or [])]
+    runs = [
+        (int(run_id), record) for run_id, record in records.items() if slug in (record.get("slugs") or [])
+    ]
     latest_id, latest = max(runs, key=lambda pair: pair[0], default=(None, None))
     if latest is not None and latest.get("status") != "completed":
         if not latest.get("pod_ready"):
@@ -144,7 +181,9 @@ def target_state(slug, request, snapshot, records, phases):
     if latest is not None:
         if not evidence:
             return "Unverified · no result artifact"
-        outcome = safe_text(evidence.get("ended") or evidence.get("failure") or evidence.get("stage") or "ended")
+        outcome = safe_text(
+            evidence.get("ended") or evidence.get("failure") or evidence.get("stage") or "ended"
+        )
         if slug in snapshot.get("resume", {}):
             return f"Paused · {outcome}, resumable"
         return f"Unverified · {outcome}"
@@ -202,13 +241,17 @@ def render_runs(runs, run_url):
     return lines
 
 
-def render(item, groups, planning, records, phases, run_url):
+def render(item, groups, passes, records, phases, run_url):
     """The whole comment body. It changes only when the evidence changes."""
     kind = "Pull request" if item["kind"] == "pull_request" else "Issue"
     lines = [MARKER, f"### Shepherd dashboard · {kind} #{int(item['number'])}", ""]
-    for run in sorted(planning, key=lambda run: run["id"]):
+    for run in sorted(passes["planning"], key=lambda run: run["id"]):
         lines.append(f"Shepherd is planning · [run {int(run['id'])}]({run_url(run['id'])})")
-    if planning:
+    last = passes["last"]
+    if last and not passes["planning"]:
+        conclusion = safe_text(last.get("conclusion") or "unknown")
+        lines.append(f"Last Shepherd pass · [run {int(last['id'])}]({run_url(last['id'])}) · {conclusion}")
+    if passes["planning"] or last:
         lines.append("")
     if not groups:
         lines += ["No campaign request or GPU run is recorded yet.", ""]
