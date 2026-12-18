@@ -154,10 +154,30 @@ def submit_workload(api_client, image, plan, run, expected_id, expected_user_id,
             f'[ "$left" -le {seconds} ] || left={seconds}\n'
             'exec sleep "$left"\n'
         )
-    body = {
+    body = build_workload_body(
+        image, plan, expected_id, workload_name, entry, f"run {run[0]} attempt {run[1]} of {WORKFLOW}"
+    )
+    owner = (api_client, config, expected_id, workload_name, plan["workspace"], expected_user_id)
+    try:
+        status, workload = api_client.request("POST", "/workloads", body, tolerated=(409,))
+    except SafeTransientError:
+        if adopt_existing_workload(*owner, missing_ok=True) is None:
+            raise
+        return expected_id
+    if status == 409:
+        return adopt_existing_workload(*owner, missing_ok=False)
+    answered = workload.get("workloadId") if isinstance(workload, dict) else None
+    if answered != expected_id:
+        raise SafeRequestError(f"SaFE answered the create of {expected_id} with {answered!r}")
+    return expected_id
+
+
+def build_workload_body(image, plan, expected_id, workload_name, entry, description):
+    sizes = plan["sizes"]
+    return {
         "workloadId": expected_id,
         "displayName": workload_name,
-        "description": f"run {run[0]} attempt {run[1]} of {WORKFLOW}",
+        "description": description,
         "workspaceId": plan["workspace"],
         "groupVersionKind": {"kind": WORKLOAD_KIND, "version": "v1"},
         "images": [image],
@@ -173,22 +193,9 @@ def submit_workload(api_client, image, plan, run, expected_id, expected_user_id,
                 "ephemeralStorage": f"{sizes['ephemeral_storage_gi']}Gi",
             }
         ],
-        "timeout": seconds,
+        "timeout": sizes["timeout_minutes"] * 60,
         "pendingTimeout": plan["pending"],
     }
-    owner = (api_client, config, expected_id, workload_name, plan["workspace"], expected_user_id)
-    try:
-        status, workload = api_client.request("POST", "/workloads", body, tolerated=(409,))
-    except SafeTransientError:
-        if adopt_existing_workload(*owner, missing_ok=True) is None:
-            raise
-        return expected_id
-    if status == 409:
-        return adopt_existing_workload(*owner, missing_ok=False)
-    answered = workload.get("workloadId") if isinstance(workload, dict) else None
-    if answered != expected_id:
-        raise SafeRequestError(f"SaFE answered the create of {expected_id} with {answered!r}")
-    return expected_id
 
 
 def write_outputs(output, workload_id, attempt):
