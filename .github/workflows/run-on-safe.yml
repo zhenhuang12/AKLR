@@ -127,7 +127,7 @@ jobs:
     permissions:
       contents: read
       issues: read
-      actions: write  # dispatch the dashboard after publishing campaign evidence
+      actions: read
     outputs:
       released: ${{ steps.delete.outcome == 'success' && steps.revoke.outcome == 'success' }}
     steps:
@@ -181,14 +181,6 @@ jobs:
           python3 -I harness/automations/shepherd/scripts/safe/workload.py provision
           --config harness/automations/shepherd/workflows/shared/safe-mcp.md --stack "${{ needs.check.outputs.main_sha && needs.check.outputs.main_sha != github.sha && 'campaign-base/stack.json' || 'stack.json' }}"
           | tee "$RUNNER_TEMP/launch.json"
-      - name: Preserve evidence of an unconfirmed submission
-        if: failure() && steps.launch.outcome == 'failure'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: safe-launch-failure-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/launch.json
-          if-no-files-found: ignore
-          retention-days: 30
       - name: Record SaFE workload metadata
         env:
           MAIN_SHA: ${{ needs.check.outputs.main_sha || github.sha }}
@@ -205,14 +197,6 @@ jobs:
           path: ${{ runner.temp }}/safe-workload/workload.json
           if-no-files-found: error
           retention-days: 30
-      - name: Report queued workload
-        if: inputs.task == 'optimize-and-deliver-kernels'
-        continue-on-error: true
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
-        with:
-          script: |
-            const refresh = require('./harness/automations/shepherd/scripts/progress/dispatch.cjs');
-            await refresh(github, context);
       - name: Wait for SaFE pod
         env:
           SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
@@ -270,17 +254,14 @@ jobs:
           script: |
             const dir = process.env.RUNNER_TEMP + '/progress';
             const fs = require('node:fs');
-            const refresh = require('./harness/automations/shepherd/scripts/progress/dispatch.cjs');
-            const report = () => refresh(github, context).catch(error => core.warning(`Dashboard refresh failed: ${error.message}`));
             async function publish(line) {
               const { default: artifacts } = await import(dir + '/node_modules/@actions/artifact/lib/artifact.js');
               const name = line.replace('phase-', 'phase-' + process.env.GITHUB_RUN_ATTEMPT + '-');
               const file = dir + '/' + name;
               fs.writeFileSync(file, name);
               await artifacts.uploadArtifact(name, [file], dir, {retentionDays: 1});
-              await report();
             }
-            const uploads = [report()];
+            const uploads = [];
             const stdline = line => {
               if (/^campaign-phase-\d+-[a-z]+$/.test(line)) {
                 uploads.push(publish(line).catch(e => core.warning(`Progress upload failed: ${e.message}`)));

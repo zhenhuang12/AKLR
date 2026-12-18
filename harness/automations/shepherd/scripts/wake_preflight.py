@@ -9,18 +9,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from github import api as github_api
 from github import run_on_safe
-from pr_maintenance import MAINTENANCE_MENTION_PATTERN
 
 RUNNING_LABEL = "shepherd:running"
-REQUEST_LABEL = "shepherd"
 ALLOWED_REPOSITORY_PERMISSIONS = ("admin", "write")
-RESUMING_WORKFLOWS = (("optimize-kernels.lock.yml", "optimize-kernels"), ("shepherd.lock.yml", "shepherd"))
+SHEPHERD_WORKFLOW_FILE = "shepherd.lock.yml"
 RESUMED_AGENT_JOB_NAME = "agent"
 DEDUPLICATION_WINDOW = timedelta(days=7)
-ISSUE_NUMBER_PATTERN = re.compile(r"[1-9][0-9]{0,9}")
-RUN_ID_PATTERN = re.compile(r"[1-9][0-9]{0,15}")
-ATTEMPT_PATTERN = re.compile(r"[1-9][0-9]{0,3}")
-CONTINUATION_INPUTS = ("running_issue", "recovery", "resume_run_id", "resume_attempt")
 
 
 class StaleWakeError(Exception):
@@ -96,27 +90,22 @@ def validate_source_run(wake):
     return run
 
 
-def build_resume_title(workflow_name, issue, wake):
-    return f"{workflow_name} {issue} wake {wake['run_id']}-{wake['attempt']}"
+def build_resume_title(issue, wake):
+    return f"shepherd {issue} wake {wake['run_id']}-{wake['attempt']}"
 
 
 def check_not_resumed(issue, wake):
-    for workflow_file, workflow_name in RESUMING_WORKFLOWS:
-        check_not_resumed_by(workflow_file, build_resume_title(workflow_name, issue, wake))
-
-
-def check_not_resumed_by(workflow_file, title):
     runs = github_api.fetch_items_created(
-        f"/actions/workflows/{workflow_file}/runs",
+        f"/actions/workflows/{SHEPHERD_WORKFLOW_FILE}/runs",
         "workflow_runs",
         datetime.now(timezone.utc) - DEDUPLICATION_WINDOW,
     )
     for earlier in runs:
-        if earlier.get("display_title") != title:
+        if earlier.get("display_title") != build_resume_title(issue, wake):
             continue
         run_id = str(earlier["id"])
         if earlier.get("status") != "completed":
-            raise StaleWakeError(f"run {run_id} of {workflow_file} is resuming the shepherd")
+            raise StaleWakeError(f"run {run_id} of {SHEPHERD_WORKFLOW_FILE} is resuming the shepherd")
         jobs = github_api.fetch_paginated_items(f"/actions/runs/{run_id}/jobs", "jobs", {"filter": "all"})[0]
         resumed = {
             job.get("run_attempt")
@@ -127,83 +116,8 @@ def check_not_resumed_by(workflow_file, title):
             attempt_run = github_api.get_github_json(f"/actions/runs/{run_id}/attempts/{int(attempt)}")
             if attempt_run.get("conclusion") == "success":
                 raise StaleWakeError(
-                    f"run {run_id} attempt {attempt} of {workflow_file} already resumed the shepherd"
+                    f"run {run_id} attempt {attempt} of {SHEPHERD_WORKFLOW_FILE} already resumed the shepherd"
                 )
-
-
-def require_match(pattern, value, name):
-    if not isinstance(value, str) or not pattern.fullmatch(value):
-        raise WakeRejectedError(f"{name} is {value!r}, not a whole number")
-    return value
-
-
-def classify_comment(event):
-    comment = event.get("comment") or {}
-    author = comment.get("user") or {}
-    issue = event.get("issue") or {}
-    mentioned = MAINTENANCE_MENTION_PATTERN.search(comment.get("body") or "")
-    if event.get("action") != "created" or not mentioned:
-        return {"route": "ignore", "why": "the comment does not call @aklr-shepherd"}
-    if author.get("type") != "User" or str(author.get("login", "")).endswith("[bot]"):
-        return {"route": "ignore", "why": "a bot's comment does not call the shepherd"}
-    if issue.get("pull_request"):
-        return {"route": "maintain"}
-    if issue.get("state") != "open":
-        return {"route": "ignore", "why": f"#{issue.get('number')} is closed"}
-    return {"route": "request", "issue": str(issue["number"]), "comment_id": str(comment["id"])}
-
-
-def classify_label(event):
-    issue = event.get("issue") or {}
-    labeled = event.get("action") == "labeled" and (event.get("label") or {}).get("name") == REQUEST_LABEL
-    if not labeled or issue.get("pull_request"):
-        return {"route": "ignore", "why": f"not the label {REQUEST_LABEL} on an issue"}
-    if issue.get("state") != "open":
-        return {"route": "ignore", "why": f"#{issue.get('number')} is closed"}
-    return {"route": "request", "issue": str(issue["number"])}
-
-
-def classify_dispatch(inputs):
-    given = {name: str(value) for name, value in inputs.items() if value not in (None, "", False, "false")}
-    continuation = [name for name in CONTINUATION_INPUTS if name in given]
-    requests = [name for name in ("pr", "item_number") if name in given]
-    if len(requests) > 1 or (requests and continuation):
-        raise WakeRejectedError("a run takes one of pr, item_number or running_issue")
-    if "pr" in given:
-        return {"route": "maintain"}
-    if "item_number" in given:
-        return {
-            "route": "request",
-            "issue": require_match(ISSUE_NUMBER_PATTERN, given["item_number"], "item_number"),
-        }
-    forward = {
-        "route": "forward",
-        "running_issue": "",
-        "recovery": "false",
-        "resume_run_id": "",
-        "resume_attempt": "",
-    }
-    if continuation:
-        forward["running_issue"] = require_match(
-            ISSUE_NUMBER_PATTERN, given.get("running_issue"), "running_issue"
-        )
-        forward["recovery"] = str("recovery" in given).lower()
-    if "resume_run_id" in given or "resume_attempt" in given:
-        forward["resume_run_id"] = require_match(RUN_ID_PATTERN, given.get("resume_run_id"), "resume_run_id")
-        forward["resume_attempt"] = require_match(
-            ATTEMPT_PATTERN, given.get("resume_attempt"), "resume_attempt"
-        )
-    return forward
-
-
-def classify_router_event(name, event):
-    if name == "issue_comment":
-        return classify_comment(event)
-    if name == "issues":
-        return classify_label(event)
-    if name == "workflow_dispatch":
-        return classify_dispatch(event.get("inputs") or {})
-    raise WakeRejectedError(f"the shepherd's router does not take a {name} event")
 
 
 def write_job_outputs(values):
@@ -232,36 +146,17 @@ def preflight(allowed_bots):
     return 0
 
 
-def route():
-    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    try:
-        decision = classify_router_event(os.environ["GITHUB_EVENT_NAME"], event)
-        if decision["route"] == "request":
-            comment = decision.get("comment_id")
-            decision["source"] = f"comment-{comment}" if comment else f"run-{os.environ['GITHUB_RUN_ID']}"
-    except WakeRejectedError as rejection:
-        print(f"refused: {rejection}")
-        write_job_outputs({"route": "ignore"})
-        return 1
-    print(json.dumps(decision))
-    write_job_outputs({key: value for key, value in decision.items() if key != "why"})
-    return 0
-
-
 def main(argv):
     parser = argparse.ArgumentParser(
         description=(
             "Decide, before any agent runs, whether the end of one run-on-safe run attempt "
-            "resumes the shepherd, and where the shepherd's router sends an event."
+            "resumes the shepherd."
         )
     )
     commands = parser.add_subparsers(dest="command", required=True)
     command = commands.add_parser("preflight")
     command.add_argument("--allowed-bot", action="append", required=True)
-    commands.add_parser("route")
     args = parser.parse_args(argv)
-    if args.command == "route":
-        return route()
     return preflight(set(args.allowed_bot))
 
 

@@ -4,7 +4,7 @@ The shepherd's playbook `ordinary-task`, the fallback route: it does anything a 
 repository that no other playbook does, a question about it, a review, a change to its code, its tests or
 its documents, and answers it, with a draft pull request for a change. The shepherd's agent reads this page
 when a request is routed here, and follows it for that request. A pass does the whole task, and the shepherd
-comes back when its owner labels the issue `shepherd` again or calls `@aklr-shepherd` in a comment.
+comes back to the request only when its owner labels the issue `shepherd` again.
 
 The issue's text is the task.
 
