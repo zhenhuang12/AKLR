@@ -1,10 +1,18 @@
 name: shepherd-wake
 
 run-name: &wake-name >-
-  shepherd-wake ${{ github.event.issue.number && format('close {0}', github.event.issue.number) ||
+  shepherd-wake ${{ inputs.source && format('route {0} {1}', inputs.item_number, inputs.source) ||
+  github.event.issue.number && format('close {0}', github.event.issue.number) ||
   format('{0}-{1} completed', github.event.workflow_run.id, github.event.workflow_run.run_attempt) }}
 
 on:
+  # gh-aw v1.4.8 injects an object-valued aw_context.issue_status when dispatching
+  # directly from an issue to a compiled workflow. Forward only scalar inputs.
+  workflow_dispatch:
+    inputs:
+      item_number: {type: string, required: true}
+      playbook: {type: choice, options: [optimize-and-deliver-kernels, ordinary-task], required: true}
+      source: {type: string, required: true}
   issues:
     types: [closed]
   workflow_run:
@@ -20,6 +28,54 @@ concurrency:
   queue: max
 
 jobs:
+  handoff:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.actor == 'aklr-shepherd[bot]'
+    runs-on: ubuntu-slim
+    environment:
+      name: shepherd
+      deployment: false
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - id: accept
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const {item_number, source, playbook} = context.payload.inputs;
+            if (!/^[1-9]\d{0,9}$/.test(item_number) || !/^(comment|run)-[1-9]\d{0,19}$/.test(source) ||
+                !["optimize-and-deliver-kernels", "ordinary-task"].includes(playbook)) {
+              return core.setFailed("Invalid Shepherd handoff");
+            }
+            const title = `shepherd-wake route ${item_number} ${source}`;
+            const pages = github.paginate.iterator(github.rest.actions.listWorkflowRuns, {
+              ...context.repo, workflow_id: "shepherd-wake.yml", branch: "main", event: "workflow_dispatch",
+              actor: "aklr-shepherd[bot]", status: "success", per_page: 100,
+              created: ">=" + new Date(Date.now() - 7 * 86400000).toISOString(),
+            });
+            for await (const {data} of pages) {
+              if (data.some(run => run.display_title === title)) return core.notice("Already handed off");
+            }
+            core.setOutput("accepted", "true");
+      - id: app
+        if: steps.accept.outputs.accepted == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
+        with:
+          client-id: ${{ vars.SHEPHERD_APP_ID }}
+          private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
+          permission-actions: write
+      - name: Start the selected playbook
+        if: steps.accept.outputs.accepted == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ISSUE: ${{ inputs.item_number }}
+          PLAYBOOK: ${{ inputs.playbook }}
+          SOURCE: ${{ inputs.source }}
+        run: |
+          gh workflow run optimize-kernels.lock.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f item_number="$ISSUE" -f playbook="$PLAYBOOK" -f requested=true -f source="$SOURCE"
   stop:
     if: github.event_name == 'issues' && contains(github.event.issue.labels.*.name, 'shepherd:running')
     runs-on: ubuntu-slim

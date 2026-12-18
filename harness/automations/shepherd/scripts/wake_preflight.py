@@ -172,14 +172,27 @@ def classify_dispatch(inputs):
     if "pr" in given:
         return {"route": "maintain"}
     if "item_number" in given:
-        return {"route": "request", "issue": require_match(ISSUE_NUMBER_PATTERN, given["item_number"], "item_number")}
-    forward = {"route": "forward", "running_issue": "", "recovery": "false", "resume_run_id": "", "resume_attempt": ""}
+        return {
+            "route": "request",
+            "issue": require_match(ISSUE_NUMBER_PATTERN, given["item_number"], "item_number"),
+        }
+    forward = {
+        "route": "forward",
+        "running_issue": "",
+        "recovery": "false",
+        "resume_run_id": "",
+        "resume_attempt": "",
+    }
     if continuation:
-        forward["running_issue"] = require_match(ISSUE_NUMBER_PATTERN, given.get("running_issue"), "running_issue")
+        forward["running_issue"] = require_match(
+            ISSUE_NUMBER_PATTERN, given.get("running_issue"), "running_issue"
+        )
         forward["recovery"] = str("recovery" in given).lower()
     if "resume_run_id" in given or "resume_attempt" in given:
         forward["resume_run_id"] = require_match(RUN_ID_PATTERN, given.get("resume_run_id"), "resume_run_id")
-        forward["resume_attempt"] = require_match(ATTEMPT_PATTERN, given.get("resume_attempt"), "resume_attempt")
+        forward["resume_attempt"] = require_match(
+            ATTEMPT_PATTERN, given.get("resume_attempt"), "resume_attempt"
+        )
     return forward
 
 
@@ -223,6 +236,9 @@ def route():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     try:
         decision = classify_router_event(os.environ["GITHUB_EVENT_NAME"], event)
+        if decision["route"] == "request":
+            comment = decision.get("comment_id")
+            decision["source"] = f"comment-{comment}" if comment else f"run-{os.environ['GITHUB_RUN_ID']}"
     except WakeRejectedError as rejection:
         print(f"refused: {rejection}")
         write_job_outputs({"route": "ignore"})
