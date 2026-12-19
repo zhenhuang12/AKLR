@@ -11,6 +11,10 @@ STEP_STATUSES = (*WAITING_JOB_STATUSES, "in_progress", "completed")
 CAMPAIGN_TITLE_PATTERN = re.compile(r"campaign #([1-9][0-9]{0,9}) (\S+)(?: x([1-9]))?")
 RUN_ID_PATTERN = re.compile(r"[1-9][0-9]{0,19}")
 RUN_ATTEMPT_PATTERN = re.compile(r"[1-9][0-9]{0,9}")
+NODE_GPUS = 8
+NODE_JOB_PATTERN = re.compile(r"gpu-(0|[1-9][0-9]{0,3})")
+# A gpu-<shard> job starts on a CPU runner. Its GPUs are ready once this step succeeds.
+GPU_READY_STEP_NAME = "Verify ROCm devices"
 
 
 class RunStateError(RuntimeError):
@@ -47,6 +51,8 @@ def rejected_before_launch(jobs, attempt):
         for job in jobs
         if job.get("run_attempt") == attempt and job.get("conclusion") != "skipped"
     }
+    if any(NODE_JOB_PATTERN.fullmatch(name) for name in ran):
+        return False
     job = ran.get("execute") or ran.get("check")
     if not job or job.get("conclusion") not in ("failure", "cancelled") or "provision" in ran:
         return False

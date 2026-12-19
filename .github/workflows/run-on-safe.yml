@@ -2,7 +2,7 @@ name: run-on-safe
 
 run-name: >-
   ${{ inputs.task == 'book-verify' && 'Book GPU verification' ||
-  inputs.task == 'verify-runner' && 'Verify MI355X runner' ||
+  startsWith(inputs.task, 'verify-') && 'Verify MI355X runner' ||
   format('campaign #{0} {1}', inputs.issue, fromJSON(inputs.payload).targets[0]) }}
 
 on:
@@ -19,7 +19,7 @@ on:
       task:
         description: Submit checked kernel targets or verify one MI355X node.
         type: choice
-        options: [optimize-and-deliver-kernels, verify-runner]
+        options: [optimize-and-deliver-kernels, verify-runner, verify-campaign]
         required: true
       issue:
         description: Campaign issue number.
@@ -48,7 +48,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       ((github.event_name == 'workflow_dispatch' &&
-      (inputs.task == 'verify-runner' || (github.actor == 'aklr-shepherd[bot]' &&
+      (inputs.task == 'verify-runner' || inputs.task == 'verify-campaign' || (github.actor == 'aklr-shepherd[bot]' &&
       inputs.task == 'optimize-and-deliver-kernels' && inputs.issue && inputs.request_run_id && inputs.payload))) ||
       (inputs.task == 'book-verify' &&
       github.workflow_ref == format('{0}/.github/workflows/book-gpu-verify.yaml@refs/heads/main', github.repository)))
@@ -167,12 +167,12 @@ jobs:
           name: book-verify-results
           path: ${{ steps.node.outputs.temp }}/book-verify-results/
           if-no-files-found: ignore
-      - if: inputs.task == 'optimize-and-deliver-kernels'
+      - if: inputs.task == 'optimize-and-deliver-kernels' || inputs.task == 'verify-campaign'
         uses: ./harness/automations/shepherd/actions/stage-campaign
         with:
           temp: ${{ steps.node.outputs.temp }}
       - name: Run checked campaigns
-        if: inputs.task == 'optimize-and-deliver-kernels'
+        if: inputs.task == 'optimize-and-deliver-kernels' || inputs.task == 'verify-campaign'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           SHEPHERD_CHECKPOINT_KEY: ${{ secrets.SHEPHERD_CHECKPOINT_KEY }}
@@ -180,8 +180,11 @@ jobs:
           ANTHROPIC_BASE_URL: ${{ vars.SHEPHERD_LLM_BASE_URL }}
         with:
           script: |
-            const launch = require('./harness/automations/shepherd/scripts/progress/launch.cjs');
-            await launch(core, exec);
+            // Replace the credential-bearing action process before launching any targets.
+            const python = require('node:child_process').execFileSync('which', ['python3']).toString().trim();
+            const args = [python, '-I', process.env.CAMPAIGN_DIR + '/execute.py', '--shard', process.env.SHARD];
+            if (context.payload.inputs.task === 'verify-campaign') args.push('--probe');
+            process.execve(python, args, { ...process.env, PROGRESS_NODE: process.execPath });
       - name: Upload shard results
         if: always() && inputs.task == 'optimize-and-deliver-kernels' && steps.node.outputs.temp
         uses: *upload
