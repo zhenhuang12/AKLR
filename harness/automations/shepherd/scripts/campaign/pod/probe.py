@@ -51,7 +51,17 @@ def count_gpus():
 def ask_model():
     base_url = os.environ.get("ANTHROPIC_BASE_URL", "")
     token = os.environ.get("ANTHROPIC_API_KEY", "")
-    request = urllib.request.Request(f"{base_url.rstrip('/')}/v1/models", headers={"x-api-key": token})
+    body = {"model": os.environ["MODEL"], "messages": [{"role": "user", "content": "Reply OK"}], "max_tokens": 1}
+    request = urllib.request.Request(
+        f"{base_url.rstrip('/')}/v1/messages",
+        data=json.dumps(body).encode(),
+        headers={
+            "x-api-key": token,
+            "Ocp-Apim-Subscription-Key": token,
+            "Content-Type": "application/json",
+            "anthropic-version": "2023-06-01",
+        },
+    )
     try:
         with urllib.request.urlopen(request, timeout=MODEL_SECONDS) as response:
             return response.status, False, None

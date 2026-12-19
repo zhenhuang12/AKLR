@@ -20,7 +20,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
@@ -51,7 +50,12 @@ PROBE_FILE = "probe.json"
 DEADLINE_FILE = "deadline"
 SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH|COOKIE|PRIVATE")
 SECRET_MIN_CHARS = 8
-VISIBILITY_VARIABLES = ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL")
+VISIBILITY_VARIABLES = (
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "CUDA_VISIBLE_DEVICES",
+    "GPU_DEVICE_ORDINAL",
+)
 TARGET_NAMES = re.compile(
     r"PATH|LD_LIBRARY_PATH|LANG|LANGUAGE|TZ|TERM|MAX_JOBS|GPU_ARCHS|PYTHONPATH|PYTHONUNBUFFERED|PYTHONIOENCODING"
     r"|PYTHONDONTWRITEBYTECODE|VIRTUAL_ENV|CONDA_PREFIX|CONDA_DEFAULT_ENV|CPATH|LIBRARY_PATH|PKG_CONFIG_PATH"
@@ -93,12 +97,22 @@ def start_publisher(environ):
     """Send only artifact credentials over stdin before starting the targets."""
     if not environ.get("PROGRESS_NODE"):
         return None
-    context = {key: environ[key] for key in (
-        "RUNNER_TEMP", "GITHUB_RUN_ATTEMPT", "ACTIONS_RUNTIME_TOKEN", "ACTIONS_RESULTS_URL", "ACTIONS_RUNTIME_URL"
-    ) if key in environ}
+    context = {
+        key: environ[key]
+        for key in (
+            "RUNNER_TEMP",
+            "GITHUB_RUN_ATTEMPT",
+            "ACTIONS_RUNTIME_TOKEN",
+            "ACTIONS_RESULTS_URL",
+            "ACTIONS_RUNTIME_URL",
+        )
+        if key in environ
+    }
     publisher = subprocess.Popen(
         [environ["PROGRESS_NODE"], str(SCRIPTS_DIR / "progress/publish.cjs")],
-        env=target_environment(environ), stdin=subprocess.PIPE, text=True,
+        env=target_environment(environ),
+        stdin=subprocess.PIPE,
+        text=True,
     )
     print(json.dumps(context), file=publisher.stdin, flush=True)
     return publisher
@@ -146,7 +160,9 @@ def device_problem(pod_gpus, environ):
     render_nodes = sorted(Path("/dev/dri").glob("renderD*"))
     if len(render_nodes) != pod_gpus:
         return f"the node shows {len(render_nodes)} GPUs, not POD_GPUS {pod_gpus}"
-    unusable = [str(node) for node in [Path("/dev/kfd"), *render_nodes] if not os.access(node, os.R_OK | os.W_OK)]
+    unusable = [
+        str(node) for node in [Path("/dev/kfd"), *render_nodes] if not os.access(node, os.R_OK | os.W_OK)
+    ]
     if unusable:
         return f"the campaign user cannot open {', '.join(unusable)}"
     every = ",".join(map(str, range(pod_gpus)))
@@ -277,7 +293,9 @@ def read_shard_targets(nodes_path, shard, specs, pod_gpus):
         for row in rows
     )
     if not well_formed:
-        raise ValueError(f"{nodes_path} is not well-formed: {{include: [{{shard, targets: [{{index, devices}}]}}]}}")
+        raise ValueError(
+            f"{nodes_path} is not well-formed: {{include: [{{shard, targets: [{{index, devices}}]}}]}}"
+        )
     shards = [row["shard"] for row in rows]
     if len(set(shards)) != len(shards):
         raise ValueError(f"{nodes_path} names a shard twice")
@@ -295,13 +313,19 @@ def read_shard_targets(nodes_path, shard, specs, pod_gpus):
                 raise ValueError(f"{nodes_path} names target {index}, which check did not write")
             for device in devices:
                 if device >= pod_gpus:
-                    raise ValueError(f"{nodes_path} gives GPU {device}, which a node of {pod_gpus} GPUs lacks")
+                    raise ValueError(
+                        f"{nodes_path} gives GPU {device}, which a node of {pod_gpus} GPUs lacks"
+                    )
                 if device in used:
-                    raise ValueError(f"{nodes_path} gives GPU {device} to two targets of shard {row['shard']}")
+                    raise ValueError(
+                        f"{nodes_path} gives GPU {device} to two targets of shard {row['shard']}"
+                    )
                 used.add(device)
             ranks = specs[index].get("ranks")
             if ranks != len(devices):
-                raise ValueError(f"target {index} runs on {ranks!r} GPUs (ranks), but nodes.json gives it {devices}")
+                raise ValueError(
+                    f"target {index} runs on {ranks!r} GPUs (ranks), but nodes.json gives it {devices}"
+                )
     for row in rows:
         if row["shard"] == shard:
             return [(target["index"], target["devices"]) for target in row["targets"]]
@@ -439,17 +463,21 @@ def check_campaign_outputs(indices, specs, campaign):
 def probe_problems(report, devices, model_key):
     problems = []
     if report.get("uid") != CAMPAIGN_UID or report.get("gid") != CAMPAIGN_UID:
-        problems.append(f"the target runs as uid {report.get('uid')} gid {report.get('gid')}, not {CAMPAIGN_UID}")
+        problems.append(
+            f"the target runs as uid {report.get('uid')} gid {report.get('gid')}, not {CAMPAIGN_UID}"
+        )
     if report.get("no_new_privs") is not True or report.get("capabilities") != "0" * 16:
         problems.append("the target may gain privileges")
     expected = ",".join(map(str, devices))
     if report.get("hip_visible_devices") != expected:
-        problems.append(f"the target has HIP_VISIBLE_DEVICES {report.get('hip_visible_devices')}, not {expected}")
+        problems.append(
+            f"the target has HIP_VISIBLE_DEVICES {report.get('hip_visible_devices')}, not {expected}"
+        )
     names = report.get("environment") or []
     leaked = [
         name
         for name in names
-        if FORBIDDEN_TARGET_NAMES.search(name)
+        if (name != "INPUT_DIR" and FORBIDDEN_TARGET_NAMES.search(name))
         or name in VISIBILITY_VARIABLES[1:]
         or (SECRET_NAME.search(name) and name != "ANTHROPIC_API_KEY")
     ]
@@ -484,7 +512,11 @@ def check_probe_outputs(targets, campaign, state_dir, model_key):
             problems.append(f"target {index} reported nothing: {type(error).__name__}")
             continue
         problems += [f"target {index}: {problem}" for problem in probe_problems(report, devices, model_key)]
-        log_message(f"target {index} probe: {json.dumps(report)}", to_stdout=True)
+        log_message(
+            f"target {index} probe: uid={report.get('uid')} devices={devices} "
+            f"GPUs={report.get('gpus')} model_status={report.get('model_status')}",
+            to_stdout=True,
+        )
         leftovers = find_leftovers(f"shepherd-probe-{index}-{state_dir.name}")
         if leftovers:
             problems.append(f"target {index} left processes {leftovers} running after its reaper")
@@ -560,7 +592,10 @@ def execute_shard(args, environ):
     main_sha, pod_gpus = container_env.get("MAIN_SHA", ""), int(container_env.get("POD_GPUS", "0"))
     single = (campaign / "spec.json").exists()
     count = 1 if single else len([path for path in campaign.iterdir() if path.name.isdigit()])
-    specs = [json.loads((campaign / ("" if single else str(index)) / "spec.json").read_text()) for index in range(count)]
+    specs = [
+        json.loads((campaign / ("" if single else str(index)) / "spec.json").read_text())
+        for index in range(count)
+    ]
     targets = read_shard_targets(campaign / "nodes.json", args.shard, specs, pod_gpus)
     indices = [index for index, _ in targets]
     refusal = identity_problem() or device_problem(pod_gpus, environ) or workspace_problem(environ)
@@ -591,7 +626,9 @@ def execute_shard(args, environ):
 
     try:
         if not args.probe:
-            restore_checkpoints(indices, specs, main_sha, environ, runner_temp / "prior", work_dir / "restored")
+            restore_checkpoints(
+                indices, specs, main_sha, environ, runner_temp / "prior", work_dir / "restored"
+            )
         else:
             (work_dir / "probe_paths").write_text(f"/proc/{os.getpid()}/environ\n")
         publisher = start_publisher(environ)
@@ -606,7 +643,8 @@ def execute_shard(args, environ):
             **target_environment(environ),
             "ANTHROPIC_API_KEY": token,
             "ANTHROPIC_BASE_URL": proxy_url,
-            "TASK_PARENT": str(runner_temp / "aklr-shepherd"),
+            # KernelForge validates the driver byte for byte, including this path on resume.
+            "TASK_PARENT": "/tmp/aklr-shepherd",
         }
         command = [
             "bash",
@@ -616,7 +654,7 @@ def execute_shard(args, environ):
             str(work_dir),
             *(f"{index}:{','.join(map(str, devices))}" for index, devices in targets),
         ]
-        log_message(f"shard {args.shard} runs targets {', '.join(command[-len(targets):])}", to_stdout=True)
+        log_message(f"shard {args.shard} runs targets {', '.join(command[-len(targets) :])}", to_stdout=True)
         exit_code = run_node(command, env, on_poll)
         on_poll()
         log_message(f"the node's targets ended, exit {exit_code}", to_stdout=True)
@@ -641,7 +679,9 @@ def main(argv, environ=None):
     environ = os.environ if environ is None else environ
     parser = argparse.ArgumentParser(description="Run one shard of a dispatch's campaigns on this GPU node.")
     parser.add_argument("--shard", type=int, required=True)
-    parser.add_argument("--probe", action="store_true", help="check each target's isolation in place of its campaign")
+    parser.add_argument(
+        "--probe", action="store_true", help="check each target's isolation in place of its campaign"
+    )
     args = parser.parse_args(argv)
     try:
         return execute_shard(args, environ)

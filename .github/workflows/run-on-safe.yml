@@ -190,7 +190,11 @@ jobs:
           from pathlib import Path
           sys.path.insert(0, str(Path(os.environ["CAMPAIGN_DIR"]).resolve().parent))
           from campaign.nodes import pack
+          from campaign.config import DEFAULT_MODEL
 
+          import tempfile
+          with tempfile.TemporaryDirectory(dir="/tmp", prefix="shepherd-checkpoint-"):
+              print("Verified writable task root for existing KernelForge checkpoints")
           campaign = Path(os.environ["RUNNER_TEMP"]) / "campaign"
           ranks = [1, 2]
           for index, width in enumerate(ranks):
@@ -198,7 +202,7 @@ jobs:
               folder.mkdir(parents=True)
               (folder / "spec.json").write_text(json.dumps({"id": f"probe-{index}", "ranks": width}))
           (campaign / "nodes.json").write_text(json.dumps(pack(ranks)))
-          (campaign / "container.env").write_text("POD_GPUS=8\nTIMEOUT_MINUTES=10\n")
+          (campaign / "container.env").write_text(f"POD_GPUS=8\nTIMEOUT_MINUTES=10\nMODEL={DEFAULT_MODEL}\n")
           PY
       - name: Download checked campaign
         if: inputs.task == 'optimize-and-deliver-kernels'
