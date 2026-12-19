@@ -1,15 +1,11 @@
 name: Stage kernel campaigns
 description: Restore checked specs and encrypted state, then recheck the request.
-inputs:
-  temp:
-    description: The container's RUNNER_TEMP path.
-    required: true
 runs:
   using: composite
   steps:
     - name: Install checkpoint encryption
       shell: bash
-      run: python3 -m pip install cryptography==45.0.7
+      run: python -m pip install cryptography==45.0.7
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
       continue-on-error: true
       with:
@@ -19,43 +15,20 @@ runs:
       shell: bash
       continue-on-error: true
       run: timeout 90s npm install --prefix "$RUNNER_TEMP/progress" --ignore-scripts --no-audit --no-fund @actions/artifact@6.3.1
-    - name: Stage the fixed two-target runner probe
-      if: github.event.inputs.task == 'verify-campaign'
-      shell: bash
-      run: |
-        python3 -I - <<'PY'
-        import json
-        import os
-        import sys
-        from pathlib import Path
-        sys.path.insert(0, str(Path(os.environ["CAMPAIGN_DIR"]).resolve().parent))
-        from campaign.nodes import pack
-
-        campaign = Path(os.environ["RUNNER_TEMP"]) / "campaign"
-        ranks = [1, 2]
-        for index, width in enumerate(ranks):
-            folder = campaign / str(index)
-            folder.mkdir(parents=True)
-            (folder / "spec.json").write_text(json.dumps({"id": f"probe-{index}", "ranks": width}))
-        (campaign / "nodes.json").write_text(json.dumps(pack(ranks)))
-        (campaign / "container.env").write_text("POD_GPUS=8\nTIMEOUT_MINUTES=10\n")
-        PY
     - name: Download checked campaign
-      if: github.event.inputs.task == 'optimize-and-deliver-kernels'
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
       with:
         name: campaign-input-${{ github.run_attempt }}
-        path: ${{ inputs.temp }}/campaign
+        path: ${{ runner.temp }}/campaign
     - name: Download the encrypted KernelForge checkpoint
-      if: github.event.inputs.task == 'optimize-and-deliver-kernels' && github.event.inputs.payload && fromJSON(github.event.inputs.payload).resume.run_id
+      if: github.event.inputs.payload && fromJSON(github.event.inputs.payload).resume.run_id
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
       with:
         github-token: ${{ github.token }}
         run-id: ${{ fromJSON(github.event.inputs.payload).resume.run_id }}
         name: campaign-checkpoint-${{ fromJSON(github.event.inputs.payload).resume.attempt }}
-        path: ${{ inputs.temp }}/prior
+        path: ${{ runner.temp }}/prior
     - name: Recheck the issue after waiting for a runner
-      if: github.event.inputs.task == 'optimize-and-deliver-kernels'
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
       env:
         ISSUE: ${{ github.event.inputs.issue }}

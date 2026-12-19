@@ -9,17 +9,6 @@ PR_SET_CHILD_SUBREAPER = 36
 UNVERIFIED_EXIT = 125
 TEARDOWN_SECONDS = 30
 CHILDREN = "/proc/thread-self/children"
-STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-
-
-class Stopped(Exception):
-    def __init__(self, signum):
-        super().__init__(signum)
-        self.signum = signum
-
-
-def stop(signum, frame):
-    raise Stopped(signum)
 
 
 def read_children():
@@ -52,17 +41,11 @@ def main(argv):
     if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0 or not os.path.exists(CHILDREN):
         print("reap.py: cannot adopt the command's processes; it is not run", file=sys.stderr)
         return UNVERIFIED_EXIT
-    for signum in STOP_SIGNALS:
-        signal.signal(signum, stop)
     try:
         code = subprocess.run(argv).returncode
-    except Stopped as stopped:
-        code = -stopped.signum
     except OSError as error:
         print(f"reap.py: cannot run {argv[0]}: {error.strerror}", file=sys.stderr)
         code = 127
-    for signum in STOP_SIGNALS:
-        signal.signal(signum, signal.SIG_IGN)
     if not tear_down():
         print("reap.py: the command's processes outlived the teardown", file=sys.stderr)
         return UNVERIFIED_EXIT

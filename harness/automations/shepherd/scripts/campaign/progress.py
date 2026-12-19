@@ -5,7 +5,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from campaign.nodes import MAX_NODES, NODE_GPUS, pack
 from campaign.pod.result import HARD_STOPS, TIME_PAUSES
 from campaign.runtime.campaign_io import (
     AFTER_LOOP_MINUTES,
@@ -30,7 +29,6 @@ OPTIONAL_FIELDS = {
     "gpu_minutes",
     "experiments",
     "campaigns_per_gpu",
-    "max_gpus",
     "loop_hours",
     "max_rounds",
     "roofline_target",
@@ -111,7 +109,6 @@ def read_status(request, now):
         "gpu_minutes": is_whole_number(request.get("gpu_minutes", 1), 1),
         "experiments": is_whole_number(request.get("experiments", 1), 1),
         "campaigns_per_gpu": is_whole_number(request.get("campaigns_per_gpu", 1), 1),
-        "max_gpus": is_whole_number(request.get("max_gpus", NODE_GPUS), NODE_GPUS),
         "loop_hours": type(loop_hours) in (int, float) and loop_hours >= MIN_LOOP_MINUTES / 60,
         "max_rounds": is_whole_number(request.get("max_rounds", 0), 0),
         "roofline_target": type(roofline_target) in (int, float) and 0 <= roofline_target <= 1,
@@ -147,22 +144,14 @@ def min_pod_minutes(count, *, started=False):
     return POD_AFTER_CAMPAIGN_MINUTES + install + count * MIN_CAMPAIGN_MINUTES
 
 
-# A target with less time left than this, or less than a whole node's GPU-minutes for it, is not dispatched.
+def max_campaigns_in_pod(pod_minutes):
+    """How many campaigns a pod of `pod_minutes` gives a loop each, and at least one."""
+    shared = (pod_minutes - POD_AFTER_CAMPAIGN_MINUTES - INSTALL_MINUTES) // MIN_CAMPAIGN_MINUTES
+    return max(shared, 1)
+
+
+# A target with less time or GPU-minutes left than this is not dispatched: the check would refuse it.
 MIN_POD_MINUTES = min_pod_minutes(1)
-MIN_NODE_GPU_MINUTES = NODE_GPUS * MIN_POD_MINUTES
-
-
-def max_nodes(request):
-    """Whole nodes a request may hold at once: its max_gpus, within the runner scale set's."""
-    return min(request.get("max_gpus", MAX_NODES * NODE_GPUS) // NODE_GPUS, MAX_NODES)
-
-
-def held_nodes(slugs, ranks):
-    """Nodes an unfinished run holds as its check packed them, or every node when that is unknown."""
-    try:
-        return len(pack([ranks[slug] for slug in slugs or []])["include"])
-    except (KeyError, ValueError):
-        return MAX_NODES
 
 
 def point_set(points):
@@ -222,8 +211,6 @@ def calculate(status, index, issue, now):
     cap = status.get("max_rounds")
     gpu_minutes, deadline = status.get("gpu_minutes"), status.get("deadline")
     gpu_minutes_used = still_reserved = dispatched = 0
-    active_nodes = 0
-    ranks = {target["slug"]: target.get("gpus", 1) for target in status["targets"]}
     active_slugs = []
     blocked = set()
     resumes = {}
@@ -255,7 +242,6 @@ def calculate(status, index, issue, now):
             elif active_slugs is not None:
                 active_slugs += slugs
             still_reserved += max((reserved or 0) - used, 0)
-            active_nodes += held_nodes(slugs, ranks)
             continue
         if record.get("execution_skipped"):
             continue
@@ -268,9 +254,7 @@ def calculate(status, index, issue, now):
             if success or ran_pod or returned or uncertain or record.get("checkpoint_indices"):
                 complete = False
             continue
-        # A node run proves its source by the node plan it checked.
-        recorded = record.get("workload_id") or record.get("target_shards")
-        source = recorded and (not baseline or record.get("main_sha") == baseline)
+        source = record.get("workload_id") and (not baseline or record.get("main_sha") == baseline)
         for i, slug in enumerate(slugs):
             prefix = "" if len(slugs) == 1 else f"{i}/"
             evidence = record.get("results", {}).get(slug, {})
@@ -315,17 +299,17 @@ def calculate(status, index, issue, now):
         if target["slug"] not in (active_slugs or [])
         and (
             out_of_time
-            or target.get("gpus", 1) > NODE_GPUS
             or remaining_gpu_minutes is not None
-            and remaining_gpu_minutes < MIN_NODE_GPU_MINUTES
+            and remaining_gpu_minutes < target.get("gpus", 1) * MIN_POD_MINUTES
         )
     ]
+    smallest_pod = min((target.get("gpus", 1) for target in open_targets), default=1) * MIN_POD_MINUTES
     legacy_slots = None if "experiments" not in status else max(status["experiments"] - dispatched, 0)
     if not complete:
         state = "incomplete"
     elif out_of_time:
         state = "deadline"
-    elif legacy_slots == 0 or unspent is not None and unspent < MIN_NODE_GPU_MINUTES:
+    elif legacy_slots == 0 or unspent is not None and unspent < smallest_pod:
         state = "budget"
     else:
         state = "active"
@@ -336,8 +320,6 @@ def calculate(status, index, issue, now):
         "remaining_gpu_minutes": remaining_gpu_minutes,
         "active_slugs": active_slugs,
         "insufficient_slugs": insufficient_slugs,
-        "max_nodes": max_nodes(status),
-        "active_nodes": active_nodes,
     }
     blocked.difference_update(closed, active_slugs or [])
     if blocked:
