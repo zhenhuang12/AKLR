@@ -167,10 +167,64 @@ jobs:
           name: book-verify-results
           path: ${{ steps.node.outputs.temp }}/book-verify-results/
           if-no-files-found: ignore
-      - if: inputs.task == 'optimize-and-deliver-kernels' || inputs.task == 'verify-campaign'
-        uses: ./harness/automations/shepherd/actions/stage-campaign
+      - name: Install checkpoint encryption
+        if: inputs.task == 'optimize-and-deliver-kernels' || inputs.task == 'verify-campaign'
+        run: python3 -m pip install cryptography==45.0.7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: inputs.task == 'optimize-and-deliver-kernels' || inputs.task == 'verify-campaign'
+        continue-on-error: true
         with:
-          temp: ${{ steps.node.outputs.temp }}
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install the Actions artifact client for live progress
+        if: inputs.task == 'optimize-and-deliver-kernels' || inputs.task == 'verify-campaign'
+        continue-on-error: true
+        run: timeout 90s npm install --cache "$RUNNER_TEMP/npm-cache" --prefix "$RUNNER_TEMP/progress" --ignore-scripts --no-audit --no-fund @actions/artifact@6.3.1
+      - name: Stage the fixed two-target runner probe
+        if: inputs.task == 'verify-campaign'
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path(os.environ["CAMPAIGN_DIR"]).resolve().parent))
+          from campaign.nodes import pack
+
+          campaign = Path(os.environ["RUNNER_TEMP"]) / "campaign"
+          ranks = [1, 2]
+          for index, width in enumerate(ranks):
+              folder = campaign / str(index)
+              folder.mkdir(parents=True)
+              (folder / "spec.json").write_text(json.dumps({"id": f"probe-{index}", "ranks": width}))
+          (campaign / "nodes.json").write_text(json.dumps(pack(ranks)))
+          (campaign / "container.env").write_text("POD_GPUS=8\nTIMEOUT_MINUTES=10\n")
+          PY
+      - name: Download checked campaign
+        if: inputs.task == 'optimize-and-deliver-kernels'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: campaign-input-${{ github.run_attempt }}
+          path: ${{ steps.node.outputs.temp }}/campaign
+      - name: Download the encrypted KernelForge checkpoint
+        if: inputs.task == 'optimize-and-deliver-kernels' && inputs.payload && fromJSON(inputs.payload).resume.run_id
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ fromJSON(inputs.payload).resume.run_id }}
+          name: campaign-checkpoint-${{ fromJSON(inputs.payload).resume.attempt }}
+          path: ${{ steps.node.outputs.temp }}/prior
+      - name: Recheck the issue after waiting for a runner
+        if: inputs.task == 'optimize-and-deliver-kernels'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          ISSUE: ${{ inputs.issue }}
+        with:
+          script: |
+            const { data } = await github.rest.issues.get({ ...context.repo, issue_number: Number(process.env.ISSUE) });
+            if (data.state !== "open" || !data.labels.some(label => label.name === "shepherd:running")) {
+              core.setFailed("The request is no longer active.");
+            }
       - name: Run checked campaigns
         if: inputs.task == 'optimize-and-deliver-kernels' || inputs.task == 'verify-campaign'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
