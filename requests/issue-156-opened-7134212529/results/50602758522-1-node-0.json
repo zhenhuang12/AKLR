@@ -1,7 +1,7 @@
 {
  "final": false,
- "progress_version": 4,
- "published_at": "2026-12-20T08:37:49Z",
+ "progress_version": 5,
+ "published_at": "2026-12-20T08:38:11Z",
  "run": {
   "job": "node-0",
   "run_attempt": 1,
@@ -42,7 +42,18 @@
    "target": "demo-1"
   },
   {
-   "execution": "running",
+   "business": "met",
+   "evidence": [
+    {
+     "kind": "url",
+     "note": "no real measurement",
+     "ref": "demo://demo-2"
+    }
+   ],
+   "execution": "succeeded",
+   "metrics": {
+    "speedup": 1.143
+   },
    "stage": "measure",
    "target": "demo-2"
   },
