@@ -1,0 +1,95 @@
+name: Shepherd worker
+
+# The worker template, called by each scenario's worker workflow. It refuses an assignment the dispatch
+# gate did not dispatch, runs one job per logical node (resources.groups; one job on CPU), checks out
+# the baseline, gives the script its assignment and targets in SHEPHERD_ASSIGNMENT_FILE, and runs it
+# under run-with-progress. The framework is checked out apart, in .shepherd, at this workflow's commit.
+on:
+  workflow_call:
+    inputs:
+      tracker_id:
+        type: string
+        required: true
+      assignment_id:
+        type: string
+        required: true
+      command:
+        description: The worker script, run by bash in the baseline checkout
+        type: string
+        required: true
+      runs-on:
+        description: The run jobs' runner, as JSON (a label, or a list of labels)
+        type: string
+        default: '"ubuntu-latest"'
+      timeout-minutes:
+        type: number
+        default: 60
+      interval:
+        description: Seconds between snapshots that carry no key change
+        type: string
+        default: '60'
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      baseline: ${{ steps.plan.outputs.baseline }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      assignment: ${{ steps.plan.outputs.assignment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: harness/automations/shepherd
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --quiet -r harness/automations/shepherd/requirements.txt
+      - id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: harness/automations/shepherd/lib
+          TRACKER_ID: ${{ inputs.tracker_id }}
+          ASSIGNMENT_ID: ${{ inputs.assignment_id }}
+        run: python -m shepherd.worker --tracker-id "$TRACKER_ID" --assignment-id "$ASSIGNMENT_ID"
+
+  run:
+    needs: plan
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: write  # the state branch, and repository_dispatch to the dashboard
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.baseline }}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: .shepherd
+          sparse-checkout: harness/automations/shepherd
+      - name: Give the script its assignment
+        env:
+          ASSIGNMENT: ${{ needs.plan.outputs.assignment }}
+          JOB: ${{ matrix.job }}
+          TARGETS: ${{ toJSON(matrix.targets) }}
+        run: |
+          file="$RUNNER_TEMP/shepherd-assignment.json"
+          python3 -c 'import json, os, sys
+          json.dump({"assignment": json.loads(os.environ["ASSIGNMENT"]), "job": os.environ["JOB"],
+                     "targets": json.loads(os.environ["TARGETS"])}, open(sys.argv[1], "w"))' "$file"
+          echo "SHEPHERD_ASSIGNMENT_FILE=$file" >> "$GITHUB_ENV"
+      - uses: ./.shepherd/harness/automations/shepherd/actions/run-with-progress
+        with:
+          command: ${{ inputs.command }}
+          tracker-id: ${{ inputs.tracker_id }}
+          assignment-id: ${{ inputs.assignment_id }}
+          job: ${{ matrix.job }}
+          interval: ${{ inputs.interval }}

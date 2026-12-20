@@ -1,45 +1,25 @@
 name: Shepherd demo worker
 
-# The demo scenario's worker: fake targets reported through run-with-progress, to exercise the shepherd
-# framework end to end on CPU. It measures nothing.
+# The demo scenario's worker: fake targets reported through the worker template, to exercise the
+# shepherd framework end to end on CPU. It measures nothing. Started only by the dispatch gate.
 on:
   workflow_dispatch:
     inputs:
       tracker_id:
-        description: The request's tracker_id (issue-N-comment-ID, pr-N-..., repo-run-ID)
+        description: The request's tracker_id
         required: true
-      targets:
-        description: Fake targets per job
-        required: false
-        default: '4'
-      seconds:
-        description: Seconds per target
-        required: false
-        default: '20'
+      assignment_id:
+        description: The assignment the gate dispatched
+        required: true
 
 permissions:
-  contents: write  # the shepherd-state branch and repository_dispatch
+  contents: write  # the state branch, and repository_dispatch to the dashboard
 
 jobs:
   worker:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      matrix:
-        node: [node-0, node-1]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          sparse-checkout: harness/automations/shepherd
-      - uses: ./harness/automations/shepherd/actions/run-with-progress
-        with:
-          tracker-id: ${{ inputs.tracker_id }}
-          job: ${{ matrix.node }}
-          interval: '15'
-          command: >-
-            python3 harness/automations/shepherd/scenarios/demo/worker.py
-            --targets "$DEMO_TARGETS" --seconds "$DEMO_SECONDS" --seed "${{ strategy.job-index }}" --prefix "demo-${{ matrix.node }}"
-        env:
-          DEMO_TARGETS: ${{ inputs.targets }}
-          DEMO_SECONDS: ${{ inputs.seconds }}
+    uses: ./.github/workflows/shepherd-worker.yaml
+    with:
+      tracker_id: ${{ inputs.tracker_id }}
+      assignment_id: ${{ inputs.assignment_id }}
+      command: python3 .shepherd/harness/automations/shepherd/scenarios/demo/worker.py --seconds 20
+      interval: '15'

@@ -14,7 +14,8 @@
     "target": {
       "description": "A business object the request is about (a kernel, a model, a release), named as its domain names it.",
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "maxLength": 200
     },
     "evidence": {
       "description": "Where a fact can be checked, and the versions it was measured on.",

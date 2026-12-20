@@ -62,6 +62,10 @@ def checked(transport: Transport, method: str, path: str, body: dict | None = No
     return status, payload
 
 
+def _encode(document: dict) -> str:
+    return base64.b64encode((json.dumps(document, indent=1, sort_keys=True) + "\n").encode()).decode()
+
+
 def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "job"
 
@@ -84,9 +88,40 @@ class StateBranch:
     def put_document(self, tracker_id: str, name: str, document: dict) -> None:
         self._put(f"requests/{tracker_id}/{name}", document)
 
+    def get_document(self, tracker_id: str, name: str) -> dict | None:
+        """A document of the request, or None if it is not on the branch."""
+        path = f"requests/{tracker_id}/{name}"
+        status, payload = self.transport("GET", f"{self.repo}/contents/{path}?ref={self.branch}", None)
+        if status == 404:
+            return None
+        if status != 200:
+            raise GitHubError(f"GET contents/{path}: {status}")
+        return json.loads(base64.b64decode(payload["content"]))
+
+    def create_document(self, tracker_id: str, name: str, document: dict) -> bool:
+        """Write the document only if it is not there yet; False if it was. The Contents API refuses a
+        write without a sha to an existing file, so of two concurrent writers exactly one succeeds."""
+        self._ensure_branch()
+        path = f"requests/{tracker_id}/{name}"
+        body = {"message": f"shepherd: {path}", "content": _encode(document), "branch": self.branch}
+        status, payload = self.transport("PUT", f"{self.repo}/contents/{path}", body)
+        if status == 201:
+            return True
+        if status in (409, 422):
+            return False
+        raise GitHubError(f"PUT contents/{path}: {status} {payload}")
+
+    def delete_document(self, tracker_id: str, name: str) -> None:
+        path = f"requests/{tracker_id}/{name}"
+        status, existing = self.transport("GET", f"{self.repo}/contents/{path}?ref={self.branch}", None)
+        if status == 404:
+            return
+        body = {"message": f"shepherd: remove {path}", "sha": existing["sha"], "branch": self.branch}
+        checked(self.transport, "DELETE", f"{self.repo}/contents/{path}", body)
+
     def _put(self, path: str, document: dict, keep=lambda old: False) -> None:
         self._ensure_branch()
-        content = base64.b64encode((json.dumps(document, indent=1, sort_keys=True) + "\n").encode()).decode()
+        content = _encode(document)
         for _ in range(self.retries):
             status, existing = self.transport("GET", f"{self.repo}/contents/{path}?ref={self.branch}", None)
             body = {"message": f"shepherd: {path}", "content": content, "branch": self.branch}
@@ -150,7 +185,8 @@ class StateBranch:
         return sorted(found)
 
     def read_thread(self, thread: str) -> dict[str, dict]:
-        """Every request opened in ``thread``: ``{tracker_id: {"request": ..., "results": [...]}}``."""
+        """Every request opened in ``thread``: ``{tracker_id: {"request", "results", "rejected"}}``,
+        ``rejected`` mapping an assignment id to the preflight's reasons."""
         requests: dict[str, dict] = {}
         pattern = re.compile(rf"requests/({re.escape(thread)}-(?:comment|opened|run)-[0-9]+)/(.+)")
         for entry in self._tree():
@@ -158,9 +194,12 @@ class StateBranch:
             if not match:
                 continue
             tracker, rest = match.groups()
-            request = requests.setdefault(tracker, {"results": []})
+            request = requests.setdefault(tracker, {"results": [], "rejected": {}})
+            rejected = re.fullmatch(r"assignments/(.+)\.rejected\.json", rest)
             if rest.startswith("results/"):
                 request["results"].append(self._blob(entry["sha"]))
             elif rest == "request.json":
                 request["request"] = self._blob(entry["sha"])
+            elif rejected:
+                request["rejected"][rejected.group(1)] = self._blob(entry["sha"])["reasons"]
         return requests

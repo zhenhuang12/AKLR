@@ -35,6 +35,19 @@ SECRET_ENV = (
 EVENT = "shepherd-progress"
 
 
+def harden() -> None:
+    """Keep same-user processes, the worker script among them, from reading this process's environment
+    and memory (/proc/<pid>/environ, ptrace) on Linux. Not isolation: root, or sudo, still can."""
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE, 0
+            _log(f"PR_SET_DUMPABLE failed (errno {ctypes.get_errno()}); the environment stays readable")
+    except (OSError, AttributeError) as error:
+        _log(f"cannot harden this process: {error}")
+
+
 def _thread(tracker_id: str) -> str:
     return tracker_id.rsplit("-", 2)[0]
 
@@ -136,7 +149,10 @@ def main(argv: list[str] | None = None) -> int:
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("no command to run")
+    harden()
     token = os.environ.get("SHEPHERD_STATE_TOKEN") or os.environ["GITHUB_TOKEN"]
+    for name in SECRET_ENV:
+        os.environ.pop(name, None)
     repository = os.environ["GITHUB_REPOSITORY"]
     transport = state.github_transport(token)
     run_info = {

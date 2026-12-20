@@ -1,0 +1,45 @@
+name: Shepherd dispatch
+
+# The dispatch gate (L1), the only way a shepherd worker starts and the orchestrator's only dispatch
+# target. It runs the preflight on the assignment the orchestrator saved on the shepherd-state branch;
+# on a refusal it records the reasons, otherwise it dispatches the worker once, however often it is
+# called for the same assignment.
+on:
+  workflow_dispatch:
+    inputs:
+      tracker_id:
+        description: The request's tracker_id
+        required: true
+      assignment_id:
+        description: The saved assignment to dispatch
+        required: true
+
+permissions:
+  contents: write  # the state branch, and repository_dispatch to the dashboard
+  actions: write  # dispatching the worker
+
+concurrency:
+  group: shepherd-dispatch-${{ inputs.tracker_id }}-${{ inputs.assignment_id }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: harness/automations/shepherd
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --quiet -r harness/automations/shepherd/requirements.txt
+      - name: Preflight and dispatch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: harness/automations/shepherd/lib
+          SHEPHERD_WORKER_REF: ${{ github.ref_name }}
+          TRACKER_ID: ${{ inputs.tracker_id }}
+          ASSIGNMENT_ID: ${{ inputs.assignment_id }}
+        run: python -m shepherd.dispatch --tracker-id "$TRACKER_ID" --assignment-id "$ASSIGNMENT_ID"

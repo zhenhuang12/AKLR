@@ -9,20 +9,19 @@ import argparse
 import random
 import time
 
+from shepherd import assignment
 from shepherd.progress import ProgressReporter
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--targets", type=int, default=4)
     parser.add_argument("--seconds", type=float, default=20, help="per target")
     parser.add_argument("--fail", type=float, default=0.25, help="chance that a target fails")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--prefix", default="demo", help="names this job's targets apart from other jobs'")
     args = parser.parse_args()
     rng = random.Random(args.seed)
     reporter = ProgressReporter()
-    names = [f"{args.prefix}-{i}" for i in range(args.targets)]
+    names = assignment.load().targets
     reporter.stage("measure")
     for name in names:
         reporter.report(name, execution="running", stage="measure")

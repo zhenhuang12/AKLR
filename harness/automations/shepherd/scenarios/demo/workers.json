@@ -1,0 +1,7 @@
+{
+  "shepherd-demo-worker": {
+    "description": "Fake targets that take a while and sometimes fail; measures nothing.",
+    "scopes": ["state"],
+    "gpu": false
+  }
+}

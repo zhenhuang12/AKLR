@@ -19,6 +19,15 @@ from shepherd import state
 
 MARKER = "<!-- shepherd-dashboard -->"
 BOT = "github-actions[bot]"
+MAX_CELL = 120
+
+
+def cell(value: object) -> str:
+    """``value`` as inert inline code: a worker's text cannot mention, link, add HTML or break the table."""
+    text = " ".join(str(value).split()).replace("`", "'")
+    if len(text) > MAX_CELL:
+        text = text[: MAX_CELL - 1] + "…"
+    return "`" + text.replace("|", "\\|") + "`" if text else ""
 
 
 def _latest_per_job(results: list[dict]) -> list[dict]:
@@ -88,13 +97,16 @@ def render(thread: str, requests: dict[str, dict]) -> str | None:
             f" · met {c['met']} · interrupted {c['interrupted']}",
             "",
         ]
+        for assignment_id, reasons in sorted(requests[tracker].get("rejected", {}).items()):
+            lines.append(f"- assignment {cell(assignment_id)} refused by the preflight:")
+            lines += [f"  - {cell(reason)}" for reason in reasons]
         for result in latest:
             if result.get("stage"):
-                lines.append(f"- `{result['run'].get('job', '')}`: stage {result['stage']}")
+                lines.append(f"- {cell(result['run'].get('job', ''))}: stage {cell(result['stage'])}")
         if rows:
             lines += ["", "| Target | Execution | Goal | Stage | Job |", "| - | - | - | - | - |"]
             lines += [
-                f"| {r['target']} | {r['execution']} | {r['business']} | {r['stage']} | {r['job']} |"
+                f"| {cell(r['target'])} | {r['execution']} | {r['business']} | {cell(r['stage'])} | {cell(r['job'])} |"
                 for r in rows
             ]
         lines.append("")

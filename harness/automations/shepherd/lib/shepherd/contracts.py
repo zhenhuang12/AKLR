@@ -38,6 +38,18 @@ def tracker_id(*, thread: str, source: str, source_id: int) -> str:
     return f"{thread}-{source}-{source_id}"
 
 
+_TRACKER = re.compile(r"^(issue-[0-9]+|pr-[0-9]+|repo)-(comment|opened|run)-[0-9]+$")
+_ASSIGNMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def require_ids(tracker_id: str, assignment_id: str | None = None) -> None:
+    """Raise unless the ids have the contracts' forms; they become paths on the state branch."""
+    if not _TRACKER.match(tracker_id or ""):
+        raise ValueError(f"not a tracker_id: {tracker_id!r}")
+    if assignment_id is not None and (not _ASSIGNMENT.match(assignment_id) or ".." in assignment_id):
+        raise ValueError(f"not an assignment_id: {assignment_id!r}")
+
+
 @cache
 def _registry() -> Registry:
     resources = []
