@@ -1,12 +1,34 @@
 {
  "final": false,
- "progress_version": 1,
- "published_at": "2026-12-20T08:39:51Z",
+ "progress_version": 2,
+ "published_at": "2026-12-20T08:39:58Z",
  "run": {
   "job": "node-1",
   "run_attempt": 1,
   "run_id": 50603002209
  },
- "targets": [],
+ "stage": "measure",
+ "targets": [
+  {
+   "execution": "running",
+   "stage": "measure",
+   "target": "demo-0"
+  },
+  {
+   "execution": "running",
+   "stage": "measure",
+   "target": "demo-1"
+  },
+  {
+   "execution": "running",
+   "stage": "measure",
+   "target": "demo-2"
+  },
+  {
+   "execution": "running",
+   "stage": "measure",
+   "target": "demo-3"
+  }
+ ],
  "tracker_id": "issue-156-opened-7134212529"
 }
