@@ -1,0 +1,17 @@
+{
+ "scenario": "demo",
+ "source": {
+  "repository": "zhenhuang12/AKLR",
+  "requester": "zhenhuang12",
+  "thread": "issue-156"
+ },
+ "state": "running",
+ "targets": [
+  "t-0",
+  "t-1",
+  "t-2",
+  "t-3",
+  "t-4"
+ ],
+ "tracker_id": "issue-156-run-3"
+}
