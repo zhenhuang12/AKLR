@@ -1,0 +1,10 @@
+{
+ "at": "2026-12-20T09:17:08Z",
+ "gate_run": {
+  "run_attempt": 1,
+  "run_id": 50606526775
+ },
+ "reasons": [
+  "worker shepherd-kernel-worker is not declared in any scenario's workers.json"
+ ]
+}
