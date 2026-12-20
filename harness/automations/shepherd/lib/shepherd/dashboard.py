@@ -36,21 +36,24 @@ def _latest_per_job(results: list[dict]) -> list[dict]:
     return [latest[job] for job in sorted(latest)]
 
 
+def _rank(result: dict) -> tuple:
+    return result["run"]["run_id"], result["run"]["run_attempt"], result["progress_version"]
+
+
 def target_rows(results: list[dict]) -> list[dict]:
-    """One row per target, from the latest snapshot of each job of the request."""
-    rows = []
-    for result in _latest_per_job(results):
+    """One row per target, from the newest snapshot that reports it, so a retry of some targets keeps
+    the earlier results of the others."""
+    rows: dict[str, dict] = {}
+    for result in sorted(results, key=_rank):
         for target in result["targets"]:
-            rows.append(
-                {
-                    "target": target["target"],
-                    "execution": target["execution"],
-                    "business": target.get("business", ""),
-                    "job": result["run"].get("job", ""),
-                    "stage": target.get("stage", result.get("stage", "")),
-                }
-            )
-    return rows
+            rows[target["target"]] = {
+                "target": target["target"],
+                "execution": target["execution"],
+                "business": target.get("business", ""),
+                "job": result["run"].get("job", ""),
+                "stage": target.get("stage", result.get("stage", "")),
+            }
+    return sorted(rows.values(), key=lambda r: (r["job"], r["target"]))
 
 
 def counts(rows: list[dict]) -> dict:
