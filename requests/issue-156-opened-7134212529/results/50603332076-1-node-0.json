@@ -1,7 +1,7 @@
 {
- "final": false,
- "progress_version": 2,
- "published_at": "2026-12-20T08:43:34Z",
+ "final": true,
+ "progress_version": 3,
+ "published_at": "2026-12-20T08:44:09Z",
  "run": {
   "job": "node-0",
   "run_attempt": 1,
@@ -10,22 +10,36 @@
  "stage": "measure",
  "targets": [
   {
-   "execution": "running",
+   "business": "met",
+   "evidence": [
+    {
+     "kind": "url",
+     "note": "no real measurement",
+     "ref": "demo://demo-node-0-0"
+    }
+   ],
+   "execution": "succeeded",
+   "metrics": {
+    "speedup": 1.355
+   },
    "stage": "measure",
    "target": "demo-node-0-0"
   },
   {
-   "execution": "running",
+   "execution": "interrupted",
+   "failure_reason": "the worker script exited with code -2 before it finished",
    "stage": "measure",
    "target": "demo-node-0-1"
   },
   {
-   "execution": "running",
+   "execution": "interrupted",
+   "failure_reason": "the worker script exited with code -2 before it finished",
    "stage": "measure",
    "target": "demo-node-0-2"
   },
   {
-   "execution": "running",
+   "execution": "interrupted",
+   "failure_reason": "the worker script exited with code -2 before it finished",
    "stage": "measure",
    "target": "demo-node-0-3"
   }
