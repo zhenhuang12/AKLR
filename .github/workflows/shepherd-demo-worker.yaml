@@ -39,7 +39,7 @@ jobs:
           interval: '15'
           command: >-
             python3 harness/automations/shepherd/scenarios/demo/worker.py
-            --targets "$DEMO_TARGETS" --seconds "$DEMO_SECONDS" --seed "${{ strategy.job-index }}"
+            --targets "$DEMO_TARGETS" --seconds "$DEMO_SECONDS" --seed "${{ strategy.job-index }}" --prefix "demo-${{ matrix.node }}"
         env:
           DEMO_TARGETS: ${{ inputs.targets }}
           DEMO_SECONDS: ${{ inputs.seconds }}

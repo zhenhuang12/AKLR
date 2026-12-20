@@ -99,11 +99,15 @@ def run(
         env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
         env[progress.PROGRESS_FILE] = str(records)
         publisher = _Publisher(store, transport, repository, context, records, interval)
-        child = subprocess.Popen(command, env=env)
+        # A process group of its own, so a signal reaches the script even when a shell started it.
+        child = subprocess.Popen(command, env=env, start_new_session=True)
 
         def forward(signum, _frame):
             _log(f"signal {signum}: stopping the worker script")
-            child.send_signal(signum)
+            try:
+                os.killpg(child.pid, signum)
+            except ProcessLookupError:
+                pass
 
         previous = {s: signal.signal(s, forward) for s in (signal.SIGTERM, signal.SIGINT)}
         try:

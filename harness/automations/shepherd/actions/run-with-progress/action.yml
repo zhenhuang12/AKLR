@@ -48,4 +48,5 @@ runs:
       run: |
         args=(--tracker-id "$SHEPHERD_TRACKER_ID" --job "$SHEPHERD_JOB" --interval "$SHEPHERD_INTERVAL")
         if [ -n "$SHEPHERD_ASSIGNMENT_ID" ]; then args+=(--assignment-id "$SHEPHERD_ASSIGNMENT_ID"); fi
-        "$RUNNER_TEMP/shepherd-venv/bin/python" -m shepherd.run_with_progress "${args[@]}" -- bash -c "$SHEPHERD_COMMAND"
+        # exec: the runner signals this step's process on cancel, and the wrapper must be that process.
+        exec "$RUNNER_TEMP/shepherd-venv/bin/python" -m shepherd.run_with_progress "${args[@]}" -- bash -c "$SHEPHERD_COMMAND"

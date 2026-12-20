@@ -18,10 +18,11 @@ def main() -> None:
     parser.add_argument("--seconds", type=float, default=20, help="per target")
     parser.add_argument("--fail", type=float, default=0.25, help="chance that a target fails")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--prefix", default="demo", help="names this job's targets apart from other jobs'")
     args = parser.parse_args()
     rng = random.Random(args.seed)
     reporter = ProgressReporter()
-    names = [f"demo-{i}" for i in range(args.targets)]
+    names = [f"{args.prefix}-{i}" for i in range(args.targets)]
     reporter.stage("measure")
     for name in names:
         reporter.report(name, execution="running", stage="measure")
