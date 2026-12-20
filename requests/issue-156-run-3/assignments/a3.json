@@ -1,0 +1,17 @@
+{
+ "assignment_id": "a3",
+ "baseline": {
+  "sha": "c5dd2167c7f48cfafe5f77cc662ad6c56c85aa69"
+ },
+ "scope": {
+  "writes": [
+   "state"
+  ]
+ },
+ "stop_conditions": {},
+ "targets": [
+  "t-4"
+ ],
+ "tracker_id": "issue-156-run-3",
+ "worker": "shepherd-demo-worker"
+}
