@@ -1,0 +1,12 @@
+{
+ "final": false,
+ "progress_version": 1,
+ "published_at": "2026-12-20T08:37:08Z",
+ "run": {
+  "job": "node-1",
+  "run_attempt": 1,
+  "run_id": 50602758522
+ },
+ "targets": [],
+ "tracker_id": "issue-156-opened-7134212529"
+}
