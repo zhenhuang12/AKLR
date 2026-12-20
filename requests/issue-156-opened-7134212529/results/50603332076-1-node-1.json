@@ -1,7 +1,7 @@
 {
- "final": false,
- "progress_version": 3,
- "published_at": "2026-12-20T08:44:08Z",
+ "final": true,
+ "progress_version": 4,
+ "published_at": "2026-12-20T08:44:10Z",
  "run": {
   "job": "node-1",
   "run_attempt": 1,
@@ -16,17 +16,20 @@
    "target": "demo-node-1-0"
   },
   {
-   "execution": "running",
+   "execution": "interrupted",
+   "failure_reason": "the worker script exited with code -2 before it finished",
    "stage": "measure",
    "target": "demo-node-1-1"
   },
   {
-   "execution": "running",
+   "execution": "interrupted",
+   "failure_reason": "the worker script exited with code -2 before it finished",
    "stage": "measure",
    "target": "demo-node-1-2"
   },
   {
-   "execution": "running",
+   "execution": "interrupted",
+   "failure_reason": "the worker script exited with code -2 before it finished",
    "stage": "measure",
    "target": "demo-node-1-3"
   }
