@@ -1,7 +1,7 @@
 {
  "final": false,
- "progress_version": 2,
- "published_at": "2026-12-20T08:43:36Z",
+ "progress_version": 3,
+ "published_at": "2026-12-20T08:44:08Z",
  "run": {
   "job": "node-1",
   "run_attempt": 1,
@@ -10,7 +10,8 @@
  "stage": "measure",
  "targets": [
   {
-   "execution": "running",
+   "execution": "failed",
+   "failure_reason": "the demo drew a failure",
    "stage": "measure",
    "target": "demo-node-1-0"
   },
