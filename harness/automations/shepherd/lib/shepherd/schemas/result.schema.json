@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aklr.amd.com/shepherd/result.schema.json",
+  "title": "Result: what one run of a worker found, per target",
+  "type": "object",
+  "required": [
+    "tracker_id",
+    "run",
+    "progress_version",
+    "final",
+    "targets"
+  ],
+  "properties": {
+    "tracker_id": {
+      "$ref": "common.schema.json#/$defs/tracker_id"
+    },
+    "assignment_id": {
+      "type": "string"
+    },
+    "run": {
+      "type": "object",
+      "required": [
+        "run_id",
+        "run_attempt"
+      ],
+      "properties": {
+        "run_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "job": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "progress_version": {
+      "description": "Grows with every snapshot of one run attempt; a reader keeps the highest.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "final": {
+      "description": "The worker's script has finished; acceptance still checks the evidence.",
+      "type": "boolean"
+    },
+    "stage": {
+      "type": "string"
+    },
+    "published_at": {
+      "description": "When the wrapper published this snapshot (UTC, ISO 8601).",
+      "type": "string",
+      "format": "date-time"
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/target_result"
+      }
+    },
+    "domain": {
+      "$ref": "common.schema.json#/$defs/domain"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "target_result": {
+      "type": "object",
+      "required": [
+        "target",
+        "execution"
+      ],
+      "properties": {
+        "target": {
+          "$ref": "common.schema.json#/$defs/target"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "execution": {
+          "description": "Whether the work ran, apart from whether it met its goal.",
+          "enum": [
+            "running",
+            "succeeded",
+            "failed",
+            "interrupted",
+            "skipped"
+          ]
+        },
+        "business": {
+          "description": "Whether the goal was met: met needs evidence, unproven means the evidence is missing or doubtful.",
+          "enum": [
+            "met",
+            "not_met",
+            "unproven"
+          ]
+        },
+        "metrics": {
+          "type": "object"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/evidence"
+          }
+        },
+        "failure_reason": {
+          "type": "string"
+        },
+        "checkpoint": {
+          "$ref": "common.schema.json#/$defs/evidence"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "business"
+            ],
+            "properties": {
+              "business": {
+                "const": "met"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "evidence"
+            ],
+            "properties": {
+              "evidence": {
+                "minItems": 1
+              },
+              "execution": {
+                "const": "succeeded"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

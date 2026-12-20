@@ -1,0 +1,2 @@
+# The shepherd framework's runtime dependencies (harness/automations/shepherd/lib).
+jsonschema==4.26.0

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aklr.amd.com/shepherd/assignment.schema.json",
+  "title": "Assignment: one delegation of part of a request to a worker",
+  "type": "object",
+  "required": ["tracker_id", "assignment_id", "worker", "targets", "baseline", "scope", "stop_conditions"],
+  "properties": {
+    "tracker_id": {"$ref": "common.schema.json#/$defs/tracker_id"},
+    "assignment_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+    "worker": {"description": "The declared worker workflow, without .md.", "type": "string", "minLength": 1},
+    "targets": {
+      "type": "array",
+      "items": {"$ref": "common.schema.json#/$defs/target"},
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "baseline": {
+      "type": "object",
+      "required": ["sha"],
+      "properties": {"sha": {"type": "string", "minLength": 7}, "image": {"type": "string"}},
+      "additionalProperties": false
+    },
+    "scope": {"description": "What the worker may do and write.", "type": "object"},
+    "stop_conditions": {"type": "object"},
+    "resources": {"$ref": "common.schema.json#/$defs/resources"},
+    "domain": {"$ref": "common.schema.json#/$defs/domain"}
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,51 @@
+name: Shepherd run-with-progress
+description: >-
+  Run a worker script and publish its ProgressReporter records as Result snapshots on the
+  shepherd-state branch, then tell the dashboard. The script runs without the token, with the job's
+  own python3; a script that only reports needs nothing beyond the standard library. The job needs
+  contents write (state branch and repository_dispatch) and a checkout of this repository.
+inputs:
+  command:
+    description: The worker script's command line, run by bash.
+    required: true
+  tracker-id:
+    description: The request's tracker_id.
+    required: true
+  assignment-id:
+    description: The assignment this job carries out, if any.
+    required: false
+    default: ''
+  job:
+    description: Names this job's snapshot; set it per matrix entry.
+    required: false
+    default: ${{ github.job }}
+  interval:
+    description: Seconds between snapshots that carry no key change.
+    required: false
+    default: '60'
+  token:
+    description: Writes the state branch and sends repository_dispatch.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - name: Install the shepherd framework's dependencies
+      shell: bash
+      run: |
+        python3 -m venv "$RUNNER_TEMP/shepherd-venv"
+        "$RUNNER_TEMP/shepherd-venv/bin/python" -m pip install --quiet -r "$GITHUB_ACTION_PATH/../../requirements.txt"
+    - name: Run the worker script
+      shell: bash
+      env:
+        PYTHONPATH: ${{ github.action_path }}/../../lib
+        SHEPHERD_STATE_TOKEN: ${{ inputs.token }}
+        SHEPHERD_COMMAND: ${{ inputs.command }}
+        SHEPHERD_TRACKER_ID: ${{ inputs.tracker-id }}
+        SHEPHERD_ASSIGNMENT_ID: ${{ inputs.assignment-id }}
+        SHEPHERD_JOB: ${{ inputs.job }}
+        SHEPHERD_INTERVAL: ${{ inputs.interval }}
+      run: |
+        args=(--tracker-id "$SHEPHERD_TRACKER_ID" --job "$SHEPHERD_JOB" --interval "$SHEPHERD_INTERVAL")
+        if [ -n "$SHEPHERD_ASSIGNMENT_ID" ]; then args+=(--assignment-id "$SHEPHERD_ASSIGNMENT_ID"); fi
+        "$RUNNER_TEMP/shepherd-venv/bin/python" -m shepherd.run_with_progress "${args[@]}" -- bash -c "$SHEPHERD_COMMAND"

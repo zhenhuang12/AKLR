@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aklr.amd.com/shepherd/common.schema.json",
+  "title": "Definitions shared by the shepherd contracts",
+  "$defs": {
+    "tracker_id": {
+      "description": "Names one request for its whole life, across runs. Built from the thread and the event that opened it, so a repeated event yields the same id.",
+      "type": "string",
+      "pattern": "^(issue-[0-9]+|pr-[0-9]+|repo)-(comment|opened|run)-[0-9]+$"
+    },
+    "request_state": {
+      "enum": ["pending", "running", "awaiting_confirmation", "done", "stopped"]
+    },
+    "target": {
+      "description": "A business object the request is about (a kernel, a model, a release), named as its domain names it.",
+      "type": "string",
+      "minLength": 1
+    },
+    "evidence": {
+      "description": "Where a fact can be checked, and the versions it was measured on.",
+      "type": "object",
+      "required": ["kind", "ref"],
+      "properties": {
+        "kind": {"enum": ["artifact", "check", "pull_request", "release", "ledger", "comment", "url"]},
+        "ref": {"type": "string", "minLength": 1},
+        "sha": {"type": "string"},
+        "image": {"type": "string"},
+        "note": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "resources": {
+      "description": "What a GPU assignment needs; absent for CPU-only work.",
+      "type": "object",
+      "required": ["hardware", "nodes", "gpus_per_node", "image", "ranks"],
+      "properties": {
+        "hardware": {"type": "string", "minLength": 1},
+        "nodes": {"type": "integer", "minimum": 1},
+        "gpus_per_node": {"type": "integer", "minimum": 1},
+        "image": {"type": "string", "minLength": 1},
+        "ranks": {"type": "integer", "minimum": 1},
+        "groups": {
+          "description": "The targets each logical node runs.",
+          "type": "array",
+          "items": {"type": "array", "items": {"$ref": "#/$defs/target"}, "minItems": 1}
+        }
+      },
+      "additionalProperties": false
+    },
+    "domain": {
+      "description": "The scenario's own fields; their schema is the scenario's domain contract.",
+      "type": "object"
+    }
+  }
+}

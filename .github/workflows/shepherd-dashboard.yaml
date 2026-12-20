@@ -1,0 +1,48 @@
+name: Shepherd dashboard
+
+# Redraws the shepherd dashboard comment of a thread from the shepherd-state branch: when a worker
+# publishes a snapshot (repository_dispatch), on demand, and on a schedule that catches missed
+# notifications. Each refresh reads everything and rewrites the whole comment, so a refresh the
+# concurrency group drops loses nothing.
+on:
+  repository_dispatch:
+    types: [shepherd-progress]
+  workflow_dispatch:
+    inputs:
+      thread:
+        description: issue-N or pr-N; every thread on the state branch if empty
+        required: false
+        default: ''
+  schedule:
+    - cron: '17,47 * * * *'
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: shepherd-dashboard-${{ github.event.client_payload.thread || inputs.thread || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: harness/automations/shepherd
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --quiet -r harness/automations/shepherd/requirements.txt
+      - name: Redraw
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: harness/automations/shepherd/lib
+          THREAD: ${{ github.event.client_payload.thread || inputs.thread }}
+        run: |
+          if [ -n "$THREAD" ]; then python -m shepherd.dashboard --thread "$THREAD"
+          else python -m shepherd.dashboard; fi

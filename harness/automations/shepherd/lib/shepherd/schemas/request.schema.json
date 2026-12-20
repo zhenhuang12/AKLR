@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aklr.amd.com/shepherd/request.schema.json",
+  "title": "Request: what a maintainer asked for, kept by the orchestrator",
+  "type": "object",
+  "required": ["tracker_id", "scenario", "source", "state", "targets"],
+  "properties": {
+    "tracker_id": {"$ref": "common.schema.json#/$defs/tracker_id"},
+    "scenario": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+    "source": {
+      "type": "object",
+      "required": ["repository", "thread", "requester"],
+      "properties": {
+        "repository": {"type": "string", "pattern": "^[^/]+/[^/]+$"},
+        "thread": {"type": "string", "pattern": "^(issue-[0-9]+|pr-[0-9]+|repo)$"},
+        "requester": {"type": "string", "minLength": 1},
+        "url": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "state": {"$ref": "common.schema.json#/$defs/request_state"},
+    "targets": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/target"}, "uniqueItems": true},
+    "constraints": {"description": "Conditions that must not change between measurements.", "type": "object"},
+    "acceptance": {"description": "What counts as done.", "type": "object"},
+    "domain": {"$ref": "common.schema.json#/$defs/domain"}
+  },
+  "additionalProperties": false
+}
