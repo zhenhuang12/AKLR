@@ -7,28 +7,37 @@ name: kernel-campaign
 # wakes the shepherd when the run completes.
 
 run-name: >-
-  ${{ format('campaign #{0} {1}', inputs.issue, fromJSON(inputs.payload).targets[0]) }}
+  ${{ inputs.targets && format('Kernel campaign #{0}', inputs.issue || '0') || format('campaign #{0} {1}', inputs.issue, fromJSON(inputs.payload).targets[0]) }}
 
 on:
   workflow_dispatch:
     inputs:
       task:
         description: The playbook whose campaign the run does.
-        required: true
+        required: false
         type: choice
         options: [optimize-and-deliver-kernels]
       issue:
         description: The request's issue number.
-        required: true
+        required: false
         type: string
       request_run_id:
         description: The Shepherd run that recorded this request.
         type: string
-        required: true
+        required: false
       payload:
         description: JSON with the one target's slug and an optional model, e.g. {"targets":["blocks1"]}.
-        required: true
+        required: false
         type: string
+
+      targets:
+        description: 'Test Worker, JSON array e.g. [{"id":"a","ranks":2},{"id":"b","outcome":"interrupted"}]'
+        type: string
+        required: false
+      deliver:
+        description: Authorize a draft PR containing the simulation report on full success
+        type: string
+        default: 'false'
 
 permissions: {}
 
@@ -37,11 +46,12 @@ defaults:
     shell: bash
 
 env:
+  SCRIPTS: harness/automations/shepherd/scripts
   CAMPAIGN_DIR: harness/automations/shepherd/scripts/campaign
 
 jobs:
   check:
-    if: github.ref == 'refs/heads/main' && github.actor == 'aklr-shepherd[bot]'
+    if: inputs.targets == '' && inputs.issue != '' && inputs.request_run_id != '' && inputs.payload != '' && github.ref == 'refs/heads/main' && github.actor == 'aklr-shepherd[bot]'
     runs-on: aklr-shepherd-safe
     environment:
       name: shepherd
@@ -129,3 +139,127 @@ jobs:
           path: campaign-out/
           if-no-files-found: ignore
           retention-days: 30
+
+  plan:
+    if: inputs.targets != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      image: ${{ steps.plan.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          ISSUE: ${{ inputs.issue }}
+          TARGETS: ${{ inputs.targets }}
+          DELIVER: ${{ inputs.deliver }}
+        run: |
+          python3 "$SCRIPTS/kernel_worker.py" plan
+          image=$(jq -er '.aiter_image | select(test("^[a-zA-Z0-9./_:-]+@sha256:[0-9a-f]{64}$"))' stack.json)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const plan = JSON.parse(require('fs').readFileSync('plan.json'))
+            if (plan.deliver && context.actor.endsWith('[bot]')) core.setFailed('Delivery needs a maintainer dispatch')
+            if (plan.issue) {
+              const {data} = await github.rest.issues.get({...context.repo, issue_number: Number(plan.issue)})
+              if (data.state !== 'open') core.setFailed('Request closed')
+            }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: plan.json
+          if-no-files-found: error
+
+  worker:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: aklr-gpu-mi355x
+    container:
+      image: ${{ needs.plan.outputs.image }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - if: github.run_attempt != '1'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: kernel-${{ github.run_id }}-*-${{ matrix.group }}
+          path: artifacts
+      - name: Run the test Worker on disjoint devices
+        env:
+          GROUP_TARGETS: ${{ toJSON(matrix.targets) }}
+        run: python3 "$SCRIPTS/kernel_worker.py" run
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: kernel-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}
+          path: results/*.json
+          if-no-files-found: warn
+
+  report:
+    needs: [plan, worker]
+    if: "!cancelled() && needs.plan.result == 'success'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      deliver: ${{ steps.summary.outputs.deliver }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: '{plan,kernel}-${{ github.run_id }}-*'
+          path: artifacts
+      - id: summary
+        run: python3 "$SCRIPTS/kernel_report.py" summary --artifacts artifacts --report report.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: report.md
+          if-no-files-found: error
+      - if: steps.summary.outputs.complete != 'true'
+        run: exit 1
+
+  deliver:
+    needs: [report, worker]
+    if: needs.report.outputs.deliver == 'true' && inputs.deliver == 'true'
+    concurrency: kernel-report-${{ github.run_id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence
+      - id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
+        with:
+          client-id: ${{ vars.SHEPHERD_APP_ID }}
+          private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: await require('./.github/scripts/kernel-draft.cjs')({github, context, core})
