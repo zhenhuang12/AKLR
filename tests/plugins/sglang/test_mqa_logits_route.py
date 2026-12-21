@@ -127,3 +127,34 @@ def test_a_call_writing_into_the_callers_buffer_stays_on_aiter(op, arch):
     out = torch.empty(ROWS, KEYS)
     assert ROUTE(*inputs(), clean_logits=True, out=out) is FallbackReason.OUT_OF_CONTRACT
     assert not op.calls
+
+
+def test_key_pool_slices_reach_the_op_in_its_layout(op, arch):
+    """The key-pool path hands int64 window bounds and keys and scales cut out of a wider pool: the
+    op gets them int32, contiguous and 16-byte aligned, with the same values."""
+    q, kv, kv_scales, weights, cu_starts, cu_ends = inputs()
+    pool = torch.zeros(KEYS + 1, DIM + 4).to(FNUZ)
+    pool[1:, :DIM] = kv.float().to(FNUZ)
+    scales = torch.zeros(KEYS + 1, 2)
+    scales[1:, 0] = kv_scales
+    logits = ROUTE(
+        q, pool[1:, :DIM], scales[1:, :1], weights, cu_starts.long(), cu_ends.long(), clean_logits=True
+    )
+    (kwargs,) = op.calls
+    for name in ("q", "kv", "kv_scales", "weights", "cu_starts", "cu_ends"):
+        assert kwargs[name].is_contiguous() and kwargs[name].data_ptr() % 16 == 0, name
+    assert kwargs["cu_starts"].dtype == torch.int32 and kwargs["cu_ends"].dtype == torch.int32
+    assert kwargs["kv_scales"].shape == (KEYS,) and torch.equal(kwargs["kv_scales"], kv_scales)
+    assert torch.equal(kwargs["kv"].float(), kv.float())
+    assert logits[1, 10] == 1.0 and logits[1, 9] == float("-inf")
+
+
+def test_a_call_dispatch_finds_no_point_for_is_described_once(monkeypatch, arch, caplog):
+    stand_in = Op(FallbackReason.OUT_OF_CONTRACT)
+    monkeypatch.setattr(api, "fp8_mqa_logits", stand_in)
+    monkeypatch.setattr(api, "_described", False)
+    with caplog.at_level("WARNING"):
+        ROUTE(*inputs(), clean_logits=True)
+        ROUTE(*inputs(), clean_logits=True)
+    lines = [r for r in caplog.records if "out_of_contract" in r.getMessage()]
+    assert len(lines) == 1 and "cu_starts=(4,):torch.int32" in lines[0].getMessage()

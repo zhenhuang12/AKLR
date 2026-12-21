@@ -1,0 +1,168 @@
+{
+  "schema_version": 5,
+  "name": "sparse_mla_verify_fnuz_rope_dim0_n_heads16_kv_dim512_topk2051",
+  "contract_id": "sparse_mla_verify_fnuz@1.0",
+  "description": "sglang's DSA sparse MLA on one rank, kv_b_proj absorbed, as its speculative decoding's target_verify, draft_extend and draft decode steps run it through tilelang_sparse_fwd on gfx942: each head of each token attends the KV pool rows its top-k slots name (-1: none) with scores q . row * sm_scale over the whole row, q and the rows the float8_e4m3fnuz values sglang holds, unscaled; the output is the softmax-weighted sum of the rows' latent parts (a row less its last rope_dim values), 0 for a token that reads no row.",
+  "op_type": "sparse_mla_fnuz",
+  "axes": {
+    "n_tokens": {
+      "type": "var",
+      "description": "Tokens in this call, one query each."
+    },
+    "n_heads": {
+      "type": "const",
+      "value": 16,
+      "description": "Query heads on this rank."
+    },
+    "kv_dim": {
+      "type": "const",
+      "value": 512,
+      "description": "A query head and a KV row: the latent, then rope_dim RoPE values."
+    },
+    "topk": {
+      "type": "const",
+      "value": 2051,
+      "description": "Top-k entries per token."
+    },
+    "n_slots": {
+      "type": "var",
+      "description": "Rows of the KV pool."
+    },
+    "kv_lora_rank": {
+      "type": "const",
+      "value": 512,
+      "description": "The latent's width: a row's first part, and the output's."
+    }
+  },
+  "attrs": {
+    "native": "tilelang",
+    "rope_dim": 0
+  },
+  "inputs": {
+    "q": {
+      "shape": [
+        "n_tokens",
+        "n_heads",
+        "kv_dim"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Each token's query per head: q_nope times W_UK (the latent's basis), then the RoPE'd q_pe."
+    },
+    "kv_cache": {
+      "shape": [
+        "n_slots",
+        "kv_dim"
+      ],
+      "dtype": "float8_e4m3fnuz",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "This layer's KV pool: a row per slot, the latent then the RoPE part."
+    },
+    "topk_indices": {
+      "shape": [
+        "n_tokens",
+        "topk"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "int_range",
+        "lo": -1,
+        "hi": "n_slots - 1",
+        "distinct": false
+      },
+      "description": "The slots each token attends; -1: none."
+    },
+    "sm_scale": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "Multiplies every score."
+    }
+  },
+  "outputs": {
+    "output": {
+      "shape": [
+        "n_tokens",
+        "n_heads",
+        "kv_lora_rank"
+      ],
+      "dtype": "bfloat16",
+      "description": "Each head's output in the latent's basis: the rows' latent parts weighed by the softmax of their scores."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_tokens": 3894,
+        "n_slots": 8589056
+      },
+      "scalars": {
+        "sm_scale": 0.0625
+      },
+      "weight": 0.2692118226600985
+    },
+    {
+      "axes": {
+        "n_tokens": 7952,
+        "n_slots": 8589056
+      },
+      "scalars": {
+        "sm_scale": 0.0625
+      },
+      "weight": 0.06945812807881774
+    },
+    {
+      "axes": {
+        "n_tokens": 8129,
+        "n_slots": 8589056
+      },
+      "scalars": {
+        "sm_scale": 0.0625
+      },
+      "weight": 0.01625615763546798
+    },
+    {
+      "axes": {
+        "n_tokens": 8192,
+        "n_slots": 8589056
+      },
+      "scalars": {
+        "sm_scale": 0.0625
+      },
+      "weight": 0.6450738916256158
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "triton",
+    "targets": [
+      {
+        "arch": "gfx942",
+        "hardware": "MI300X"
+      }
+    ],
+    "requires": {
+      "triton": ">=3.8.0"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"sglang's DSA sparse MLA on fp8 e4m3fnuz: an online softmax per (token, split) over its top-k rows, all heads at once.\nP is scaled to the fp8 maximum for an fp8 PV product, so the denominator is scaled to match; several splits\nare merged by a second launch in a fixed order, so the result is bitwise deterministic.\"\"\"\n\nimport functools\n\nimport torch\nimport triton\nimport triton.language as tl\n\nLATENT = 512\nHEADS_PER_PROG = 16\nLOG2E = 1.4426950408889634\nFP8_MAX = tl.constexpr(torch.finfo(torch.float8_e4m3fnuz).max)\n\n\n@triton.jit\ndef _partial(\n    Q,\n    KV,\n    IDX,\n    PACC,\n    PML,\n    OUT,\n    scale_log2,\n    topk,\n    kv_stride,\n    CHUNK,\n    NSPLIT,\n    BPS: tl.constexpr,\n    BLOCK_K: tl.constexpr,\n    HEADS: tl.constexpr,\n    LAT: tl.constexpr,\n    DIRECT: tl.constexpr,\n):\n    token = tl.program_id(0)\n    sp = tl.program_id(1)\n    h = tl.arange(0, HEADS)\n    d = tl.arange(0, LAT)\n    t64 = token.to(tl.int64)\n    q = tl.load(Q + (t64 * HEADS + h)[:, None] * LAT + d[None, :])\n    qT = tl.trans(q)\n\n    m = tl.full((HEADS,), float(\"-inf\"), tl.float32)\n    l2 = tl.zeros((BLOCK_K, HEADS), tl.float32)\n    acc = tl.zeros((HEADS, LAT), tl.float32)\n    kk = tl.arange(0, BLOCK_K)\n    base = sp * CHUNK\n    lim = tl.minimum(base + CHUNK, topk)\n    pos = base + kk\n    slot = tl.load(IDX + t64 * topk + pos, mask=pos < lim, other=-1)\n    for blk in range(BPS):\n        pos_n = base + (blk + 1) * BLOCK_K + kk\n        slot_n = tl.load(IDX + t64 * topk + pos_n, mask=pos_n < lim, other=-1)\n        valid = slot >= 0\n        row = tl.where(valid, slot, 0).to(tl.int64) * kv_stride\n        kv = tl.load(KV + row[:, None] + d[None, :])\n        sT = tl.dot(kv, qT) * scale_log2\n        sT = tl.where(valid[:, None], sT, float(\"-inf\"))\n        m_new = tl.maximum(m, tl.max(sT, 0))\n        m_safe = tl.where(m_new == float(\"-inf\"), 0.0, m_new)\n        alpha = tl.exp2(m - m_safe)\n        pT = tl.exp2(sT - m_safe[None, :])\n        l2 = l2 * alpha[None, :] + pT\n        p = tl.trans(pT)\n        acc = tl.dot((p * FP8_MAX).to(tl.float8e4b8), kv, acc * alpha[:, None])\n        m = m_new\n        slot = slot_n\n\n    l = tl.sum(l2, 0) * FP8_MAX\n    if DIRECT:\n        out = tl.where(l[:, None] > 0, acc / tl.where(l > 0, l, 1.0)[:, None], 0.0)\n        tl.store(OUT + (t64 * HEADS + h)[:, None] * LAT + d[None, :], out.to(tl.bfloat16))\n    else:\n        rec = (t64 * HEADS + h) * NSPLIT + sp\n        tl.store(PACC + rec[:, None] * LAT + d[None, :], acc)\n        tl.store(PML + rec * 2, m)\n        tl.store(PML + rec * 2 + 1, l)\n\n\n@triton.jit\ndef _merge(PACC, PML, OUT, NSPLIT, LAT: tl.constexpr):\n    th = tl.program_id(0).to(tl.int64)\n    d = tl.arange(0, LAT)\n    M = tl.full((), float(\"-inf\"), tl.float32)\n    for s in range(NSPLIT):\n        M = tl.maximum(M, tl.load(PML + (th * NSPLIT + s) * 2))\n    M_safe = tl.where(M == float(\"-inf\"), 0.0, M)\n    L = tl.zeros((), tl.float32)\n    O = tl.zeros((LAT,), tl.float32)\n    for s in range(NSPLIT):\n        rec = th * NSPLIT + s\n        ms = tl.load(PML + rec * 2)\n        ls = tl.load(PML + rec * 2 + 1)\n        w = tl.where(ms == float(\"-inf\"), 0.0, tl.exp2(ms - M_safe))\n        L += w * ls\n        O += w * tl.load(PACC + rec * LAT + d)\n    out = tl.where(L > 0, O / tl.where(L > 0, L, 1.0), 0.0)\n    tl.store(OUT + th * LAT + d, out.to(tl.bfloat16))\n\n\n@functools.cache\ndef _config(tokens, topk):\n    \"\"\"(chunk, n_split, blocks per split, BLOCK_K, num_warps) chosen from the shape.\"\"\"\n    block_k = 64\n    nblk = triton.cdiv(topk, block_k)\n    if tokens >= 1024:\n        s_req = 1\n    elif tokens <= 8:\n        s_req = 33\n    elif tokens <= 18:\n        s_req = 17\n    elif tokens <= 36:\n        s_req = 11\n    elif tokens <= 72:\n        s_req = 7\n    elif tokens <= 120:\n        s_req = 5\n    else:\n        s_req = 3\n    bps = triton.cdiv(nblk, s_req)\n    chunk = block_k * bps\n    n_split = triton.cdiv(topk, chunk)\n    return chunk, n_split, bps, block_k, 4\n\n\ndef run(*, q, kv_cache, topk_indices, sm_scale, native, rope_dim, output):\n    \"\"\"Writes ``output`` [n_tokens, n_heads, 512] bf16; ``native`` names the sglang kernel the call\n    replaces and does not change the result. Rows are addressed with 64-bit offsets: an MI300X rank's\n    pool is 8589056 rows of 512 bytes, past 32 bits.\"\"\"\n    tokens, heads, width = q.shape\n    assert rope_dim == 0 and width == LATENT and kv_cache.shape[-1] == width\n    assert heads == HEADS_PER_PROG\n    assert q.dtype == torch.float8_e4m3fnuz and kv_cache.dtype == torch.float8_e4m3fnuz\n    if tokens == 0:\n        return\n    topk = topk_indices.shape[-1]\n    chunk, n_split, bps, block_k, nw = _config(tokens, topk)\n    direct = n_split == 1\n    if direct:\n        pacc = output\n        pml = output\n    else:\n        pacc = torch.empty((tokens * heads * n_split * LATENT,), dtype=torch.float32, device=q.device)\n        pml = torch.empty((tokens * heads * n_split * 2,), dtype=torch.float32, device=q.device)\n    _partial[(tokens, n_split)](\n        q,\n        kv_cache,\n        topk_indices,\n        pacc,\n        pml,\n        output,\n        float(sm_scale) * LOG2E,\n        topk,\n        kv_cache.stride(0),\n        chunk,\n        n_split,\n        BPS=bps,\n        BLOCK_K=block_k,\n        HEADS=heads,\n        LAT=LATENT,\n        DIRECT=direct,\n        num_warps=nw,\n    )\n    if not direct:\n        _merge[(tokens * heads,)](pacc, pml, output, n_split, LAT=LATENT, num_warps=4)\n"
+      }
+    ]
+  }
+}

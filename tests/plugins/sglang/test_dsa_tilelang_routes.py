@@ -81,9 +81,9 @@ def ops(monkeypatch):
     return SimpleNamespace(decode=decode, prefill=prefill, verify=verify)
 
 
-def call(backend, tokens):
+def call(backend, tokens, pool=torch.float8_e4m3fn):
     q_all = torch.randn(tokens, HEADS, WIDTH, dtype=torch.bfloat16)
-    kv_cache = torch.zeros(SLOTS, 1, WIDTH, dtype=torch.float8_e4m3fn)
+    kv_cache = torch.zeros(SLOTS, 1, WIDTH, dtype=pool)
     page_table_1 = torch.randint(0, SLOTS, (tokens, TOPK), dtype=torch.int32)
     output = ROUTES[TARGET](backend, q_all, kv_cache, LATENT, page_table_1, 0.0625)
     return output, q_all, kv_cache, page_table_1
@@ -148,6 +148,61 @@ def test_a_speculative_step_runs_sparse_mla_verify(sglang, ops):
     call(sglang.backend, 3)
     assert not ops.decode.calls and not ops.prefill.calls
     assert ops.verify.calls[0]["native"] == "tilelang"
+
+
+def test_a_speculative_step_on_an_fnuz_pool_runs_sparse_mla_verify_fnuz(sglang, ops, monkeypatch):
+    """MI300X's pool holds float8_e4m3fnuz, which sparse_mla_verify@1.0 does not state: a row of a latent and
+    64 RoPE values goes to sparse_mla_verify_fnuz with rope_dim 64."""
+    fnuz = Op()
+    monkeypatch.setattr(api, "sparse_mla_verify_fnuz", fnuz)
+    sglang.backend, sglang.algorithm = Backend([1, 1, 1], 9000), "EAGLE"
+    output, q_all, kv_cache, page_table_1 = call(sglang.backend, 3, pool=torch.float8_e4m3fnuz)
+    assert not ops.verify.calls and not ops.decode.calls and not ops.prefill.calls
+    kwargs = fnuz.calls[0]
+    assert kwargs["native"] == "tilelang" and kwargs["sm_scale"] == 0.0625 and kwargs["rope_dim"] == WIDTH - LATENT
+    assert kwargs["q"].dtype == torch.float8_e4m3fnuz and kwargs["kv_cache"].shape == (SLOTS, WIDTH)
+    assert kwargs["q"].is_contiguous()
+    assert torch.equal(kwargs["q"].float(), q_all.to(torch.float8_e4m3fnuz).float())
+    assert torch.equal(kwargs["topk_indices"], page_table_1)
+    assert torch.equal(output, torch.arange(3.0)[:, None, None].expand(3, HEADS, LATENT))
+
+
+def test_a_speculative_step_on_an_fnuz_pool_without_rope_runs_sparse_mla_verify_fnuz(sglang, ops, monkeypatch):
+    """GLM-5.3-Flash (qk_rope_head_dim 0, mla_use_nope): a row is the 512-value latent alone and v_head_dim
+    its width, which sglang 0.5.22 hands _forward_tilelang on MI300X; rope_dim 0."""
+    fnuz = Op()
+    monkeypatch.setattr(api, "sparse_mla_verify_fnuz", fnuz)
+    sglang.backend, sglang.algorithm = Backend([4, 4], 9000), "EAGLE"
+    q_all = torch.randn(8, HEADS, LATENT, dtype=torch.bfloat16)
+    kv_cache = torch.zeros(SLOTS, 1, LATENT, dtype=torch.float8_e4m3fnuz)
+    page_table_1 = torch.randint(0, SLOTS, (8, TOPK), dtype=torch.int32)
+    output = ROUTES[TARGET](sglang.backend, q_all, kv_cache, LATENT, page_table_1, 0.0625)
+    (kwargs,) = fnuz.calls
+    assert kwargs["rope_dim"] == 0 and kwargs["kv_cache"].shape == (SLOTS, LATENT)
+    assert kwargs["q"].shape == (8, HEADS, LATENT) and kwargs["q"].dtype == torch.float8_e4m3fnuz
+    assert torch.equal(output, torch.arange(8.0)[:, None, None].expand(8, HEADS, LATENT))
+    assert not ops.verify.calls
+
+
+def test_a_row_without_rope_on_an_fn_pool_stays_with_sglang(sglang, ops, monkeypatch):
+    """sparse_mla_verify@1.0 states a 64-value RoPE part only."""
+    fnuz = Op()
+    monkeypatch.setattr(api, "sparse_mla_verify_fnuz", fnuz)
+    sglang.backend, sglang.algorithm = Backend([1, 1], 9000), "EAGLE"
+    q_all = torch.randn(2, HEADS, LATENT, dtype=torch.bfloat16)
+    kv_cache = torch.zeros(SLOTS, 1, LATENT, dtype=torch.float8_e4m3fn)
+    page_table_1 = torch.randint(0, SLOTS, (2, TOPK), dtype=torch.int32)
+    output = ROUTES[TARGET](sglang.backend, q_all, kv_cache, LATENT, page_table_1, 0.0625)
+    assert output is FallbackReason.OUT_OF_CONTRACT and not fnuz.calls and not ops.verify.calls
+
+
+def test_a_decode_on_an_fnuz_pool_off_speculative_decoding_stays_with_sglang(sglang, ops, monkeypatch):
+    fnuz = Op()
+    monkeypatch.setattr(api, "sparse_mla_verify_fnuz", fnuz)
+    sglang.backend = Backend([1, 1], seq_lens_sum=9000)
+    output, *_ = call(sglang.backend, 2, pool=torch.float8_e4m3fnuz)
+    assert output is FallbackReason.OUT_OF_CONTRACT
+    assert not fnuz.calls and not ops.decode.calls and not ops.prefill.calls and not ops.verify.calls
 
 
 def test_a_decode_context_parallel_rank_stays_with_sglang(sglang, ops):
