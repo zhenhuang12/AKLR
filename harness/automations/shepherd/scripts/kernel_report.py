@@ -53,8 +53,12 @@ def read_json(path):
 
 def read_artifacts(root, run_id, run_attempt):
     require(root.is_dir(), f"no artifact directory {root}")
+    entries = sorted(root.iterdir())
+    if entries == [root / "plan.json"]:
+        # download-artifact v8 flattens the plan when no Worker returned any evidence.
+        return read_json(entries[0]), {}
     plans, kernels = {}, {}
-    for entry in sorted(root.iterdir()):
+    for entry in entries:
         plan = PLAN.fullmatch(entry.name)
         kernel = KERNEL.fullmatch(entry.name)
         artifact = plan or kernel

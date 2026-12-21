@@ -196,7 +196,9 @@ jobs:
       - if: github.run_attempt != '1'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: kernel-${{ github.run_id }}-*-${{ matrix.group }}
+          # download-artifact v8 flattens a single match. Include the saved plan so every
+          # result retains its source attempt and group in the enclosing directory.
+          pattern: '{plan-${{ github.run_id }}-*,kernel-${{ github.run_id }}-*-${{ matrix.group }}}'
           path: artifacts
       - name: Run the test Worker on disjoint devices
         env:

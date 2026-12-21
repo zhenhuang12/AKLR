@@ -1,0 +1,41 @@
+name: Kernel request
+# gh-aw v1.2.2 writes the ledger even after a skipped activation. Filter BEFORE invoking it.
+on:
+  issues:
+    types: [opened, labeled]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  request:
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.sender.type == 'User' &&
+      ((github.event.action == 'labeled' && github.event.label.name == 'kernel-optimize') ||
+       (github.event.action == 'opened' && startsWith(github.event.issue.body, '/kernel-optimize')) ||
+       (github.event.action == 'created' && startsWith(github.event.comment.body, '/kernel-optimize')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const { issue, comment, action, sender } = context.payload;
+            if (action !== 'labeled' && !/^\/kernel-optimize(?:\s|$)/.test((comment ?? issue).body)) return;
+            const {data} = await github.rest.repos.getCollaboratorPermissionLevel({
+              ...context.repo, username: sender.login
+            });
+            if (!['admin', 'write'].includes(data.permission)) return;
+            if (issue.pull_request) {
+              const pr = await github.rest.pulls.get({...context.repo, pull_number: issue.number});
+              if (pr.data.head.repo?.id !== context.payload.repository.id) return;
+            }
+            await github.rest.actions.createWorkflowDispatch({
+              ...context.repo, workflow_id: 'kernel-orchestrator.lock.yml', ref: 'main',
+              inputs: {issue: String(issue.number), comment: String(comment?.id ?? '')}
+            });

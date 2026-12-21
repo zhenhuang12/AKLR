@@ -149,6 +149,21 @@ GEMM = target("gemm-a", ranks=2, group=0, devices=[0, 1])
 NORM = target("norm-b", group=1, devices=[0])
 
 
+def test_a_plan_downloaded_alone_reports_every_target_missing(tmp_path):
+    write_plan(tmp_path / "artifacts", [GEMM], deliver=True)
+    root = tmp_path / "artifacts"
+    plan = root / f"plan-{RUN_ID}-1"
+    (plan / "plan.json").rename(root / "plan.json")
+    plan.rmdir()
+
+    done, report, outputs = summarize(tmp_path)
+
+    assert done.returncode == 0
+    assert outputs["status"] == "missing"
+    assert outputs["deliver"] == "false"
+    assert "| gemm-a | 2 | missing |" in report
+
+
 def change_plan(artifacts, **changes):
     path = artifacts / f"plan-{RUN_ID}-1/plan.json"
     write_json(path, {**json.loads(path.read_text()), **changes})
