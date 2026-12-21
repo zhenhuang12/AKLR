@@ -390,8 +390,7 @@ GDN kernel was timed either way ([gluon/layouts.md](gluon/layouts.md) §8; the D
 
 - Each speedup describes a whole design, not one knob. Decode ratios are highest at small row counts, where one or
   two launches replace a five-call baseline: the ruler's timer's launch floors (about 4 µs each) are 96–97% of both
-  sides' time at 2 rows, where the ratio is the launch ratio 5/2, and 80% at 16 rows (`../cases/gdn_step_gluon.md` E8); a kernel tracer
-  that signals only the timed kernels does not hold such sizes there; at 256 rows both sides stream the state near a read
+  sides' time at 2 rows, where the ratio is the launch ratio 5/2, and 80% at 16 rows (`../cases/gdn_step_gluon.md` E8); at 256 rows both sides stream the state near a read
   stream's rate (1.30–1.31) *(field, E5)*.
 - Single runs at the 2-row decode size spread 1.9–2.0% *(field, E9)*: A/B with matched controls ([tuning.md](tuning.md) §2).
   Ablations: one token per step §2–§5, chunks §8, §9, §12.
