@@ -240,7 +240,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the build tool
-        run: python3 -m pip install build
+        run: python3 -m pip install build==1.6.1
       - name: Build the wheel and the source distribution, and check the wheel
         id: build
         shell: bash
