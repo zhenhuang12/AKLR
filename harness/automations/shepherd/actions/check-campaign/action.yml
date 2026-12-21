@@ -1,21 +1,9 @@
-name: Check kernel campaigns
-description: Resolve the accepted targets and any resume before allocating a pod.
+name: Check a kernel campaign
+description: Resolve the dispatched target against the accepted request before the campaign takes a GPU node.
 outputs:
-  main_sha:
-    description: main sha
-    value: ${{ steps.validate.outputs.main_sha }}
-  gpus:
-    description: gpus
-    value: ${{ steps.validate.outputs.gpus }}
-  timeout_minutes:
-    description: timeout minutes
-    value: ${{ steps.validate.outputs.timeout_minutes }}
-  deadline:
-    description: deadline
-    value: ${{ steps.validate.outputs.deadline }}
-  minimum_minutes:
-    description: minimum minutes
-    value: ${{ steps.validate.outputs.minimum_minutes }}
+  image:
+    description: The baseline's stack.json aiter_image, the GPU job's container
+    value: ${{ steps.validate.outputs.image }}
 runs:
   using: composite
   steps:
@@ -31,43 +19,16 @@ runs:
         run-id: ${{ github.event.inputs.request_run_id }}
         name: shepherd-request-${{ github.event.inputs.issue }}
         path: ${{ runner.temp }}/request
-    - name: Recover the source revision for a resume
-      if: github.event.inputs.payload && fromJSON(github.event.inputs.payload).resume.run_id
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        github-token: ${{ github.token }}
-        run-id: ${{ fromJSON(github.event.inputs.payload).resume.run_id }}
-        name: safe-workload-${{ fromJSON(github.event.inputs.payload).resume.attempt }}
-        path: ${{ runner.temp }}/previous-pod
-    - name: Recover the checkpoint index for this attempt
-      if: github.event.inputs.payload && fromJSON(github.event.inputs.payload).resume.run_id
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-      with:
-        github-token: ${{ github.token }}
-        run-id: ${{ fromJSON(github.event.inputs.payload).resume.run_id }}
-        pattern: campaign-checkpoints-${{ fromJSON(github.event.inputs.payload).resume.attempt }}
-        merge-multiple: true
-        path: ${{ runner.temp }}/previous-checkpoints
     - id: baseline
-      name: Locate the campaign's original revision
+      name: Locate the request's baseline
       shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
       run: |
         ref=$(jq -r '.baseline_sha // empty' "$RUNNER_TEMP/request/request.json")
-        prior=$RUNNER_TEMP/previous-pod/workload.json
-        if [[ -z $ref && -f $prior ]]; then
-          ref=$(jq -r '.main_sha // empty' "$prior")
-          if [[ -z $ref ]]; then
-            run=$(jq -er '.run_id | select(test("^[0-9]+$"))' "$prior")
-            ref=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .head_sha)
-          fi
-        fi
         if [[ -n $ref && $ref != "$(git rev-parse HEAD)" ]]; then
           [[ $ref =~ ^[a-f0-9]{40}$ ]]
           echo "sha=$ref" >> "$GITHUB_OUTPUT"
         fi
-    - name: Load the original schema and its contracts
+    - name: Load the baseline's schema, contracts and stack
       if: steps.baseline.outputs.sha
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
@@ -77,8 +38,9 @@ runs:
         sparse-checkout: |
           aklr
           harness/scripts/forge_task
+          stack.json
     - id: validate
-      name: Validate campaign inputs
+      name: Validate the campaign
       env:
         PYTHONDONTWRITEBYTECODE: '1'
         GH_TOKEN: ${{ github.token }}
@@ -88,9 +50,8 @@ runs:
         python3 -I "$CAMPAIGN_DIR/manager.py" check \
           --playbook harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md \
           --out "$RUNNER_TEMP/campaign" | tee "$RUNNER_TEMP/check.json" | tee -a "$GITHUB_STEP_SUMMARY"
-        jq -er '"main_sha=\(.main_sha)","gpus=\(.gpus)","timeout_minutes=\(.timeout_minutes)","minimum_minutes=\(.minimum_minutes)"' "$RUNNER_TEMP/check.json" >> "$GITHUB_OUTPUT"
-        echo "deadline=$(jq -r '.deadline // empty' "$RUNNER_TEMP/check.json")" >> "$GITHUB_OUTPUT"
-    - name: Upload checked campaign
+        echo "image=$(jq -er .image "$RUNNER_TEMP/check.json")" >> "$GITHUB_OUTPUT"
+    - name: Upload the checked campaign
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       with:
         name: campaign-input-${{ github.run_attempt }}

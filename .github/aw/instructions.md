@@ -60,7 +60,7 @@ Shepherd 是 AKLR 的自动化编排系统，覆盖 Kernel 优化、Inference E2
 ## 工具索引（新增工具在这里登记：场景、入口、输入输出、权限）
 
 - `shared/agent-base.md`：所有 agent workflow 都 import 它；engine 和凭据固定，不要换 engine，不要加 PAT 或 secret。
-- `shared/run-on-safe.md`：派发 `run-on-safe` 到 Primus-SaFE，是当前唯一的 GPU 入口；GPU 层的设计还没定，要改先问 owner。
+- GPU：GPU Job 直接写 `runs-on: aklr-gpu-mi355x` 加 `container.image`（stack.json 里按 digest 钉住的 SGLang/vLLM 镜像），不要再包通用 workflow。aklr-safe-controller 给每个 Job 一台一次性的 8 卡 SaFE 节点，Job 结束即回收，单个 Job 不超过 4 小时；节点上没有 Docker，跑不了 gh-aw agent。controller 只接纳它放行的 workflow，新加 workflow 先问 owner。shepherd 用 `dispatch-workflow` 派发 `kernel-campaign`，一个 run 是一个 target 的一次 campaign；`book-gpu-verify` 的 gpu Job 也跑在这个 runner 上。
 - `python -m aklr validate`：独立复测 Kernel。KernelForge forge-loop：Kernel Agent（`aklr:forge-loop-campaign`）。
 - `ProgressReporter`/`ProgressPublisher` 和领域模型：还没实现，动手前先问 owner。
 

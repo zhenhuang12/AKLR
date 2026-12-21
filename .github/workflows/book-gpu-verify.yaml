@@ -1,7 +1,8 @@
 name: book-gpu-verify
 # The GPU check of the weekly book change (harness/automations/shepherd, weekly-book-update): no model. When a run of
-# weekly-book-update ends, the claims its agent wrote (book-verify: a manifest and its tests) run on a SaFE GPU node,
-# each on two GPUs, judged by harness/automations/shepherd/scripts/book_verify.py; the results go back to the next
+# weekly-book-update ends, the claims its agent wrote (book-verify: a manifest and its tests) run on a SaFE GPU node
+# of the runner aklr-gpu-mi355x (aklr-safe-controller: one node for the job, created when the job is taken and removed
+# at its end), each on two GPUs, judged by harness/automations/shepherd/scripts/book_verify.py; the results go back to the next
 # run of weekly-book-update as the artifact book-verify-results, and a summary to the book pull request. A run that
 # verified nothing, after a run whose agent wrote no claim, uploads no results: weekly-book-update does not start again.
 # A person hands on a run workflow_run does not (one on another ref: workflow_run runs main's files and follows main's
@@ -43,6 +44,7 @@ jobs:
       pr: ${{ steps.plan.outputs.pr }}
       head: ${{ steps.plan.outputs.head }}
       round: ${{ steps.plan.outputs.round }}
+      image: ${{ steps.plan.outputs.image }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -90,7 +92,9 @@ jobs:
             out claims=none; exit 0
           fi
           [[ $pr =~ ^[0-9]+$ && $head =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No pull request number or head commit"; exit 1; }
-          out "claims=$claims"; out "pr=$pr"; out "head=$head"; out "round=$round"
+          image=$(jq -er '.aiter_image | select(test("^[A-Za-z0-9._/:-]+@sha256:[0-9a-f]{64}$"))' stack.json) ||
+            { echo "::error::stack.json's aiter_image is not an image pinned by digest"; exit 1; }
+          out "claims=$claims"; out "pr=$pr"; out "head=$head"; out "round=$round"; out "image=$image"
           echo "#$pr at ${head:0:12}, round $round: $claims claims" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Hand on that nothing ran
         if: steps.plan.outputs.claims == '0'
@@ -109,28 +113,48 @@ jobs:
           name: book-verify-results
           path: ${{ runner.temp }}/results/
 
+  # The claims run in the job container, stack.json's aiter_image, as UID 65534 without the job's environment
+  # (book_gpu.py): they are code an agent wrote.
   gpu:
     needs: plan
     if: needs.plan.outputs.claims != 'none' && needs.plan.outputs.claims != '0'
+    runs-on: aklr-gpu-mi355x
+    container:
+      # No options: the controller's GPU Deployment gives the GPUs, and its hook refuses other container settings.
+      image: ${{ needs.plan.outputs.image }}
+      # The SaFE controller reads it: the book's check yields to CI's main runs.
+      env:
+        AKLR_GPU_PRIORITY: medium
+    # From the runner's pickup: the node's start, the claims' 150 minutes and the uploads.
+    timeout-minutes: 220
     permissions:
-      contents: read
       actions: read
-      issues: read
-    uses: ./.github/workflows/run-on-safe.yml
-    secrets:
-      SHEPHERD_SAFE_API_KEY: ${{ secrets.SHEPHERD_SAFE_API_KEY }}
-      SHEPHERD_SAFE_KNOWN_HOSTS: ${{ secrets.SHEPHERD_SAFE_KNOWN_HOSTS }}
-      SHEPHERD_SAFE_CA: ${{ secrets.SHEPHERD_SAFE_CA }}
-    with:
-      task: book-verify
-      gpus: 8
-      timeout_minutes: "180"
-      pending_minutes: 150
-      workspace: crusoe-hyperloom-dev
-      claims_run: ${{ format('{0}', github.event.workflow_run.id || inputs.claims_run) }}
-      book_head: ${{ needs.plan.outputs.head }}
-      book_pr: ${{ needs.plan.outputs.pr }}
-      book_round: ${{ needs.plan.outputs.round }}
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Take the claims
+        uses: actions/download-artifact@v4
+        with:
+          name: book-verify
+          path: book-verify
+          run-id: ${{ github.event.workflow_run.id || inputs.claims_run }}
+          github-token: ${{ github.token }}
+      - name: Run the claims as UID 65534
+        timeout-minutes: 160
+        env:
+          BOOK_HEAD: ${{ needs.plan.outputs.head }}
+          BOOK_PR: ${{ needs.plan.outputs.pr }}
+          BOOK_ROUND: ${{ needs.plan.outputs.round }}
+        run: python3 -I harness/automations/shepherd/scripts/book_gpu.py --claims book-verify --out book-verify-results
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: book-verify-results
+          path: book-verify-results/
+          if-no-files-found: ignore
 
   # A GPU job GitHub cancels (at its time limit) or that failed before its own last steps leaves no results; the update
   # that follows would then do nothing and the pull request would stay a draft. This job, which needs no GPU, writes

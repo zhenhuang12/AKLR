@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/retry.sh"
-RUNTIME_DIR=${RUNTIME_DIR:-$CAMPAIGN_WORK_DIR}
+RUNTIME_DIR=$CAMPAIGN_WORK_DIR
 export HOME=$RUNTIME_DIR/home
 mkdir -p "$HOME"
 
@@ -14,14 +14,7 @@ export AITER_USE_SYSTEM_TRITON=1 AITER_JIT_DIR=$RUNTIME_DIR/aiter-jit GPU_ARCHS=
 export PATH=$HOME/.local/bin:$PATH
 
 KERNELFORGE=$RUNTIME_DIR/aklr/harness/kernelforge
-if [[ -n ${HYPERLOOM_SHA:-} ]]; then
-  mkdir -p "$RUNTIME_DIR/hl"
-  git -C "$RUNTIME_DIR/hl" init -q
-  retry git -C "$RUNTIME_DIR/hl" fetch -q --depth=1 https://github.com/AMD-AGI/Hyperloom.git "$HYPERLOOM_SHA"
-  git -C "$RUNTIME_DIR/hl" checkout -q FETCH_HEAD
-  KERNELFORGE="$RUNTIME_DIR/hl[forge]"
-fi
-echo "install claude $CLAUDE_VERSION kernelforge ${HYPERLOOM_SHA:-$MAIN_SHA} aiter $AITER_SHA"
+echo "install claude $CLAUDE_VERSION kernelforge $MAIN_SHA aiter $AITER_SHA"
 echo "== Claude Code $CLAUDE_VERSION"
 install_claude() { curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_VERSION"; }
 retry install_claude
@@ -55,7 +48,7 @@ import aklr.plugins.aiter.provider.gemm.baseline
 PY
 python -m kernelforge.cli forge-loop --help > /dev/null
 python "$RUNTIME_DIR/aklr/harness/scripts/forge_task" prepare --help > /dev/null
-if [[ ,${POD_BACKENDS:-${BACKEND:-flydsl}}, == *,flydsl,* ]]; then
+if [[ $BACKEND == flydsl ]]; then
   flydsl_tag=v$(python -c 'import flydsl; print(flydsl.__version__)')
   echo "flydsl $flydsl_tag"
   mkdir -p "$RUNTIME_DIR/review_guide"

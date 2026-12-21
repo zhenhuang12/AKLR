@@ -1,45 +1,33 @@
+"""Run the checked campaign of a kernel-campaign job on its GPU node, and keep what it returned.
+
+The job runs in a container of stack.json's aiter_image on a one-shot node of the runner aklr-gpu-mi355x. pod/run.sh
+runs the campaign as UID 65534; this script fits the campaign's time to the request's deadline first and checks its
+outputs after, writing those that hold into --out.
+"""
+
 import argparse
-import io
 import json
 import os
-import re
-import shlex
-import shutil
+import subprocess
 import sys
-import tarfile
-import tempfile
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS_DIR))
-from campaign import checkpoint, progress
+from campaign import progress
 from campaign.pod.result import (
     CAMPAIGN_ARTIFACT_FILES,
-    CHECKPOINT_FILE,
-    LIVE_PHASES,
     LOOP_FAILURES,
     OUTPUT_MAX_BYTES,
     STEP_NAMES,
     find_failure,
     find_loop_ending,
 )
-from campaign.runtime.campaign_io import MIN_LOOP_MINUTES, read_deadline
-from github.api import GitHubApiError
-from safe import client, ssh, workload
-from safe import config as safe_config
+from campaign.runtime.campaign_io import read_deadline
 
-POD_DIR = "/root/shepherd"
-POD_SCRIPT_PATHS = ("campaign/pod", "campaign/runtime")
-CAMPAIGN_UID = "65534"
-UPLOAD_REPLY = re.compile(rb"(?P<state>uploaded|launched-before)\n")
-START_REPLY = ssh.START_REPLY
-STATUS_REPLY = re.compile(
-    rb"(?P<state>running|lost|unlaunched)\n(?P<snapshots>(?:[0-9]{1,3}\n)*)"
-    rb"(?:phase (?P<index>\d+) (?P<phase>[a-z]+)\n)?|ended (?P<exit_code>[0-9]{1,3})\n"
-)
-REPORT_REPLY = re.compile(rb"(?P<uid>[^\n]*)\n(?P<outputs>(?:[^\n]+\n)*)listed\n")
+RUN_SCRIPT = Path(__file__).resolve().parent / "pod/run.sh"
+CAMPAIGN_FILES = ("container.env", "spec.json")
 FAILURE_EVIDENCE = {
     "prepare": "prepare_tail",
     "baseline-stress": "baseline_stress_tail",
@@ -51,124 +39,40 @@ FAILURE_EVIDENCE = {
 }
 
 
-def log_message(text, to_stdout=False):
-    ssh.log_message(text, to_stdout, "execute.py")
+def log_message(text):
+    print(f"execute.py: {text}", file=sys.stderr, flush=True)
 
 
-def collect_campaign_inputs(campaign):
+def check_campaign_inputs(campaign):
     if campaign.is_symlink() or not campaign.is_dir():
         raise ValueError(f"{campaign} is not the checked campaign's directory")
     names = {entry.name for entry in campaign.iterdir()}
-    if "container.env" not in names:
-        raise ValueError(f"{campaign} has no container.env")
-    if "spec.json" in names:
-        campaign_subdirs = [""]
-    else:
-        campaign_count = len([name for name in names if name.isdigit()])
-        if campaign_count < 2:
-            raise ValueError(f"{campaign} has no spec.json, nor 2 or more campaigns' <n>/spec.json")
-        campaign_subdirs = [str(campaign_index) for campaign_index in range(campaign_count)]
-    files = [
-        "container.env",
-        *(f"{subdir}/spec.json" if subdir else "spec.json" for subdir in campaign_subdirs),
-    ]
-    unexpected = sorted(names - {name.split("/")[0] for name in files}) + sorted(
-        f"{subdir}/{name}"
-        for subdir in campaign_subdirs
-        if subdir and (campaign / subdir).is_dir() and not (campaign / subdir).is_symlink()
-        for name in {entry.name for entry in (campaign / subdir).iterdir()} - {"spec.json"}
-    )
-    if unexpected:
+    if names != set(CAMPAIGN_FILES):
         raise ValueError(
-            f"{campaign} has what manager.py check did not write this run: {', '.join(unexpected)}"
+            f"{campaign} holds {sorted(names)}, not what manager.py check wrote: {list(CAMPAIGN_FILES)}"
         )
-    for name in files:
-        path = campaign / name
-        if path.is_symlink() or not path.is_file() or (path.parent != campaign and path.parent.is_symlink()):
+    for name in CAMPAIGN_FILES:
+        if (campaign / name).is_symlink() or not (campaign / name).is_file():
             raise ValueError(f"{campaign}: {name} is not a regular file")
-    return files, campaign_subdirs
 
 
-def filter_archive_member(info):
-    if "__pycache__" in info.name.split("/") or info.name.endswith(".pyc"):
-        return None
-    if not (info.isfile() or info.isdir()):
-        raise ValueError(f"{info.name} is not a regular file or folder")
-    info.uid = info.gid = 0
-    info.uname = info.gname = "root"
-    info.mode = 0o700 if info.isdir() or info.mode & 0o100 else 0o600
-    return info
-
-
-def build_upload_archive(campaign, files, restored):
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
-        for name in POD_SCRIPT_PATHS:
-            archive.add(SCRIPTS_DIR / name, f"scripts/{name}", filter=filter_archive_member)
-        for name in files:
-            archive.add(campaign / name, f"campaign/{name}", filter=filter_archive_member)
-        for name, path in restored.items():
-            archive.add(path, f"campaign/{name}", filter=filter_archive_member)
-    return buffer.getvalue()
-
-
-def wrap_pod_command(script):
-    return f"cd {shlex.quote(POD_DIR)} || exit 90\n{script}"
-
-
-def build_upload_command():
-    pod_dir = shlex.quote(POD_DIR)
-    return (
-        "umask 077\n"
-        f"if [ -e {pod_dir}/started ]; then cat > /dev/null; echo launched-before; exit 0; fi\n"
-        f"rm -rf {pod_dir} && mkdir -p {pod_dir} && tar -x --no-same-owner -f - -C {pod_dir} && echo uploaded\n"
-    )
-
-
-def build_start_command():
-    return wrap_pod_command(
-        ssh.start_worker(
-            "bash scripts/campaign/pod/run.sh",
-            "IFS= read -r ANTHROPIC_API_KEY && IFS= read -r ANTHROPIC_BASE_URL && "
-            "export ANTHROPIC_API_KEY ANTHROPIC_BASE_URL",
+def fit_to_deadline(campaign, spec, now):
+    """Shorten TIMEOUT_MINUTES to what the queue for a node left before the request's deadline."""
+    env_path = campaign / "container.env"
+    lines = env_path.read_text().splitlines()
+    (planned,) = [
+        int(line.removeprefix("TIMEOUT_MINUTES=")) for line in lines if line.startswith("TIMEOUT_MINUTES=")
+    ]
+    minutes = planned
+    if spec.get("deadline"):
+        minutes = min(planned, (read_deadline(spec["deadline"]) - int(now)) // 60)
+    if minutes < progress.MIN_CAMPAIGN_MINUTES:
+        raise ValueError(
+            f"{minutes} minutes are left before the deadline, under the {progress.MIN_CAMPAIGN_MINUTES} a campaign needs"
         )
-    )
-
-
-def build_status_command():
-    snapshot = (
-        f"[ -f campaign_dirs ] && python3 -I -B scripts/campaign/pod/collect_outputs.py snapshot --uid {CAMPAIGN_UID}"
-        " --dirs campaign_dirs --to campaign/checkpoint 2> /dev/null"
-    )
-    return wrap_pod_command(ssh.worker_status(snapshot))
-
-
-def build_output_report_command(candidates):
-    return wrap_pod_command(
-        'uid=; if [ -f uid ] && [ ! -L uid ]; then uid=$(head -c 20 uid); fi; printf "%s\\n" "$uid"\n'
-        "if cd campaign 2> /dev/null; then\n"
-        f"  for f in {' '.join(candidates)}; do\n"
-        '    d=$f; while [ "$d" != "${d%/*}" ]; do d=${d%/*}; [ -L "$d" ] && continue 2; done\n'
-        '    if [ -f "$f" ] && [ ! -L "$f" ]; then echo "$f"; fi\n'
-        "  done\n"
-        "fi\n"
-        "echo listed\n"
-    )
-
-
-def wait_for_campaign(ssh_client, keep_snapshots):
-    observed = set()
-
-    def observe(status):
-        phase = (status["phase"] or b"").decode()
-        if phase in LIVE_PHASES:
-            event = f"campaign-phase-{int(status['index'])}-{phase}"
-            if event not in observed:
-                print(event, flush=True)
-                observed.add(event)
-        keep_snapshots({int(index) for index in status["snapshots"].split()})
-
-    return ssh_client.wait_for_worker("campaign", build_status_command(), STATUS_REPLY, observe)
+    lines = [f"TIMEOUT_MINUTES={minutes}" if line.startswith("TIMEOUT_MINUTES=") else line for line in lines]
+    env_path.write_text("".join(f"{line}\n" for line in lines))
+    log_message(f"the campaign has {minutes} of the {planned} minutes check planned")
 
 
 def read_output(path, name, spec):
@@ -186,9 +90,6 @@ def read_output(path, name, spec):
         return None, "is not a JSON object"
     if any(result.get(key) != spec.get(key) for key in ("id", "issue", "target")):
         return None, "does not match the checked campaign"
-    # Older pods also reported a disposition. Derive it here from the same facts for every run.
-    result.pop("ended", None)
-    result.pop("failure", None)
     return result, None
 
 
@@ -200,10 +101,10 @@ def is_step(step):
     )
 
 
-def campaign_result_problem(result, label, folder):
+def campaign_result_problem(result):
     steps = result.get("steps")
     if not isinstance(steps, list) or not all(map(is_step, steps)):
-        return f"{label}'s result.json has no well-formed steps"
+        return "result.json has no well-formed steps"
     ended = find_loop_ending(result.get("loop"))
     if ended == "crashed" and isinstance(result.get("loop"), dict):
         reason = result["loop"].get("termination_reason")
@@ -215,232 +116,43 @@ def campaign_result_problem(result, label, folder):
         return None
     exit_text = "" if failure["code"] is None else f" (exit {failure['code']})"
     evidence = FAILURE_EVIDENCE.get(failure["stage"])
-    where = f"{evidence} in result.json" if evidence else "log_tail.txt"
-    return f"{label} failed at {failure['stage']}{exit_text}: see {where} of out/{folder} in the artifact"
+    return f"the campaign failed at {failure['stage']}{exit_text}: see {evidence or 'log_tail.txt'} in the artifact"
 
 
-def download_campaign_outputs(ssh_client, campaign_subdirs, specs, available_outputs, output_dir, work_dir):
-    problems, staging = [], work_dir / "fetched"
-    staging.mkdir()
-    for subdir, spec in zip(campaign_subdirs, specs):
-        missing = []
-        for name in CAMPAIGN_ARTIFACT_FILES:
-            relative = f"{subdir}/{name}" if subdir else name
-            if f"out/{relative}" not in available_outputs:
-                missing.append(name)
-                continue
-            local_path = staging / relative.replace("/", "-")
-            try:
-                ssh_client.download_file(f"{POD_DIR}/campaign/out/{relative}", local_path)
-            except client.SafeRequestError as error:
-                problems.append(f"out/{relative} could not be fetched: {error}")
-                continue
-            content, problem = read_output(local_path, name, spec)
-            if problem:
-                problems.append(f"out/{relative} {problem}")
-                continue
-            if name == "result.json":
-                problem = campaign_result_problem(content, f"campaign {subdir}".strip(), subdir or ".")
-                if problem:
-                    problems.append(problem)
-                if "ended" not in content or "failure" not in content:
-                    continue
-                local_path.write_text(json.dumps(content) + "\n")
-            (output_dir / subdir).mkdir(parents=True, exist_ok=True)
-            os.replace(local_path, output_dir / relative)
-        if missing:
-            problems.append(f"out/{subdir or '.'} lacks {', '.join(missing)}")
-    return problems
-
-
-def download_checkpoints(ssh_client, specs, main_sha, environ, available_outputs, checkpoint_dir, work_dir):
-    if not environ.get(checkpoint.KEY_VARIABLE):
-        log_message(f"{checkpoint.KEY_VARIABLE} is not set: no checkpoint is kept", to_stdout=True)
-        return []
+def keep_outputs(returned, spec, output_dir):
     problems = []
-    for index, spec in enumerate(specs):
-        relative = f"checkpoint/{index}/{CHECKPOINT_FILE}"
-        if (
-            relative not in available_outputs
-            or (checkpoint_dir / str(index) / checkpoint.SEALED_FILE).exists()
-        ):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for name in CAMPAIGN_ARTIFACT_FILES:
+        path = returned / name
+        if not path.exists() and not path.is_symlink():
+            problems.append(f"the campaign returned no {name}")
             continue
-        local_path = work_dir / f"checkpoint-{index}.tar.gz"
-        try:
-            ssh_client.download_file(f"{POD_DIR}/campaign/{relative}", local_path)
-            checkpoint.seal(local_path, spec, main_sha, environ, index, checkpoint_dir)
-        except (client.SafeRequestError, ValueError, OSError) as error:
-            problems.append(f"{relative} could not be kept: {error}")
-    checkpoint.write_listing(checkpoint_dir, checkpoint_dir.parent / checkpoint.LISTING_FILE)
+        content, problem = read_output(path, name, spec)
+        if problem:
+            problems.append(f"{name} {problem}")
+            continue
+        if name == "result.json":
+            problem = campaign_result_problem(content)
+            if problem:
+                problems.append(problem)
+            (output_dir / name).write_text(json.dumps(content) + "\n")
+        else:
+            (output_dir / name).write_bytes(path.read_bytes())
     return problems
 
 
-def run_remote_campaigns(
-    ssh_client, pod_id, archive, secrets, campaign_subdirs, specs, main_sha, environ, campaign, work_dir
-):
-    state = ssh_client.run_command("uploading the campaign", build_upload_command(), UPLOAD_REPLY, archive)
-    state = state["state"].decode()
-    if state != "launched-before":
-        state = ssh_client.run_command("starting the campaign", build_start_command(), START_REPLY, secrets)
-        state = state["state"].decode()
-    log_message(f"campaign in {POD_DIR} of pod {pod_id}: {state}", to_stdout=True)
-    checkpoint_dir, snapshots_tried = campaign.parent / "checkpoint", set()
-
-    def keep_snapshots(indices):
-        fresh = {f"checkpoint/{index}/{CHECKPOINT_FILE}" for index in indices - snapshots_tried}
-        if not fresh:
-            return
-        snapshots_tried.update(indices)
-        for problem in download_checkpoints(
-            ssh_client, specs, main_sha, environ, fresh, checkpoint_dir, work_dir
-        ):
-            log_message(f"{problem}; it is tried again when the campaigns end")
-
-    exit_code, problems = wait_for_campaign(ssh_client, keep_snapshots), []
-    if exit_code is None:
-        exit_code = 1
-        problems.append(
-            "the campaign's worker in the pod ended without an exit code; it is not started again"
-        )
-    else:
-        log_message(f"the campaign ended, exit {exit_code}", to_stdout=True)
-    candidates = [
-        f"out/{subdir}/{name}" if subdir else f"out/{name}"
-        for subdir in campaign_subdirs
-        for name in CAMPAIGN_ARTIFACT_FILES
-    ] + [f"checkpoint/{index}/{CHECKPOINT_FILE}" for index in range(len(specs))]
-    report = ssh_client.run_command(
-        "listing the outputs", build_output_report_command(candidates), REPORT_REPLY
-    )
-    uid = report["uid"].decode(errors="replace")
-    available_outputs = report["outputs"].decode(errors="replace").splitlines()
-    if uid == CAMPAIGN_UID:
-        log_message(f"{POD_DIR}/uid: the campaigns ran as uid {CAMPAIGN_UID}", to_stdout=True)
-    else:
-        problems.append(
-            f"{POD_DIR}/uid is not {CAMPAIGN_UID}: the campaigns did not run as uid {CAMPAIGN_UID}"
-        )
-    problems += download_campaign_outputs(
-        ssh_client,
-        campaign_subdirs,
-        specs,
-        set(available_outputs),
-        campaign / "out",
-        work_dir,
-    )
-    problems += download_checkpoints(
-        ssh_client,
-        specs,
-        main_sha,
-        environ,
-        set(available_outputs),
-        checkpoint_dir,
-        work_dir,
-    )
-    return exit_code, problems
-
-
-def read_main_sha(campaign):
-    for line in (campaign / "container.env").read_text().splitlines():
-        if line.startswith("MAIN_SHA="):
-            return line.removeprefix("MAIN_SHA=")
-    raise ValueError(f"{campaign}/container.env has no MAIN_SHA")
-
-
-def read_pod_end(api_client, config, workload_id, workload_name, workspace):
-    user_id = ssh.fetch_safe_user_id(api_client)
-    details = ssh.retry_transient_errors(
-        f"reading workload {workload_id}",
-        lambda: workload.fetch_verified_workload(
-            api_client, config, workload_id, workload_name, workspace, user_id
-        ),
-    )
-    timeout_seconds = details.get("timeout")
-    if not isinstance(details.get("startTime"), str) or not safe_config.is_strict_integer(timeout_seconds):
-        raise client.SafeRequestError(f"workload {workload_id} gives no startTime and timeout")
-    started = datetime.fromisoformat(details["startTime"].removesuffix("Z"))
-    return started.replace(tzinfo=started.tzinfo or timezone.utc).timestamp() + timeout_seconds
-
-
-def fit_campaigns_to_pod(campaign, specs, pod_end, now):
-    """Shorten TIMEOUT_MINUTES to what the queues left of the pod and the request's deadline."""
-    env_path = campaign / "container.env"
-    lines = env_path.read_text().splitlines()
-    (planned,) = [
-        int(line.removeprefix("TIMEOUT_MINUTES=")) for line in lines if line.startswith("TIMEOUT_MINUTES=")
-    ]
-    end = min([pod_end, *(read_deadline(spec.get("deadline")) for spec in specs if spec.get("deadline"))])
-    available = int(end - now) // 60
-    if available < progress.min_pod_minutes(len(specs), started=True):
-        raise client.SafeRequestError(
-            f"{available} minutes left for {len(specs)} campaigns gives each loop"
-            f" under the {MIN_LOOP_MINUTES} minutes it needs"
-        )
-    minutes = min(planned, available - progress.POD_AFTER_CAMPAIGN_MINUTES)
-    lines = [f"TIMEOUT_MINUTES={minutes}" if line.startswith("TIMEOUT_MINUTES=") else line for line in lines]
-    env_path.write_text("".join(f"{line}\n" for line in lines))
-    log_message(f"the campaigns have {minutes} of the {planned} minutes check planned", to_stdout=True)
-
-
-def restore_checkpoints(campaign_subdirs, specs, main_sha, environ, prior_dir, work_dir):
-    restored = {}
-    for subdir, spec in zip(campaign_subdirs, specs):
-        if spec.get("resume") is not None:
-            name = f"{subdir}/{CHECKPOINT_FILE}" if subdir else CHECKPOINT_FILE
-            path = work_dir / f"restored-{subdir or 0}.tar.gz"
-            checkpoint.restore(spec, main_sha, environ, prior_dir, path)
-            restored[name] = path
-    return restored
-
-
-def execute_campaigns(args, environ):
-    config = safe_config.read_config(args.config)
-    workload_id, workload_name, workspace = ssh.workload_identity_from_env(environ, config)
-    runner_temp = environ.get("RUNNER_TEMP", "")
-    if not runner_temp or not Path(runner_temp).is_dir():
-        raise ValueError("RUNNER_TEMP is not a directory")
+def execute_campaign(campaign, output_dir, environ):
     model_key, model_url = environ.get("ANTHROPIC_API_KEY", ""), environ.get("ANTHROPIC_BASE_URL", "")
     if not model_key or not model_url or any(mark in model_key + model_url for mark in "\n\r\0"):
         raise ValueError("ANTHROPIC_API_KEY or ANTHROPIC_BASE_URL is empty or not one line")
-    campaign = Path(runner_temp) / "campaign"
-    files, campaign_subdirs = collect_campaign_inputs(campaign)
-    specs = [json.loads((campaign / subdir / "spec.json").read_text()) for subdir in campaign_subdirs]
-    main_sha = read_main_sha(campaign)
-    checkpoint_dir = Path(runner_temp) / "checkpoint"
-    checkpoint.write_listing(checkpoint_dir, checkpoint_dir.parent / checkpoint.LISTING_FILE)
-    work_dir = Path(tempfile.mkdtemp(prefix="shepherd-ssh-", dir=runner_temp))
-    exit_code, problems = 1, []
-    try:
-        api_client = client.SafeClient(config, environ)
-        pod_end = read_pod_end(api_client, config, workload_id, workload_name, workspace)
-        fit_campaigns_to_pod(campaign, specs, pod_end, time.time())
-        restored = restore_checkpoints(
-            campaign_subdirs, specs, main_sha, environ, Path(runner_temp) / "prior", work_dir
-        )
-        archive = build_upload_archive(campaign, files, restored)
-        secrets = f"{model_key}\n{model_url}\n".encode()
-        with ssh.open_pod_session(
-            api_client, config, environ, workload_id, workload_name, workspace, work_dir
-        ) as (ssh_client, pod_id):
-            exit_code, problems = run_remote_campaigns(
-                ssh_client,
-                pod_id,
-                archive,
-                secrets,
-                campaign_subdirs,
-                specs,
-                main_sha,
-                environ,
-                campaign,
-                work_dir,
-            )
-    except client.SafeRequestError as error:
-        problems.append(f"refused: {error}")
-        exit_code = exit_code or 1
-    except ssh.RunnerInterrupted as stop:
-        exit_code, problems = 128 + stop.signum, [*problems, f"stopped by {stop}"]
-    finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+    check_campaign_inputs(campaign)
+    spec = json.loads((campaign / "spec.json").read_text())
+    fit_to_deadline(campaign, spec, time.time())
+    exit_code = subprocess.run(
+        ["bash", str(RUN_SCRIPT), str(campaign)], env=dict(environ), check=False
+    ).returncode
+    log_message(f"the campaign ended, exit {exit_code}")
+    problems = keep_outputs(campaign / "out", spec, output_dir)
     for problem in problems:
         log_message(problem)
     return exit_code or (1 if problems else 0)
@@ -448,12 +160,15 @@ def execute_campaigns(args, environ):
 
 def main(argv, environ=None):
     environ = os.environ if environ is None else environ
-    parser = argparse.ArgumentParser(description="Run one attempt's campaigns in its Primus-SaFE pod.")
-    parser.add_argument("--config", required=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--campaign", type=Path, required=True, help="the checked campaign, campaign-input-<attempt>"
+    )
+    parser.add_argument("--out", type=Path, required=True, help="where the outputs that hold are written")
     args = parser.parse_args(argv)
     try:
-        return execute_campaigns(args, environ)
-    except (OSError, ValueError, KeyError, GitHubApiError) as error:
+        return execute_campaign(args.campaign, args.out, environ)
+    except (OSError, ValueError, KeyError) as error:
         log_message(f"{type(error).__name__}: {error}")
         return 2
 

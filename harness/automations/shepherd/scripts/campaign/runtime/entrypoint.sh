@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
-export INPUT_DIR=${INPUT_DIR:-${INPUT:-/campaign}} OUTPUT_DIR=${OUTPUT_DIR:-${OUTPUT:-/out}}
-export CAMPAIGN_WORK_DIR=${CAMPAIGN_WORK_DIR:-${B:-/work}}
-export RUNTIME_DIR=${RUNTIME_DIR:-${RUNTIME:-}}
+: "${INPUT_DIR:?}" "${OUTPUT_DIR:?}" "${CAMPAIGN_WORK_DIR:?}"
 spec_path=$INPUT_DIR/spec.json
 mkdir -p "$OUTPUT_DIR" "$CAMPAIGN_WORK_DIR/run"
 
@@ -17,13 +15,12 @@ export ANTHROPIC_SMALL_FAST_MODEL=$MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL=$MODEL
 
 cd "$CAMPAIGN_WORK_DIR" || exit 1
 : > "$CAMPAIGN_WORK_DIR/run/campaign.log"
-timeout -k 60s "${TIMEOUT_MINUTES}m" bash "$INPUT_DIR/run_campaign.sh" "$@" > "$CAMPAIGN_WORK_DIR/run/campaign.log" 2>&1 &
+timeout -k 60s "${TIMEOUT_MINUTES}m" bash "$INPUT_DIR/run_campaign.sh" > "$CAMPAIGN_WORK_DIR/run/campaign.log" 2>&1 &
 worker_pid=$!
 tail --pid="$worker_pid" -n +1 -s 0.1 -f "$CAMPAIGN_WORK_DIR/run/campaign.log" |
   while IFS= read -r line || [[ -n $line ]]; do printf 'step | %s\n' "${line:0:2000}"; done
 wait "$worker_pid"
 exit_code=$?
-[[ ${1:-} == bootstrap ]] && exit "$exit_code"
 unset "${!ANTHROPIC_@}"
 
 python3 "$INPUT_DIR/campaign_io.py" result "$spec_path" "$CAMPAIGN_WORK_DIR/run" "$CAMPAIGN_WORK_DIR/clone" "$MAIN_SHA" > "$OUTPUT_DIR/result.json"

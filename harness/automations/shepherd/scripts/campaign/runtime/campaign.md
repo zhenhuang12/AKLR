@@ -2,7 +2,7 @@
 
 The loop has ended. Finalize its kept candidate in `$RUN` using the pinned `$FORGE_TASK` and
 `$RUNTIME_DIR/review_guide/`. You are in `$REPO_DIR` at `$MAIN_SHA`. The spec names the goal
-and scored Points. The caller owns checkpoints, checks the committed result in a clean clone
+and scored Points. The caller checks the committed result in a clean clone
 and reports measurements to Shepherd. Inherit `HIP_VISIBLE_DEVICES`.
 
 ## What to do

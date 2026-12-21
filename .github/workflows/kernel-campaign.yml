@@ -1,0 +1,131 @@
+name: kernel-campaign
+
+# One campaign of optimize-and-deliver-kernels: the shepherd dispatches one run per target (gh-aw dispatch-workflow),
+# check validates it on a CPU runner, and execute runs it on a one-shot 8-GPU node of the runner aklr-gpu-mi355x
+# (aklr-safe-controller creates the SaFE node when it takes the job and removes it when the job ends), in a container of
+# the baseline's stack.json aiter_image. The campaign runs as UID 65534 and returns campaign-<attempt>; shepherd-wake
+# wakes the shepherd when the run completes.
+
+run-name: >-
+  ${{ format('campaign #{0} {1}', inputs.issue, fromJSON(inputs.payload).targets[0]) }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: The playbook whose campaign the run does.
+        required: true
+        type: choice
+        options: [optimize-and-deliver-kernels]
+      issue:
+        description: The request's issue number.
+        required: true
+        type: string
+      request_run_id:
+        description: The Shepherd run that recorded this request.
+        type: string
+        required: true
+      payload:
+        description: JSON with the one target's slug and an optional model, e.g. {"targets":["blocks1"]}.
+        required: true
+        type: string
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CAMPAIGN_DIR: harness/automations/shepherd/scripts/campaign
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && github.actor == 'aklr-shepherd[bot]'
+    runs-on: aklr-shepherd-safe
+    environment:
+      name: shepherd
+      deployment: false
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+    outputs:
+      attempt: ${{ github.run_attempt }}
+      image: ${{ steps.validate.outputs.image }}
+    steps:
+      - name: Start from an empty workspace
+        run: find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - id: validate
+        uses: ./harness/automations/shepherd/actions/check-campaign
+  execute:
+    needs: [check]
+    if: github.ref == 'refs/heads/main' && needs.check.result == 'success'
+    runs-on: aklr-gpu-mi355x
+    container:
+      # No options: the controller's GPU Deployment gives the GPUs, and its hook refuses other container settings.
+      image: ${{ needs.check.outputs.image }}
+      # The SaFE controller reads it: a campaign yields to CI's main runs.
+      env:
+        AKLR_GPU_PRIORITY: medium
+    environment:
+      name: shepherd
+      deployment: false
+    # From the runner's pickup: the node's start, the campaign's at most 200 minutes and the upload, within the
+    # controller's 4-hour limit on a node.
+    timeout-minutes: 235
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+    steps:
+      - name: Check the attempt's campaign
+        env:
+          CHECK_ATTEMPT: ${{ needs.check.outputs.attempt }}
+        run: |
+          if [[ $CHECK_ATTEMPT != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::error::attempt $GITHUB_RUN_ATTEMPT has no checked campaign of its own: re-run all jobs"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download the checked campaign
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: campaign-input-${{ github.run_attempt }}
+          path: campaign
+      - name: Recheck the issue after waiting for a node
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          ISSUE: ${{ inputs.issue }}
+        with:
+          script: |
+            const { data } = await github.rest.issues.get({ ...context.repo, issue_number: Number(process.env.ISSUE) });
+            if (data.state !== "open" || !data.labels.some(label => label.name === "shepherd:running")) {
+              core.setFailed("The request is no longer active.");
+            }
+      - name: Run the campaign as UID 65534
+        timeout-minutes: 210
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.SHEPHERD_LLM_API_KEY }}
+          ANTHROPIC_BASE_URL: ${{ vars.SHEPHERD_LLM_BASE_URL }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -I "$CAMPAIGN_DIR/execute.py" --campaign campaign --out campaign-out
+      - name: Upload the campaign's results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: campaign-${{ github.run_attempt }}
+          path: campaign-out/
+          if-no-files-found: ignore
+          retention-days: 30

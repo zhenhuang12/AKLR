@@ -8,7 +8,7 @@ on:
   issues:
     types: [closed]
   workflow_run:
-    workflows: [run-on-safe]
+    workflows: [kernel-campaign]
     types: [completed]
     branches: [main]
 
@@ -28,7 +28,7 @@ jobs:
       actions: write
       issues: read
     steps:
-      - name: Cancel outstanding pods for the closed request
+      - name: Cancel the closed request's outstanding campaigns
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           script: |
@@ -37,7 +37,7 @@ jobs:
             if (data.state !== "closed") return;
             for (const status of ["requested", "pending", "queued", "waiting", "in_progress"]) {
               const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
-                ...context.repo, workflow_id: "run-on-safe.yml", status, branch: "main",
+                ...context.repo, workflow_id: "kernel-campaign.yml", status, branch: "main",
                 actor: "aklr-shepherd[bot]", event: "workflow_dispatch", per_page: 100,
               });
               for (const run of runs) {

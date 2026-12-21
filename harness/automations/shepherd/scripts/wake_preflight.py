@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from github import api as github_api
-from github import run_on_safe
+from github import kernel_campaign
 
 RUNNING_LABEL = "shepherd:running"
 ALLOWED_REPOSITORY_PERMISSIONS = ("admin", "write")
@@ -62,7 +62,7 @@ def authorize_wake_actor(actor, allowed_bots):
 
 def validate_wake_request(wake):
     run = validate_source_run(wake)
-    issue = run_on_safe.issue_number_from_title(run)
+    issue = kernel_campaign.issue_number_from_title(run)
     if issue is None:
         raise StaleWakeError(f"run {wake['run_id']}'s title names no issue")
     request = github_api.get_github_json(f"/issues/{issue}")
@@ -79,8 +79,10 @@ def validate_source_run(wake):
     run = github_api.get_github_json(f"/actions/runs/{wake['run_id']}")
     if (run.get("head_repository") or {}).get("full_name") != repository:
         raise StaleWakeError(f"run {wake['run_id']} is not of {repository}'s own code")
-    if run.get("path") != run_on_safe.WORKFLOW_PATH or run.get("event") != "workflow_dispatch":
-        raise StaleWakeError(f"run {wake['run_id']} is not a dispatched run of {run_on_safe.WORKFLOW_PATH}")
+    if run.get("path") != kernel_campaign.WORKFLOW_PATH or run.get("event") != "workflow_dispatch":
+        raise StaleWakeError(
+            f"run {wake['run_id']} is not a dispatched run of {kernel_campaign.WORKFLOW_PATH}"
+        )
     if run.get("head_branch") != "main":
         raise StaleWakeError(f"run {wake['run_id']} is on {run.get('head_branch')}, not main")
     if run.get("run_attempt") != wake["attempt"]:
@@ -149,7 +151,7 @@ def preflight(allowed_bots):
 def main(argv):
     parser = argparse.ArgumentParser(
         description=(
-            "Decide, before any agent runs, whether the end of one run-on-safe run attempt "
+            "Decide, before any agent runs, whether the end of one kernel-campaign run attempt "
             "resumes the shepherd."
         )
     )

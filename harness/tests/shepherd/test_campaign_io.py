@@ -1,11 +1,9 @@
 import importlib.util
-import io
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tarfile
 from pathlib import Path
 
 import pytest
@@ -27,6 +25,7 @@ def run(*args, code=0):
 def spec(tmp_path, **more):
     value = {
         "id": "c77",
+        "slug": "t0",
         "issue": "5",
         "goal": "Goal: 1.2x on every Point",
         "deadline": "2027-01-15T00:00:00Z",
@@ -154,18 +153,12 @@ def test_env_prints_spec_as_shell_assignments(tmp_path):
         "GOAL='Goal: 1.2x on every Point'",
         "DEADLINE_UNIX=1799971200",
         "MAX_ROUNDS=0",
-        "ROOFLINE_TARGET=0",
         "BACKEND=flydsl",
-        "MODE=new",
         "LOOP_HOURS=1.5",
         "MODEL=claude-opus-5-5",
-        f"SCHEMA_PATH={SCHEMA}",
-        "NAME=name",
     ]
-    legacy = run("env", spec(tmp_path, goal=None, deadline=None, max_rounds=3, roofline_target=1, resume={}))
-    assert {"GOAL=''", "DEADLINE_UNIX=0", "MAX_ROUNDS=3", "ROOFLINE_TARGET=1.0", "RESUME=1"} <= set(
-        legacy.splitlines()
-    )
+    bare = run("env", spec(tmp_path, goal=None, deadline=None, max_rounds=3))
+    assert {"GOAL=''", "DEADLINE_UNIX=0", "MAX_ROUNDS=3"} <= set(bare.splitlines())
     assert not any(
         line.startswith("REACH=")
         for line in run("env", spec(tmp_path, goal="Goal: Reach at least 1.2x over aiter")).splitlines()
@@ -180,8 +173,6 @@ def test_env_prints_spec_as_shell_assignments(tmp_path):
         {"goal": 5},
         {"max_rounds": -1},
         {"max_rounds": True},
-        {"roofline_target": 1.01},
-        {"roofline_target": True},
         {"id": "../c77"},
     ],
     ids=lambda value: repr(value),
@@ -811,10 +802,10 @@ def materialize(schema, root, **_):
 
 
 @pytest.mark.parametrize(
-    ("goal", "original", "delivered", "runs", "comparison", "times"),
+    ("repeat", "original", "delivered", "runs", "comparison", "times"),
     [
         (
-            None,
+            False,
             [2.0],
             [1.0],
             ["original_ms", "delivered_ms"],
@@ -822,7 +813,7 @@ def materialize(schema, root, **_):
             (2.0, 1.0),
         ),
         (
-            None,
+            False,
             [1.0, 0.9],
             [1.01, 0.95],
             ["original_ms", "delivered_ms", "delivered_ms", "original_ms"],
@@ -830,19 +821,26 @@ def materialize(schema, root, **_):
             (0.9, 0.95),
         ),
         (
-            "Goal: Reach at least 1.2x over its original incumbent",
+            True,
             [1.2, 1.19],
             [1.0, 1.0],
             ["original_ms", "delivered_ms", "delivered_ms", "original_ms"],
             {"available": True, "repeated": True},
             (1.19, 1.0),
         ),
-        (None, [2.0], [None], ["original_ms", "delivered_ms"], {"available": False, "repeated": False}, None),
+        (
+            False,
+            [2.0],
+            [None],
+            ["original_ms", "delivered_ms"],
+            {"available": False, "repeated": False},
+            None,
+        ),
     ],
     ids=["clear", "near-tie-repeated", "reach-repeated", "driver-misses-a-point"],
 )
 def test_validation_times_the_original_kernel_on_the_same_driver(
-    tmp_path, goal, original, delivered, runs, comparison, times
+    tmp_path, repeat, original, delivered, runs, comparison, times
 ):
     fake = tmp_path / "fake"
     (fake / "forge_task").mkdir(parents=True)
@@ -864,7 +862,7 @@ def test_validation_times_the_original_kernel_on_the_same_driver(
     summary = json.loads(
         run(
             "validation",
-            spec(tmp_path, mode="reoptimize", goal=goal),
+            spec(tmp_path, mode="reoptimize", repeat_benchmark=repeat),
             report_dir,
             root,
             base,
@@ -1012,12 +1010,12 @@ def run_entrypoint(tmp_path, worker, minutes="1", key="model-key", code=0):
 def test_entrypoint_passes_spec_and_model_gateway(tmp_path):
     log = run_entrypoint(
         tmp_path,
-        'echo "$MODE $BACKEND $LOOP_HOURS $ANTHROPIC_BASE_URL $ANTHROPIC_SMALL_FAST_MODEL";'
+        'echo "$BACKEND $LOOP_HOURS $ANTHROPIC_BASE_URL $ANTHROPIC_SMALL_FAST_MODEL";'
         ' echo "${ANTHROPIC_CUSTOM_HEADERS%%:*} ${#ANTHROPIC_API_KEY}"; exit 3',
         code=3,
     )
     assert [line[7:] for line in log.splitlines() if line.startswith("step | ")] == [
-        "new flydsl 1.5 https://gateway/Anthropic claude-opus-5-5",
+        "flydsl 1.5 https://gateway/Anthropic claude-opus-5-5",
         "Ocp-Apim-Subscription-Key 9",
     ]
 
@@ -1090,155 +1088,6 @@ def test_entrypoint_returns_result_patch_and_log_tail(tmp_path):
     assert "worked" in (tmp_path / "out/log_tail.txt").read_text()
 
 
-FORGE_TASK = SCRIPT.parents[5] / "scripts/forge_task"
-START = "a" * 40
-
-
-def make_task(parent, secret=None):
-    task = parent / "c77/task"
-    workspace = task / "workspace"
-    (workspace / "forge_experiments").mkdir(parents=True)
-    (workspace / "kernel.py").write_text("KERNEL = 1\n")
-    (workspace / "driver.py").write_text(f"AKLR_ROOT = {str(parent / 'c77/clone')!r}\n")
-    (workspace / "program.md").write_text("# brief\n")
-    git = ["git", "-C", str(workspace), "-c", "user.name=t", "-c", "user.email=t@t"]
-    subprocess.run(["git", "init", "-q", str(workspace)], check=True)
-    if secret:
-        (workspace / "leak.txt").write_text(secret)
-        subprocess.run([*git, "add", "-A"], check=True)
-        subprocess.run([*git, "commit", "-qm", "leak"], check=True)
-        subprocess.run([*git, "rm", "-q", "leak.txt"], check=True)
-    subprocess.run([*git, "add", "-A"], check=True)
-    subprocess.run([*git, "commit", "-qm", "task"], check=True)
-    (workspace / "__pycache__").mkdir()
-    (workspace / "__pycache__/kernel.cpython-310.pyc").write_bytes(b"cache")
-    (workspace / ".forge_task_reference").mkdir()
-    (workspace / ".forge_task_reference/example.py").write_text("HYPERLOOM = 1\n")
-    (workspace / "forge_experiments/huge.trace").write_bytes(b"\0" * ((16 << 20) + 1))
-    state = {"session_status": "paused", "termination_reason": "budget_exhausted", "iteration": 3}
-    (workspace / "forge_experiments/run_state.json").write_text(json.dumps(state))
-    (task / "baseline.json").write_text('{"wall_ms": 1.0, "case_times": {}}')
-    (task / "schema.json").write_text("{}")
-    (task / "forge_loop.log").write_text("not carried\n")
-    return task
-
-
-def checkpoint(task, output, code=0, key=None):
-    env = {name: value for name, value in os.environ.items() if not name.startswith("ANTHROPIC_")}
-    completed = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), "checkpoint", str(task), START, str(output), str(code)],
-        capture_output=True,
-        text=True,
-        env=env | ({"ANTHROPIC_API_KEY": key} if key else {}),
-    )
-    assert completed.returncode == 0, completed.stderr
-    return json.loads(completed.stdout)
-
-
-def test_time_paused_loop_checkpoint_restores_at_the_same_path(tmp_path):
-    parent = tmp_path / "tasks"
-    task = make_task(parent)
-    jit = task / "workspace/forge_experiments/aiter_cache/jit"
-    jit.mkdir(parents=True)
-    (jit / "module.so").symlink_to(tmp_path / "previous-pod.so")
-    archive = tmp_path / "out/checkpoint.tar.gz"
-    archive.parent.mkdir()
-    status = checkpoint(task, archive)
-    assert status["available"] and status["skipped"] == ["workspace/forge_experiments/huge.trace"]
-    assert not archive.with_name("checkpoint.tar.gz.part").exists()
-    with tarfile.open(archive) as packed:
-        names = packed.getnames()
-    assert "task/workspace/.git/HEAD" in names and "task/baseline.json" in names
-    assert not [name for name in names if "__pycache__" in name or ".forge_task_reference" in name]
-    assert "task/forge_loop.log" not in names
-    assert not any("aiter_cache" in name for name in names)
-    shutil.move(parent / "c77", tmp_path / "old-pod")
-    root = Path(run("restore", archive, parent, START, "triton", FORGE_TASK).strip())
-    assert root == parent / "c77"
-    workspace = root / "task/workspace"
-    assert (workspace / "driver.py").read_text() == f"AKLR_ROOT = {str(root / 'clone')!r}\n"
-    status_output = subprocess.run(
-        ["git", "-C", str(workspace), "status", "--porcelain", "--untracked-files=no"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    assert status_output == ""
-    wrapper = (root / "task/forge_loop_resume.sh").read_text()
-    assert sys.executable in wrapper and "--resume" in wrapper and "--baseline-json" in wrapper
-    assert str(root / "clone/harness/skills/kernel-optimization-book") in wrapper
-
-
-@pytest.mark.parametrize(
-    ("code", "reason", "key", "secret"),
-    [
-        (2, "budget_exhausted", None, None),
-        (0, "directions_exhausted", None, None),
-        (0, "budget_exhausted", "model-key-123", "model-key-123"),
-    ],
-    ids=["failed-session", "not-a-time-pause", "gateway-key-in-git-history"],
-)
-def test_checkpoint_is_withheld(tmp_path, code, reason, key, secret):
-    task = make_task(tmp_path / "tasks", secret=secret)
-    state = task / "workspace/forge_experiments/run_state.json"
-    state.write_text(json.dumps({"session_status": "paused", "termination_reason": reason, "iteration": 3}))
-    archive = tmp_path / "checkpoint.tar.gz"
-    status = checkpoint(task, archive, code, key)
-    assert not status["available"] and not archive.exists()
-
-
-def write_archive(path, root, members, start=START):
-    with tarfile.open(path, "w:gz") as packed:
-        manifest = json.dumps({"root": str(root), "start": start}).encode()
-        info = tarfile.TarInfo("checkpoint.json")
-        info.size = len(manifest)
-        packed.addfile(info, io.BytesIO(manifest))
-        for member in members:
-            packed.addfile(member, io.BytesIO(b"x" * member.size) if member.isfile() else None)
-
-
-def symlink(name, target):
-    member = tarfile.TarInfo(name)
-    member.type, member.linkname = tarfile.SYMTYPE, target
-    return member
-
-
-@pytest.mark.parametrize(
-    ("root_name", "start", "members"),
-    [
-        ("c77", "b" * 40, []),
-        ("..", START, []),
-        ("c77", START, [tarfile.TarInfo("outside")]),
-        ("c77", START, [symlink("task/link", "../../sentinel")]),
-        ("c77", START, [symlink("task/link", "../.."), tarfile.TarInfo("task/link/sentinel")]),
-    ],
-    ids=[
-        "another-start",
-        "root-outside-parent",
-        "member-outside-task",
-        "escaping-link",
-        "write-through-link",
-    ],
-)
-def test_restore_refuses_an_unsafe_checkpoint(tmp_path, root_name, start, members):
-    parent = tmp_path / "tasks"
-    sentinel = tmp_path / "sentinel"
-    sentinel.write_text("kept\n")
-    archive = tmp_path / "checkpoint.tar.gz"
-    write_archive(archive, parent / root_name, members, start)
-    run("restore", archive, parent, START, "triton", FORGE_TASK, code=2)
-    assert sentinel.read_text() == "kept\n"
-
-
-def test_restore_never_reuses_an_existing_root(tmp_path):
-    parent = tmp_path / "tasks"
-    task = make_task(parent)
-    archive = tmp_path / "checkpoint.tar.gz"
-    assert checkpoint(task, archive)["available"]
-    run("restore", archive, parent, START, "triton", FORGE_TASK, code=2)
-    assert (task / "forge_loop.log").read_text() == "not carried\n"
-
-
 @pytest.mark.parametrize("loop_exit", [None, 1], ids=["no-loop-record", "failed-session"])
 def test_result_ignores_a_loop_state_this_session_did_not_end_cleanly(tmp_path, loop_exit):
     root, git, base = clone(tmp_path)
@@ -1250,14 +1099,12 @@ def test_result_ignores_a_loop_state_this_session_did_not_end_cleanly(tmp_path, 
     result = json.loads(run("result", spec(tmp_path), run_dir, root, base))
     assert (result["loop"], result["ended"]) == (None, None)
     assert result["loop_exit_code"] == loop_exit
-    assert result["checkpoint"] == {"available": False, "reason": "not written"}
 
 
-def test_result_reports_native_ending_and_checkpoint(tmp_path):
+def test_result_reports_the_native_ending(tmp_path):
     root, git, base = clone(tmp_path)
     run_dir = tmp_path / "run"
     write_loop_state(run_dir, "paused", "round_budget_exhausted")
-    (run_dir / "checkpoint.json").write_text('{"available": true, "reason": null, "bytes": 9}')
     result = json.loads(run("result", spec(tmp_path), run_dir, root, base))
     assert result["loop"] == {
         "session_status": "paused",
@@ -1266,4 +1113,3 @@ def test_result_reports_native_ending_and_checkpoint(tmp_path):
     }
     assert (result["ended"], result["loop_exit_code"]) == ("round_budget_exhausted", 0)
     assert "termination_reason" not in result and "iteration" not in result
-    assert result["checkpoint"]["available"]

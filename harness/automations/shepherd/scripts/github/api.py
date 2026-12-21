@@ -93,3 +93,8 @@ def fetch_items_created(path, key, start, end=None):
     if (len(items) < total) if isinstance(total, int) else not ended:
         raise RuntimeError(f"GitHub listed {len(items)} of the {total} of {path} created {created}")
     return items
+
+
+def build_run_url(environ, run_id):
+    server = environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    return f"{server}/{environ['GITHUB_REPOSITORY']}/actions/runs/{run_id}"

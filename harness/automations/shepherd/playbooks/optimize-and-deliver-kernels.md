@@ -1,7 +1,8 @@
 # Optimize and deliver kernels
 
-Each target has one campaign across pods. KernelForge chooses techniques and when directions run out.
-Shepherd schedules work, judges the user's goal and delivers the best eligible result.
+Each target gets one campaign: one run of `kernel-campaign` on its own 8-GPU node of the runner
+`aklr-gpu-mi355x`, at most 200 minutes, from a fresh start. KernelForge chooses techniques and when
+directions run out. Shepherd schedules work, judges the user's goal and delivers the best eligible result.
 
 ## Route
 
@@ -32,18 +33,16 @@ rerouting. For new work write `/tmp/gh-aw/cache-memory/request.json` following t
   Set `repeat_benchmark: true` on reoptimization targets requiring threshold confirmation or
   an explicit repeat. Near ties are always rechecked. End-to-end claims need matched benchmarks.
 - Add only explicit limits at request level. `deadline` includes queuing (UTC like started).
-  `gpu_minutes` is shared across all GPUs and pods (GPU-hours × 60). Money requires a rate.
-  `campaigns_per_gpu` is a sequential ceiling. `max_rounds` counts native rounds across resumes,
-  `loop_hours` bounds one invocation. Put roofline targets in the goal and require measured
-  evidence. Only older Hyperloom baselines accept the optional `roofline_target` fraction.
+  `max_rounds` caps the native rounds of each campaign, `loop_hours` bounds its loop. A GPU budget,
+  money or more campaigns per target cannot be set: say so instead of recording one. Put roofline
+  targets in the goal and require measured evidence.
 - Save the request, comparisons, plan and decisions in the issue's working notes. Set
   `shepherd:running` with `depends-on` referencing the first dashboard's `output_id`.
 
 ## Continue
 
 Read `/tmp/gh-aw/agent/shepherd-campaigns/{progress,index}.json`, the accepted request, returned
-evidence and PRs. Preserve the best validated and best deliverable results across resumes and
-`rejected_attempts`. Keep incomplete history pending. Escalate an unrecoverable request via
+evidence and PRs. Keep incomplete history pending. Escalate an unrecoverable request via
 `shepherd:needs-diagnose` after independent work drains.
 
 - **Validation passed** requires matching issue, target, base, head and axes, accuracy and stress
@@ -56,23 +55,18 @@ evidence and PRs. Preserve the best validated and best deliverable results acros
   on any reoptimized Point. Report a passing mean and regressing Points separately. An eligible
   draft below Reach must state the gap.
 
-Judge Reach even after native `gate_met` or `roofline_target_met`. Continue within limits if the
-candidate fails delivery checks. Append finished slugs to `retired` on eligible Reach, direction
-exhaustion, force stop or user limit, including targets awaiting delivery. A short launch window
-affects new pods only. On closure harvest without dispatch.
+Judge Reach even after native `gate_met` or `roofline_target_met`. A target whose campaign ended is in
+`finished_slugs` and gets no second campaign; one whose loop crashed is in `blocked_slugs`. Append
+finished slugs to `retired`, including targets awaiting delivery. On closure harvest without dispatch.
 
 ## Launch
 
-Backfill `launchable` targets every pass, untried first. Maximize independent pods within runner,
-workspace and GPU capacity. Share sequentially only with owner permission, scarce capacity, equal
-ranks and enough time. Resume time pauses alone even at zero KEEP. Missing checkpoints or uncertain
-rounds block only affected targets. Resolve contention or orchestration failures before one safe retry.
+Dispatch every `launchable` target each pass, untried first: the runner's controller queues what
+does not fit yet. A target whose run ended before its loop started is launchable again; launch it
+once more only after the cause is understood.
 
-Send one `run_on_safe` per pod with task `optimize-and-deliver-kernels`, issue, request_run_id,
-workspace and JSON-string payload `{"targets":["blocks1"]}`. The scheduler binds the latest
-checkpoint automatically. Use default model and longest pod unless otherwise requested.
-Only for explicit GPU budgets allocate integer `gpu_minutes` from the unreserved balance,
-at least ranks × min_minutes_by_count[group size − 1].
+Send one `kernel_campaign` per target with task `optimize-and-deliver-kernels`, issue, request_run_id
+and JSON-string payload `{"targets":["blocks1"]}`. Use the default model unless otherwise requested.
 
 ## Deliver after search
 
@@ -98,15 +92,14 @@ for closure or limits cutting search short. Explain the stop or Reach gap.
 
 On first publication or material change, use `add_comment` with the issue's `item_number` and
 English `body`. Omit `comment_id`: gh-aw replaces the existing `aklr-shepherd[bot]` dashboard.
-Never make `add_comment` depend on `run_on_safe` or `dispatch_workflow`. Confirm dispatch from Actions
-on the next wake and refresh links and pod transitions. Lead with **Kernel Optimization**,
+Never make `add_comment` depend on `kernel_campaign` or `dispatch_workflow`. Confirm dispatch from Actions
+on the next wake and refresh links. Lead with **Kernel Optimization**,
 status, workload, platform, **Goal** against the pinned baseline and any explicit limits remaining.
 
 In **Highlights**, explain gains and regressions. Count goals met, eligible targets and distinct
-PRs separately. Count each target once as Pending, Assigned (queued or active), Completed (eligible
+PRs separately. Count each target once as Pending, Assigned (queued or running), Completed (eligible
 Reach or normal Maximize finish), Stopped (early end or shortfall) or Blocked (needs recovery).
-Keep search status while delivery waits. Only `active_target.slug` gets its observed `phase`
-(Preparing, Running, Finalizing or Validating). Count these under Assigned. Keep queued peers Assigned.
+Keep search status while delivery waits.
 
 Keep **Campaigns** expanded with `Kernel | Status | Speedup | PR`. List every target in request
 order from the first plan. Link each short name, distinguished by specialization and Points, to
@@ -118,13 +111,9 @@ a unique `temporary_id` and `output_id`. Use plain `Draft #aw_pr1` for temporary
 
 - **Benchmark results** — show paired baseline → candidate latency with units and speedup per
   Point. Link the evidence and separate **Best validated** from **Delivered** when they differ.
-- **GPU resources** — `Kernel | GPU | Status`, one row per attempt including `previous_attempts`
-  and resumes. Group shared kernels in order. Link the workflow until run IDs arrive, then use
-  `Queued · [Actions](url)` in the runner queue. A verified `workload_id` adds the Pod link.
-  Show GPU wait until `pod_ready`, then `Running · [Pod](url) · [Actions](url)`. Use
-  `<SaFE origin>/training/detail?id=<workload_id>` and `<run URL>/attempts/<attempt>`. Count GPUs
-  once per live pod. On completion show Released only for `release: success`, otherwise unconfirmed.
-  Flag failed cleanup and any full-window budget charge.
+- **GPU runs** — `Kernel | Run | Status`, one row per run of `kernel-campaign`. Link the workflow until
+  run IDs arrive, then `Queued · [Actions](url)` or `Running · [Actions](url)` with
+  `<run URL>/attempts/<attempt>`, and the run's conclusion when it ends.
 
 Show **Blockers** only for unresolved problems, linking affected runs and explaining recovery.
 Close with **What's next** or 3–5 final findings, then a UTC **Snapshot** timestamp linked to this

@@ -108,7 +108,6 @@ def run_campaigns(tmp_path, number, *arguments, bootstrap=FAKE_BOOTSTRAP, inputs
             "GOAL": "",
             "DEADLINE_UNIX": "0",
             "MAX_ROUNDS": "0",
-            "ROOFLINE_TARGET": "0",
             "EFFORT": "high",
             "TIMEOUT_MINUTES": "60",
             "MAIN_SHA": "0" * 40,
@@ -120,34 +119,6 @@ def run_campaigns(tmp_path, number, *arguments, bootstrap=FAKE_BOOTSTRAP, inputs
         process_result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
         ended.append((process_result.stdout, process_result.returncode))
     return ended
-
-
-def test_shared_pod_installs_one_read_only_runtime_before_its_campaigns(tmp_path):
-    runtime = tmp_path / "runtime"
-    ((installed, install_code),) = run_campaigns(tmp_path, 1, "bootstrap", RUNTIME_DIR=str(runtime))
-    assert install_code == 0, installed
-    ended = run_campaigns(tmp_path, 3, RUNTIME_DIR=str(runtime))
-    assert [code for _, code in ended] == [128, 128, 128], ended
-    for campaign_index in range(3):
-        assert read_steps(tmp_path, campaign_index) == [
-            ("runtime", 0),
-            ("clone", 0),
-            ("baseline", 128),
-            ("end", 128),
-        ]
-    assert (tmp_path / "count").read_text().count("run") == 1
-    assert not runtime.stat().st_mode & 0o222 and not (runtime / "aiter-jit/module.so").stat().st_mode & 0o222
-    for campaign_index in range(3):
-        own = tmp_path / str(campaign_index) / "b"
-        assert (own / "clone/.git/objects/info/alternates").read_text().startswith(str(runtime / "aklr"))
-        assert (own / "aiter-jit/module.so").stat().st_mode & 0o200 and (own / "home").is_dir()
-    subprocess.run(["chmod", "-R", "u+w", str(runtime)], check=True)
-
-
-def test_shared_campaign_without_installed_runtime_ends_without_installing(tmp_path):
-    ((printed, code),) = run_campaigns(tmp_path, 1, RUNTIME_DIR=str(tmp_path / "runtime"))
-    assert code == 1 and "shared runtime" in printed
-    assert not (tmp_path / "count").exists() and not (tmp_path / "0/b/clone").exists()
 
 
 def test_single_campaign_installs_own_runtime(tmp_path):
@@ -390,7 +361,7 @@ def test_campaign_runs_the_runtime_venv(tmp_path):
 @pytest.mark.parametrize(
     ("slot_minutes", "loop_hours", "low", "high"),
     [("150", "4", 1.7, 1.75), ("300", "4", 4.0, 4.0), ("300", "2", 2.0, 2.0)],
-    ids=["shared-slot", "whole-pod", "loop-hours-ceiling"],
+    ids=["short-slot", "long-slot", "loop-hours-ceiling"],
 )
 def test_loop_leaves_forty_minutes_of_the_slot_after_it(tmp_path, slot_minutes, loop_hours, low, high):
     run_pinned_campaign(tmp_path, TIMEOUT_MINUTES=slot_minutes, LOOP_HOURS=loop_hours)
@@ -401,27 +372,19 @@ def test_loop_leaves_forty_minutes_of_the_slot_after_it(tmp_path, slot_minutes, 
     assert "--max-rounds" not in options and "--roofline-target" not in options
 
 
-@pytest.mark.parametrize("legacy_pin", ["", "c" * 40], ids=["in-tree", "hyperloom"])
-def test_loop_honors_goal_rounds_and_deadline_on_the_pinned_engine(tmp_path, legacy_pin):
+def test_loop_honors_goal_rounds_and_deadline_on_the_pinned_engine(tmp_path):
     deadline = int(time.time()) + 180 * 60
     run_pinned_campaign(
         tmp_path,
         LOOP_HOURS="4",
-        HYPERLOOM_SHA=legacy_pin,
         GOAL="Goal: 1.2x on every Point",
         MAX_ROUNDS="7",
-        ROOFLINE_TARGET="0.8",
         DEADLINE_UNIX=str(deadline),
     )
     ((_, *options),) = read_loop_runs(tmp_path)
     assert options[options.index("--max-rounds") + 1] == "7"
     assert 2.2 <= float(options[options.index("--max-hours") + 1]) <= 2.25
-    if legacy_pin:
-        assert options[options.index("--roofline-target") + 1] == "0.8"
-        assert options[options.index("--roofline-ceiling") + 1] == "on"
-        assert deadline - 46 * 60 <= int(options[options.index("--deadline-unix") + 1]) <= deadline - 45 * 60
-    else:
-        assert not {"--deadline-unix", "--roofline-ceiling", "--roofline-target"}.intersection(options)
+    assert not {"--deadline-unix", "--roofline-ceiling", "--roofline-target"}.intersection(options)
     workspace = tmp_path / "tasks/c0/task/workspace"
     assert (
         (workspace / "program.md")
@@ -434,13 +397,6 @@ def test_loop_honors_goal_rounds_and_deadline_on_the_pinned_engine(tmp_path, leg
         text=True,
     )
     assert status.stdout == ""
-
-
-def test_time_paused_loop_leaves_a_checkpoint_before_the_agent(tmp_path):
-    run_pinned_campaign(tmp_path)
-    checkpoint = json.loads((tmp_path / "0/b/run/checkpoint.json").read_text())
-    assert checkpoint["available"] and (tmp_path / "0/out/checkpoint.tar.gz").is_file()
-    assert json.loads((tmp_path / "0/b/run/loop.json").read_text()) == {"exit_code": 0}
 
 
 def test_a_driver_in_another_session_is_gone_before_resume(tmp_path, monkeypatch):
@@ -478,12 +434,10 @@ def test_reach_goal_delivery_is_admitted_by_one_aklr_validate(tmp_path):
         ({"LOOP_CODE": "3"}, 1),
         ({"LOOP_CODE": "3", "LOOP_STATUS": "running"}, 2),
     ],
-    ids=["no-time-pause", "failed-session-with-a-paused-state", "crash-resumed-once"],
+    ids=["clean-ending", "failed-session-with-a-paused-state", "crash-resumed-once"],
 )
-def test_only_a_time_pause_of_a_clean_session_leaves_a_checkpoint(tmp_path, more, runs):
+def test_only_a_crashed_session_is_resumed_once(tmp_path, more, runs):
     run_pinned_campaign(tmp_path, **more)
-    assert not (tmp_path / "0/out/checkpoint.tar.gz").exists()
-    assert not json.loads((tmp_path / "0/b/run/checkpoint.json").read_text())["available"]
     assert [Path(script).name for script, *_ in read_loop_runs(tmp_path)] == [
         "forge_loop.sh",
         "forge_loop_resume.sh",
@@ -498,14 +452,6 @@ def test_campaign_prompt_publishes_with_the_tool_the_script_prepared_with():
 
 def test_validate_reads_only_schema_files_the_campaign_kept():
     assert "git diff --name-only --diff-filter=d " in (RUNNER / "run_campaign.sh").read_text()
-
-
-NAMES = {
-    "INPUT": "INPUT_DIR",
-    "OUTPUT": "OUTPUT_DIR",
-    "B": "CAMPAIGN_WORK_DIR",
-    "RUNTIME": "RUNTIME_DIR",
-}
 
 
 def make_entrypoint_campaign(tmp_path, run_campaign):
@@ -549,34 +495,3 @@ def test_campaign_process_holding_the_log_does_not_hold_the_entrypoint(tmp_path)
     assert "step | left one behind" in process_result.stdout and time.monotonic() - started < 20
     assert (tmp_path / "proof").exists()
     assert json.loads((tmp_path / "out/result.json").read_text()) == {"stage": "started"}
-
-
-@pytest.mark.parametrize("current", [False, True], ids=["legacy-only", "current-wins"])
-def test_legacy_folder_names_are_supported(tmp_path, current):
-    campaign = make_entrypoint_campaign(
-        tmp_path, "".join(f'echo "{new}=${{{new}}}"\n' for new in NAMES.values())
-    )
-    legacy = {old: str(tmp_path / f"legacy-{old}") for old in NAMES}
-    legacy["INPUT"] = str(campaign)
-    renamed = {new: str(tmp_path / f"current-{new}") for new in NAMES.values()} if current else {}
-    if current:
-        renamed["INPUT_DIR"] = str(campaign)
-        legacy["INPUT"] = str(tmp_path / "missing")
-    env = {
-        name: value for name, value in os.environ.items() if name not in NAMES and name not in NAMES.values()
-    }
-    env |= {
-        "ANTHROPIC_API_KEY": "key",
-        "ANTHROPIC_BASE_URL": "https://example.invalid",
-        "TIMEOUT_MINUTES": "1",
-        "MAIN_SHA": "0" * 40,
-        **legacy,
-        **renamed,
-    }
-    process_result = subprocess.run(
-        ["bash", str(campaign / "entrypoint.sh")], env=env, capture_output=True, text=True, timeout=60
-    )
-    assert process_result.returncode == 0, process_result.stdout + process_result.stderr
-    for old, new in NAMES.items():
-        expected = renamed[new] if current else legacy[old]
-        assert f"step | {new}={expected}" in process_result.stdout

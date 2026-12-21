@@ -18,7 +18,7 @@ shared=("$src"/shared/*.md)
 ((${#sources[@]})) || { echo "no workflow sources in $src" >&2; exit 1; }
 
 mkdir -p "$stage/$dst/shared" "$stage/$aw"
-cp -p "${sources[@]}" "$dst/run-on-safe.yml" "$stage/$dst/"
+cp -p "${sources[@]}" "$dst/kernel-campaign.yml" "$stage/$dst/"
 ((${#shared[@]} == 0)) || cp -p "${shared[@]}" "$stage/$dst/shared/"
 [[ ! -d $aw ]] || cp -pR "$aw/." "$stage/$aw/"
 [[ ! -f .gitattributes ]] || cp -p .gitattributes "$stage/"

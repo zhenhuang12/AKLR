@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
 started_at_s=$(date +%s)
-# The driver forge_task writes holds absolute paths, and KernelForge resumes only the same driver.
 task_parent=${TASK_PARENT:-/tmp/aklr-shepherd}
 loop_grace_s=900
 export CACHE_ROOT=${CACHE_ROOT:-$CAMPAIGN_WORK_DIR/tmp} RUN_DIR=$CAMPAIGN_WORK_DIR/run
@@ -32,89 +31,57 @@ supervise() {
 }
 
 log "bootstrap (${TIMEOUT_MINUTES%.*} min slot)"
-echo preparing > "$OUTPUT_DIR/phase"
-bootstrap_runtime() { timeout 45m bash "$INPUT_DIR/bootstrap.sh" > "$RUN_DIR/bootstrap.log" 2>&1; }
-bootstrap_failed() {
+export RUNTIME_DIR=$CAMPAIGN_WORK_DIR
+run_stage bootstrap timeout 45m bash "$INPUT_DIR/bootstrap.sh" > "$RUN_DIR/bootstrap.log" 2>&1 || {
+  exit_code=$?
   log "bootstrap failed"; tail -n 60 "$RUN_DIR/bootstrap.log"
-  [[ -n ${1:-} ]] && end_campaign "$1"
-  exit 1
+  end_campaign "$exit_code"
 }
-if [[ ${1:-} == bootstrap ]]; then
-  { bootstrap_runtime && chmod -R a-w "$RUNTIME_DIR"; } || bootstrap_failed
-  grep -E '^(flydsl|install) ' "$RUN_DIR/bootstrap.log"
-  exit 0
-elif [[ -n ${RUNTIME_DIR:-} ]]; then
-  run_stage runtime test -f "$RUNTIME_DIR/venv/bin/activate" || {
-    exit_code=$?
-    log "the pod's shared runtime is not installed"; end_campaign "$exit_code"
-  }
-else
-  export RUNTIME_DIR=$CAMPAIGN_WORK_DIR
-  run_stage bootstrap bootstrap_runtime || { exit_code=$?; bootstrap_failed "$exit_code"; }
-fi
-[[ -f $RUN_DIR/bootstrap.log ]] && grep -E '^(flydsl|install) ' "$RUN_DIR/bootstrap.log"
+grep -E '^(flydsl|install) ' "$RUN_DIR/bootstrap.log"
 export HOME=$CAMPAIGN_WORK_DIR/home PATH=$RUNTIME_DIR/home/.local/bin:$PATH
 export AITER_USE_SYSTEM_TRITON=1 AITER_JIT_DIR=$CAMPAIGN_WORK_DIR/aiter-jit GPU_ARCHS=gfx950 IS_SANDBOX=1
-clone_options=()
-if [[ $RUNTIME_DIR != "$CAMPAIGN_WORK_DIR" ]]; then
-  clone_options=(--shared)
-  mkdir -p "$HOME"
-  [[ -d $RUNTIME_DIR/aiter-jit ]] && cp -r "$RUNTIME_DIR/aiter-jit" "$AITER_JIT_DIR" && chmod -R u+w "$AITER_JIT_DIR"
-  export DISABLE_AUTOUPDATER=1
-fi
 export VIRTUAL_ENV=$RUNTIME_DIR/venv PATH=$RUNTIME_DIR/venv/bin:$PATH
 unset PYTHONHOME
 export FORGE_TASK=$RUNTIME_DIR/aklr/harness/scripts/forge_task
 
 export REPORT=$RUN_DIR/report.md
-if [[ -n ${RESUME:-} ]]; then
-  task_root=$(run_stage prepare python "$INPUT_DIR/campaign_io.py" restore "$INPUT_DIR/checkpoint.tar.gz" \
-    "$task_parent" "$MAIN_SHA" "$BACKEND" "$FORGE_TASK" 2> "$RUN_DIR/prepare.log") || {
-    exit_code=$?
-    log "the checkpoint cannot be restored"; tail -c 2000 "$RUN_DIR/prepare.log"
-    end_campaign "$exit_code"
-  }
-else
-  task_root=$task_parent/$ID
-fi
+task_root=$task_parent/$ID
 export RUN=$task_root/task REPO_DIR=$task_root/clone
 ln -sfn "$RUN" "$RUN_DIR/task"
 ln -sfn "$REPO_DIR" "$CAMPAIGN_WORK_DIR/clone"
 export FLYDSL_RUNTIME_CACHE_DIR=$CACHE_ROOT/flydsl TRITON_CACHE_DIR=$CACHE_ROOT/triton AKLR_KERNEL_CACHE_DIR=$CACHE_ROOT/aklr-kernels
 export PYTHONPATH=$REPO_DIR TMPDIR=$CACHE_ROOT/tmp
 mkdir -p "$task_root" || end_campaign $?
-run_stage clone git clone -q "${clone_options[@]}" "$RUNTIME_DIR/aklr" "$REPO_DIR" || end_campaign $?
+run_stage clone git clone -q "$RUNTIME_DIR/aklr" "$REPO_DIR" || end_campaign $?
 cd "$REPO_DIR" || end_campaign 1
 git config user.name "AKLR shepherd"; git config user.email "shepherd@users.noreply.github.com"
 run_stage baseline git checkout -q --detach "$MAIN_SHA" || end_campaign $?
-if [[ -z ${RESUME:-} ]]; then
-  prepared_schema_path=$(run_stage target python3 "$INPUT_DIR/campaign_io.py" schema "$spec_path" "$REPO_DIR" "$CAMPAIGN_WORK_DIR/target") ||
-    end_campaign $?
-  prepare_args=()
-  [[ -d $CAMPAIGN_WORK_DIR/target/starting_kernel ]] &&
-    prepare_args+=(--starting-kernel "$CAMPAIGN_WORK_DIR/target/starting_kernel" --anchor start)
-  [[ -f $CAMPAIGN_WORK_DIR/target/points.json ]] && prepare_args+=(--points "$CAMPAIGN_WORK_DIR/target/points.json")
-  run_stage prepare supervise timeout 30m python "$FORGE_TASK" prepare --aklr-root "$REPO_DIR" --schema-file "$prepared_schema_path" \
-    --kernel-backend "$BACKEND" --run-dir "$RUN" "${prepare_args[@]}" > "$RUN_DIR/prepare.log" 2>&1 || {
+prepared_schema_path=$(run_stage target python3 "$INPUT_DIR/campaign_io.py" schema "$spec_path" "$REPO_DIR" "$CAMPAIGN_WORK_DIR/target") ||
+  end_campaign $?
+prepare_args=()
+[[ -d $CAMPAIGN_WORK_DIR/target/starting_kernel ]] &&
+  prepare_args+=(--starting-kernel "$CAMPAIGN_WORK_DIR/target/starting_kernel" --anchor start)
+[[ -f $CAMPAIGN_WORK_DIR/target/points.json ]] && prepare_args+=(--points "$CAMPAIGN_WORK_DIR/target/points.json")
+run_stage prepare supervise timeout 30m python "$FORGE_TASK" prepare --aklr-root "$REPO_DIR" --schema-file "$prepared_schema_path" \
+  --kernel-backend "$BACKEND" --run-dir "$RUN" "${prepare_args[@]}" > "$RUN_DIR/prepare.log" 2>&1 || {
+  exit_code=$?
+  log "prepare failed"; tail -c 2000 "$RUN_DIR/prepare.log"
+  end_campaign "$exit_code"
+}
+cat "$RUN_DIR/prepare.log"
+if [[ -n ${GOAL//[[:space:]]/} ]]; then
+  {
+    printf '\n## The request'"'"'s goal\n\n%s\n' "$GOAL" >> "$RUN/workspace/program.md" &&
+      git -C "$RUN/workspace" -c user.name=forge_task -c user.email=forge_task@local commit -qam "shepherd: the request's goal"
+  } >> "$RUN_DIR/prepare.log" 2>&1 || { log "the request's goal could not be added to the brief"; end_campaign 1; }
+fi
+if [[ -d $CAMPAIGN_WORK_DIR/target/starting_kernel ]]; then
+  log "the starting kernel's stress check, on the task's driver"
+  run_stage baseline-stress supervise timeout 30m python "$RUN/workspace/driver.py" --stress > "$RUN_DIR/baseline_stress.log" 2>&1 || {
     exit_code=$?
-    log "prepare failed"; tail -c 2000 "$RUN_DIR/prepare.log"
+    log "the starting kernel fails driver.py --stress"; tail -c 2000 "$RUN_DIR/baseline_stress.log"
     end_campaign "$exit_code"
   }
-  cat "$RUN_DIR/prepare.log"
-  if [[ -n ${GOAL//[[:space:]]/} ]]; then
-    {
-      printf '\n## The request'"'"'s goal\n\n%s\n' "$GOAL" >> "$RUN/workspace/program.md" &&
-        git -C "$RUN/workspace" -c user.name=forge_task -c user.email=forge_task@local commit -qam "shepherd: the request's goal"
-    } >> "$RUN_DIR/prepare.log" 2>&1 || { log "the request's goal could not be added to the brief"; end_campaign 1; }
-  fi
-  if [[ -d $CAMPAIGN_WORK_DIR/target/starting_kernel ]]; then
-    log "the starting kernel's stress check, on the task's driver"
-    run_stage baseline-stress supervise timeout 30m python "$RUN/workspace/driver.py" --stress > "$RUN_DIR/baseline_stress.log" 2>&1 || {
-      exit_code=$?
-      log "the starting kernel fails driver.py --stress"; tail -c 2000 "$RUN_DIR/baseline_stress.log"
-      end_campaign "$exit_code"
-    }
-  fi
 fi
 
 read_budget() {
@@ -126,14 +93,9 @@ run_loop() {
   local options=(--max-hours "$loop_max_hours" --model "$MODEL"
     --agent-reasoning-effort "$EFFORT" --lanes 1 --no-experience-kb --no-kb-warmstart --no-pr-kb)
   ((MAX_ROUNDS)) && options+=(--max-rounds "$MAX_ROUNDS")
-  if [[ -n ${HYPERLOOM_SHA:-} ]]; then
-    options+=(--deadline-unix "$loop_deadline_s")
-    [[ $ROOFLINE_TARGET != 0 ]] && options+=(--roofline-ceiling on --roofline-target "$ROOFLINE_TARGET")
-  fi
   log "KernelForge runs $1 until $(date -u -d "@$loop_deadline_s" +%H:%M) UTC"
   # A killed worker may never write an exit code. Its rounds still count.
   echo '{}' > "$RUN_DIR/loop.json" || end_campaign 1
-  echo running > "$OUTPUT_DIR/phase"
   supervise timeout -k 2m "$(( loop_deadline_s - $(date +%s) + loop_grace_s ))s" "$1" "${options[@]}" >> "$RUN/forge_loop.log" 2>&1
   loop_exit_code=$?
   echo "{\"exit_code\": $loop_exit_code}" > "$RUN_DIR/loop.json"
@@ -145,20 +107,13 @@ if [[ $budget == no-time ]]; then
   log "no time left for a loop"; echo '{"stage": "no-time"}' >> "$RUN_DIR/stages.jsonl"
   end_campaign 1
 fi
-loop_script=$RUN/forge_loop.sh
-[[ -n ${RESUME:-} ]] && loop_script=$RUN/forge_loop_resume.sh
-run_loop "$loop_script"
+run_loop "$RUN/forge_loop.sh"
 if ((loop_exit_code)) && [[ $(python3 "$INPUT_DIR/campaign_io.py" loop-status "$RUN") == @(running|interrupted) ]]; then
   log "the loop did not end; resuming its workspace once"
   read_budget
   [[ $budget == no-time ]] || run_loop "$RUN/forge_loop_resume.sh"
 fi
-echo finalizing > "$OUTPUT_DIR/phase"
-python3 "$INPUT_DIR/campaign_io.py" checkpoint "$RUN" "$MAIN_SHA" "$OUTPUT_DIR/checkpoint.tar.gz" "$loop_exit_code" \
-  > "$RUN_DIR/checkpoint.json"
-log "checkpoint: $(cat "$RUN_DIR/checkpoint.json")"
-
-if [[ $(python3 "$INPUT_DIR/campaign_io.py" candidate "$RUN" "$RUN_DIR/candidate" "${VALIDATED_CANDIDATE:-}") == unchanged ]]; then
+if [[ $(python3 "$INPUT_DIR/campaign_io.py" candidate "$RUN" "$RUN_DIR/candidate") == unchanged ]]; then
   log "no new candidate to finalize"
   record_stage unchanged 0 "$(date +%s)"
   end_campaign "$loop_exit_code"
@@ -182,7 +137,6 @@ exit_code=$agent_exit_code
 keep_first_failure() { ((exit_code)) || exit_code=$1; }
 run_stage export-check python -m aklr export check > "$RUN_DIR/export_check.log" 2>&1 || keep_first_failure $?
 validate_started_at_s=$(date +%s) validate_exit_code=0 summary_exit_code=0
-echo validating > "$OUTPUT_DIR/phase"
 supervise timeout 60m python -m aklr validate --base "$MAIN_SHA" --out "$RUN_DIR/validation" "${changed[@]}" \
   > "$RUN_DIR/validate.log" 2>&1 || validate_exit_code=$?
 supervise python3 "$INPUT_DIR/campaign_io.py" validation "$spec_path" "$RUN_DIR/validation" "$VERIFY_DIR" "$MAIN_SHA" "$FORGE_TASK" \

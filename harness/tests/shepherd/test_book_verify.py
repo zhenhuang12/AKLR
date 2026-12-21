@@ -583,7 +583,7 @@ def test_book_job_reads_only_the_returned_results_and_logs(tmp_path):
     import tarfile
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "automations/shepherd/scripts"))
-    from safe.book import collect
+    from book_gpu import collect
 
     packed = io.BytesIO()
     with tarfile.open(fileobj=packed, mode="w") as archive:

@@ -1,12 +1,9 @@
-import io
 import json
-import os
 import re
 import shlex
 import statistics
 import subprocess
 import sys
-import tarfile
 import tempfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -20,7 +17,7 @@ LOG_TAIL_CHARS = 6000
 DEADLINE_MARGIN_MINUTES = 5
 AFTER_LOOP_MINUTES = 40
 FINAL_CHECK_MINUTES = 15
-# Reserve a full search hour, also supported by older pinned engines.
+# Reserve a full search hour.
 MIN_LOOP_MINUTES = 60
 DRIVER_TIMEOUT_SECONDS = 600
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
@@ -29,23 +26,6 @@ LOOP_STATE_FIELDS = ("session_status", "termination_reason", "iteration")
 MAX_VALIDATION_FINDINGS = 50
 FINDING_DETAIL_CHARS = 500
 TASK_ROOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
-CHECKPOINT_MANIFEST = "checkpoint.json"
-CHECKPOINT_FILE_MAX_BYTES = 16 << 20
-CHECKPOINT_TASK_FILES = ("baseline.json", "schema.json")
-# Caches, build output and KernelForge's copied Hyperloom examples are rebuilt or not needed on resume.
-CHECKPOINT_SKIPPED_DIRS = {
-    ".forge_task_reference",
-    ".mypy_cache",
-    ".pytest_cache",
-    ".ruff_cache",
-    "__pycache__",
-    "aiter_cache",
-    "build",
-    "flydsl_cache",
-    "jit_cache",
-}
-CHECKPOINT_SKIPPED_SUFFIXES = (".pyc", ".pyo")
-MAX_SKIPPED_FILES = 50
 
 
 def read_tail(path, size=LOG_TAIL_CHARS):
@@ -75,135 +55,6 @@ def read_deadline(value):
     if deadline.tzinfo is None:
         raise ValueError("deadline has no UTC offset")
     return int(deadline.timestamp())
-
-
-def read_roofline_target(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
-        raise ValueError("roofline_target is not a fraction from 0 to 1")
-    return str(float(value)) if value else "0"
-
-
-def checkpoint_paths(task):
-    skipped = []
-    paths = [task / name for name in CHECKPOINT_TASK_FILES if (task / name).is_file()]
-    for directory, subdirs, files in os.walk(task / "workspace"):
-        directory = Path(directory)
-        subdirs[:] = sorted(
-            name for name in subdirs if name not in CHECKPOINT_SKIPPED_DIRS and not name.endswith(".egg-info")
-        )
-        paths.append(directory)
-        links = [name for name in subdirs if (directory / name).is_symlink()]
-        for name in sorted(files + links):
-            path = directory / name
-            if path.suffix in CHECKPOINT_SKIPPED_SUFFIXES:
-                continue
-            if not path.is_symlink() and path.stat().st_size > CHECKPOINT_FILE_MAX_BYTES:
-                skipped.append(path.relative_to(task).as_posix())
-                continue
-            paths.append(path)
-    return paths, skipped
-
-
-def holds_secret(task, paths, secrets):
-    objects = subprocess.run(
-        ["git", "-C", str(task / "workspace"), "cat-file", "--batch-all-objects", "--batch"],
-        capture_output=True,
-        check=True,
-    ).stdout
-    contents = [objects, *(path.read_bytes() for path in paths if path.is_file() and not path.is_symlink())]
-    return any(secret in content for secret in secrets for content in contents)
-
-
-def write_checkpoint(task, start, output, loop_exit_code):
-    task, output = Path(task), Path(output)
-    if int(loop_exit_code):
-        return {"available": False, "reason": f"KernelForge exited {loop_exit_code}", "bytes": None}
-    if task.name != "task" or not TASK_ROOT_NAME.fullmatch(task.parent.name):
-        raise ValueError(f"{task} is not a task under a stable root")
-    state = read_loop_state(task) or {}
-    reason = state.get("termination_reason")
-    if state.get("session_status") != "paused" or reason not in pod_result.TIME_PAUSES:
-        return {"available": False, "reason": f"the loop did not pause for time: {reason!r}", "bytes": None}
-    paths, skipped = checkpoint_paths(task)
-    if skipped:
-        tracked = set(read_git(task / "workspace", "ls-files", "-z").split("\0"))
-        for name in skipped:
-            relative = name.removeprefix("workspace/")
-            if (
-                relative in tracked
-                or relative.startswith(".git/")
-                or not relative.endswith((".log", ".trace"))
-            ):
-                return {"available": False, "reason": f"oversized required file: {name}", "bytes": None}
-    secrets = [value.encode() for value in (os.environ.get("ANTHROPIC_API_KEY"),) if value]
-    if holds_secret(task, paths, secrets):
-        return {"available": False, "reason": "the workspace holds the model gateway key", "bytes": None}
-    partial = output.with_name(output.name + ".part")
-    manifest = json.dumps({"root": str(task.parent), "start": start}).encode()
-    try:
-        with tarfile.open(partial, "w:gz", format=tarfile.PAX_FORMAT) as archive:
-            info = tarfile.TarInfo(CHECKPOINT_MANIFEST)
-            info.size = len(manifest)
-            archive.addfile(info, io.BytesIO(manifest))
-            for path in paths:
-                archive.add(path, f"task/{path.relative_to(task).as_posix()}", recursive=False)
-        size = partial.stat().st_size
-        if size > pod_result.CHECKPOINT_MAX_BYTES:
-            return {
-                "available": False,
-                "reason": f"the checkpoint is over {pod_result.CHECKPOINT_MAX_BYTES} bytes",
-                "bytes": size,
-            }
-        partial.replace(output)
-    finally:
-        partial.unlink(missing_ok=True)
-    return {"available": True, "reason": None, "bytes": size, "skipped": skipped[:MAX_SKIPPED_FILES]}
-
-
-def write_wrappers(task, aklr_root, backend, forge_task):
-    sys.path.insert(0, str(Path(forge_task).parent))
-    from forge_task import workspace
-
-    run = workspace.Run.at(task)
-    start, resume = workspace.forge_loop_commands(
-        run,
-        aklr_root=Path(aklr_root),
-        language=backend,
-        gpu_target="gfx950",
-        anchored=run.baseline_json.is_file(),
-    )
-    workspace.write_script(run.start_script, start)
-    workspace.write_script(run.resume_script, resume)
-
-
-def restore_checkpoint(archive_path, parent, start, backend, forge_task):
-    if not hasattr(tarfile, "data_filter"):
-        raise ValueError("this Python cannot extract a checkpoint safely")
-    parent = Path(parent)
-    with tarfile.open(archive_path, "r:gz") as archive:
-        members = archive.getmembers()
-        manifest_member = archive.getmember(CHECKPOINT_MANIFEST)
-        if not manifest_member.isfile() or manifest_member.size > 1 << 16:
-            raise ValueError("the checkpoint manifest is not a small file")
-        manifest = json.loads(archive.extractfile(manifest_member).read())
-        root = Path(manifest["root"])
-        if root.parent != parent or not TASK_ROOT_NAME.fullmatch(root.name):
-            raise ValueError(f"the checkpoint's root is not under {parent}")
-        if manifest["start"] != start:
-            raise ValueError(f"the checkpoint starts from {manifest['start']}, not {start}")
-        task_members = [member for member in members if member.name != CHECKPOINT_MANIFEST]
-        for member in task_members:
-            if not member.name.startswith("task/") or not (
-                member.isfile() or member.isdir() or member.issym()
-            ):
-                raise ValueError(f"the checkpoint holds {member.name!r}, which is not a task file")
-            if member.size > CHECKPOINT_FILE_MAX_BYTES:
-                raise ValueError(f"the checkpoint's {member.name} is over {CHECKPOINT_FILE_MAX_BYTES} bytes")
-        parent.mkdir(parents=True, exist_ok=True)
-        root.mkdir(mode=0o700)
-        archive.extractall(root, members=task_members, filter="data")
-    write_wrappers(root / "task", root / "clone", backend, forge_task)
-    return root
 
 
 def write_target_schema(spec, clone, output_dir):
@@ -569,7 +420,7 @@ def build_campaign_result(spec, run, clone, base):
     stress = read_tail(run / "stress.log", 2000)
     loop_exit = read_json_file(run / "loop.json")
     loop_exit_code = loop_exit.get("exit_code") if isinstance(loop_exit, dict) else None
-    # A failed resume can leave the previous pause on disk. Only carry its failure signal.
+    # A failed loop can leave a pause on disk. Only carry its failure signal.
     loop_state = read_loop_state(task) if loop_exit_code is not None else None
     if loop_exit_code and loop_state and loop_state.get("termination_reason") not in pod_result.LOOP_FAILURES:
         loop_state = None
@@ -591,14 +442,12 @@ def build_campaign_result(spec, run, clone, base):
         if not passed[name]:
             break
         stage = name
-    checkpoint = read_json_file(run / "checkpoint.json") or {"available": False, "reason": "not written"}
     return pod_result.build_base_result(spec, base) | {
         "stage": stage,
         "loop": loop_state,
         "loop_started": (run / "loop.json").exists(),
         "loop_exit_code": loop_exit_code,
         "candidate": (read_tail(run / "candidate", 64) or "").strip() or None,
-        "checkpoint": checkpoint,
         "knowledge_commit": commits[0]
         if first_files and all(name.startswith(BOOK_DIR) for name in first_files)
         else None,
@@ -628,9 +477,9 @@ def main(argv):
         print(format_budget(*args))
         return 0
     if command == "candidate":
-        task, output, previous = args
+        task, output = args
         state_path = Path(task) / LOOP_STATE_FILE
-        if state_path.with_name("run.json").is_file() and not os.environ.get("HYPERLOOM_SHA"):
+        if state_path.with_name("run.json").is_file():
             from kernelforge.utils.campaign import Campaign
 
             best = Campaign(Path(task) / "workspace").best()
@@ -645,22 +494,13 @@ def main(argv):
             print("unchanged")
         elif iteration > 0 and SHA_PATTERN.fullmatch(commit or ""):
             Path(output).write_text(commit)
-            if commit == previous:
-                print("unchanged")
         return 0
     if command == "loop-status":
         state = read_loop_state(args[0]) or {}
         reason = state.get("termination_reason")
         print(reason if reason in pod_result.LOOP_FAILURES else state.get("session_status") or "none")
         return 0
-    if command == "checkpoint":
-        print(json.dumps(write_checkpoint(*args)))
-        return 0
-    if command == "restore":
-        print(restore_checkpoint(*args))
-        return 0
     spec = json.loads(Path(args[0]).read_text())
-    legacy = "slug" not in spec
     if command == "env":
         goal, max_rounds = spec.get("goal") or "", spec.get("max_rounds", 0)
         if not isinstance(goal, str):
@@ -674,31 +514,19 @@ def main(argv):
             "GOAL": goal,
             "DEADLINE_UNIX": read_deadline(spec.get("deadline")),
             "MAX_ROUNDS": max_rounds,
-            "ROOFLINE_TARGET": read_roofline_target(spec.get("roofline_target", 0)),
             "BACKEND": spec["backend"],
-            **({"MODE": spec["mode"]} if legacy else {}),
             "LOOP_HOURS": spec["loop_hours"],
             "MODEL": spec["model"],
         }
-        if legacy:
-            target = Path(spec["target"]["schema"])
-            values.update(SCHEMA_PATH=target, NAME=target.parts[-2])
-        if spec.get("validated_candidate"):
-            values["VALIDATED_CANDIDATE"] = spec["validated_candidate"]
-        if spec.get("resume") is not None:
-            values["RESUME"] = 1
         print("\n".join(f"{name}={shlex.quote(str(value))}" for name, value in values.items()))
     elif command == "schema":
         print(write_target_schema(spec, args[1], args[2]))
     elif command == "result":
         result = build_campaign_result(spec, *args[1:4])
-        if legacy:
-            result["ended"] = pod_result.find_loop_ending(result["loop"])
-            result["failure"] = pod_result.find_failure(result["steps"], result["ended"])
+        result["ended"] = pod_result.find_loop_ending(result["loop"])
+        result["failure"] = pod_result.find_failure(result["steps"], result["ended"])
         print(json.dumps(result))
     elif command == "validation":
-        if legacy:
-            spec.setdefault("repeat_benchmark", bool(spec.get("goal")))
         summary = summarize_validation(spec, *args[1:])
         print(json.dumps(summary))
         return 1 if summary["problems"] else 0
@@ -718,7 +546,6 @@ if __name__ == "__main__":
         TypeError,
         AttributeError,
         subprocess.CalledProcessError,
-        tarfile.TarError,
     ) as exc:
         print(f"campaign_io.py: {type(exc).__name__}: {exc}", file=sys.stderr)
         sys.exit(2)

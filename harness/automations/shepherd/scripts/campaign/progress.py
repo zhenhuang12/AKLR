@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from campaign.pod.result import HARD_STOPS, TIME_PAUSES
+from campaign.pod.result import COMPLETED_ENDINGS
 from campaign.runtime.campaign_io import (
     AFTER_LOOP_MINUTES,
     DEADLINE_MARGIN_MINUTES,
@@ -13,26 +13,19 @@ from campaign.runtime.campaign_io import (
     SHA_PATTERN,
     is_positive_finite,
 )
-from github.run_on_safe import campaign_count_from_title
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-# Bootstrap runs once, even for one target. Allow five minutes for recent ~2 minute installs.
+# Allow five minutes for the ~2 minute install of the campaign's runtime.
 INSTALL_MINUTES = 5
 PREPARE_MINUTES = 10
-POD_AFTER_CAMPAIGN_MINUTES = 30
+# The shortest campaign: its install, preparation, a loop and the checks after it.
+MIN_CAMPAIGN_MINUTES = (
+    INSTALL_MINUTES + PREPARE_MINUTES + DEADLINE_MARGIN_MINUTES + MIN_LOOP_MINUTES + AFTER_LOOP_MINUTES
+)
+# The longest campaign one kernel-campaign job gives a target, under the GPU runner's 4-hour limit on a job.
+MAX_CAMPAIGN_MINUTES = 200
 REQUIRED_FIELDS = {"issue", "started", "goal", "targets"}
-OPTIONAL_FIELDS = {
-    "baseline_sha",
-    "source_sha256",
-    "retired",
-    "deadline",
-    "gpu_minutes",
-    "experiments",
-    "campaigns_per_gpu",
-    "loop_hours",
-    "max_rounds",
-    "roofline_target",
-}
+OPTIONAL_FIELDS = {"baseline_sha", "source_sha256", "retired", "deadline", "loop_hours", "max_rounds"}
 TARGET_FIELDS = {"slug", "schema", "points", "mode", "backend"}
 OPTIONAL_TARGET_FIELDS = {"gpus", "name", "repeat_benchmark"}
 SCHEMA_PATTERN = re.compile(r"aklr(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)+\.json")
@@ -82,7 +75,6 @@ def read_status(request, now):
     slugs = [target["slug"] for target in targets]
     retired = request.get("retired", [])
     loop_hours = request.get("loop_hours", MIN_LOOP_MINUTES / 60)
-    roofline_target = request.get("roofline_target", 0)
     checks = {
         "baseline_sha": "baseline_sha" not in request or is_text(request["baseline_sha"], SHA_PATTERN),
         "issue": is_whole_number(request["issue"], 1),
@@ -106,12 +98,8 @@ def read_status(request, now):
         "retired": isinstance(retired, list)
         and all(slug in slugs for slug in retired)
         and len(set(retired)) == len(retired),
-        "gpu_minutes": is_whole_number(request.get("gpu_minutes", 1), 1),
-        "experiments": is_whole_number(request.get("experiments", 1), 1),
-        "campaigns_per_gpu": is_whole_number(request.get("campaigns_per_gpu", 1), 1),
         "loop_hours": type(loop_hours) in (int, float) and loop_hours >= MIN_LOOP_MINUTES / 60,
         "max_rounds": is_whole_number(request.get("max_rounds", 0), 0),
-        "roofline_target": type(roofline_target) in (int, float) and 0 <= roofline_target <= 1,
     }
     invalid = [name for name, valid in checks.items() if not valid]
     if invalid:
@@ -134,26 +122,6 @@ def read_status(request, now):
     return request
 
 
-# The shortest turn of one campaign in a pod: preparation, a loop and its checks.
-MIN_CAMPAIGN_MINUTES = PREPARE_MINUTES + DEADLINE_MARGIN_MINUTES + MIN_LOOP_MINUTES + AFTER_LOOP_MINUTES
-
-
-def min_pod_minutes(count, *, started=False):
-    """Plan installation once. At startup let actual elapsed time consume the setup allowance."""
-    install = 0 if started else INSTALL_MINUTES
-    return POD_AFTER_CAMPAIGN_MINUTES + install + count * MIN_CAMPAIGN_MINUTES
-
-
-def max_campaigns_in_pod(pod_minutes):
-    """How many campaigns a pod of `pod_minutes` gives a loop each, and at least one."""
-    shared = (pod_minutes - POD_AFTER_CAMPAIGN_MINUTES - INSTALL_MINUTES) // MIN_CAMPAIGN_MINUTES
-    return max(shared, 1)
-
-
-# A target with less time or GPU-minutes left than this is not dispatched: the check would refuse it.
-MIN_POD_MINUTES = min_pod_minutes(1)
-
-
 def point_set(points):
     axes = None if points is None else frozenset(json.dumps(point, sort_keys=True) for point in points)
     if points is not None and len(axes) != len(points):
@@ -167,7 +135,7 @@ def target_identity(target):
 
 
 def launchable(snapshot):
-    if snapshot["status"] != "active" or snapshot["active_slugs"] is None:
+    if snapshot["status"] != "active":
         return []
     request = snapshot["request"]
     excluded = set(request.get("retired", []))
@@ -197,139 +165,69 @@ def measured_candidate(result, baseline, comparator):
 
 
 def calculate(status, index, issue, now):
+    """The request's state from its runs: one run of kernel-campaign is one campaign of one target.
+
+    A target whose campaign is queued or running is active. One whose loop ended as KernelForge ends a loop is
+    finished; one whose loop started and crashed is blocked until a person or the shepherd recovers it. A target
+    whose run ended before its loop started may be launched again.
+    """
     if status is None:
-        return {
-            "request": None,
-            "status": "unconfigured",
-            "gpu_minutes_used": 0,
-            "remaining_gpu_minutes": None,
-            "active_slugs": [],
-            "insufficient_slugs": [],
-        }
+        return {"request": None, "status": "unconfigured", "active_slugs": [], "insufficient_slugs": []}
     started = parse_time(status["started"], "started")
     baseline = status.get("baseline_sha")
-    cap = status.get("max_rounds")
-    gpu_minutes, deadline = status.get("gpu_minutes"), status.get("deadline")
-    gpu_minutes_used = still_reserved = dispatched = 0
-    active_slugs = []
-    blocked = set()
-    resumes = {}
-    validated = {}
+    deadline = status.get("deadline")
+    active_slugs, blocked, finished, validated = [], set(), set(), {}
     comparison = {
         target["slug"]: "original" if target["mode"] == "reoptimize" else "provider"
         for target in status["targets"]
     }
-    finished = set()
-    complete = index["complete"]
     for run_id in sorted(index["campaigns"], key=int):
         record = index["campaigns"][run_id]
-        if record["issue"] != issue or parse_time(record["created"], "created") < started:
+        slug = record.get("slug")
+        if (
+            record["issue"] != issue
+            or parse_time(record["created"], "created") < started
+            or slug not in comparison
+        ):
             continue
-        unknown_usage = record.get("gpu_minutes") is None
-        if gpu_minutes is not None and unknown_usage:
-            complete = False
-        used = record.get("gpu_minutes") or 0
-        gpu_minutes_used += used
-        slugs = record.get("slugs")
-        if "experiments" in status:
-            dispatched += (
-                len(slugs) if slugs else campaign_count_from_title({"display_title": record["title"]})
-            )
         if record["status"] != "completed":
-            reserved = record.get("reserved_gpu_minutes")
-            if slugs is None or gpu_minutes is not None and reserved is None:
-                active_slugs = None
-            elif active_slugs is not None:
-                active_slugs += slugs
-            still_reserved += max((reserved or 0) - used, 0)
+            active_slugs.append(slug)
             continue
-        if record.get("execution_skipped"):
-            continue
-        ran_pod = record.get("pod_ready") or used > 0
-        success = record.get("conclusion") == "success"
-        returned = record.get("returned", [])
-        if not slugs:
-            # Only a confirmed pre-pod failure can be retried without knowing its targets.
-            uncertain = unknown_usage and (cap or record.get("failed"))
-            if success or ran_pod or returned or uncertain or record.get("checkpoint_indices"):
-                complete = False
-            continue
-        source = record.get("workload_id") and (not baseline or record.get("main_sha") == baseline)
-        for i, slug in enumerate(slugs):
-            prefix = "" if len(slugs) == 1 else f"{i}/"
-            evidence = record.get("results", {}).get(slug, {})
-            ended = evidence.get("ended")
-            commit = measured_candidate(evidence, baseline, comparison[slug])
-            if commit and f"{prefix}changes.patch" in returned:
-                validated[slug] = commit
-            # KernelForge checks time before checking the cumulative round cap.
-            if ended in HARD_STOPS or (cap and is_whole_number(evidence.get("iteration"), cap)):
-                finished.add(slug)
-                continue
-            saved = i in record.get("checkpoint_indices", [])
-            if saved and source:
-                resumes[slug] = {"run_id": int(run_id), "attempt": record["attempt"], "index": i}
-                blocked.discard(slug)
-                continue
-            ran = evidence.get("loop_started")
-            if ran is None:  # Older attempts have no start marker.
-                ran = evidence.get("loop_exit_code") is not None or ran_pod or unknown_usage
-            if not (ran or success or saved or ended):
-                continue
-            resumes.pop(slug, None)
-            # One target may finish even if a peer in its pod failed.
-            complete_result = bool(evidence) if "results" in record else f"{prefix}result.json" in returned
-            completed = success or (
-                ended in ("gate_met", "roofline_target_met") and not evidence.get("failure")
-            )
-            if saved or ended in TIME_PAUSES or not (completed and complete_result) or (ran and cap):
-                blocked.add(slug)
-            else:
-                blocked.discard(slug)
+        evidence = record.get("results", {}).get(slug, {})
+        commit = measured_candidate(evidence, baseline, comparison[slug])
+        if commit and "changes.patch" in record.get("returned", []):
+            validated[slug] = commit
+        if evidence.get("ended") in COMPLETED_ENDINGS:
+            finished.add(slug)
+            blocked.discard(slug)
+        elif evidence.get("loop_started"):
+            blocked.add(slug)
     closed = set(status.get("retired", [])) | finished
-    open_targets = [target for target in status["targets"] if target["slug"] not in closed]
-    unspent = None if gpu_minutes is None else gpu_minutes - gpu_minutes_used
-    remaining_gpu_minutes = None if unspent is None else max(unspent - still_reserved, 0)
-    out_of_time = deadline is not None and now + timedelta(minutes=MIN_POD_MINUTES) > parse_time(
+    out_of_time = deadline is not None and now + timedelta(minutes=MIN_CAMPAIGN_MINUTES) > parse_time(
         deadline, "deadline"
     )
     insufficient_slugs = [
         target["slug"]
-        for target in open_targets
-        if target["slug"] not in (active_slugs or [])
-        and (
-            out_of_time
-            or remaining_gpu_minutes is not None
-            and remaining_gpu_minutes < target.get("gpus", 1) * MIN_POD_MINUTES
-        )
+        for target in status["targets"]
+        if out_of_time and target["slug"] not in closed and target["slug"] not in active_slugs
     ]
-    smallest_pod = min((target.get("gpus", 1) for target in open_targets), default=1) * MIN_POD_MINUTES
-    legacy_slots = None if "experiments" not in status else max(status["experiments"] - dispatched, 0)
-    if not complete:
+    if not index["complete"]:
         state = "incomplete"
     elif out_of_time:
         state = "deadline"
-    elif legacy_slots == 0 or unspent is not None and unspent < smallest_pod:
-        state = "budget"
     else:
         state = "active"
     snapshot = {
         "request": status,
         "status": state,
-        "gpu_minutes_used": gpu_minutes_used,
-        "remaining_gpu_minutes": remaining_gpu_minutes,
         "active_slugs": active_slugs,
         "insufficient_slugs": insufficient_slugs,
     }
-    blocked.difference_update(closed, active_slugs or [])
+    blocked.difference_update(closed, active_slugs)
     if blocked:
         snapshot["blocked_slugs"] = sorted(blocked)
-    if resumes:
-        snapshot["resume"] = {slug: ref for slug, ref in resumes.items() if slug not in closed}
     if finished:
         snapshot["finished_slugs"] = sorted(finished)
     if validated:
         snapshot["validated"] = validated
-    if legacy_slots is not None:
-        snapshot["legacy_slots"] = legacy_slots
     return snapshot
