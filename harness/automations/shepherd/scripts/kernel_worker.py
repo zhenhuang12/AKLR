@@ -91,9 +91,8 @@ def plan():
     return 0
 
 
-def checked_group_targets():
-    targets = checked_targets(load_json_env("GROUP_TARGETS"), GROUP_TARGET_KEYS, {})
-    used_devices = []
+def check_devices(targets):
+    used_devices = set()
     for target in targets:
         devices = target["devices"]
         if (
@@ -104,10 +103,13 @@ def checked_group_targets():
             raise ValueError(
                 f"target {target['id']} devices must be {target['ranks']} node device indexes: {devices!r}"
             )
-        used_devices += devices
-    if len(set(used_devices)) != len(used_devices):
-        raise ValueError(f"targets of a group must not share devices: {used_devices}")
-    return targets
+        group = target.get("group", 0)
+        if type(group) is not int or group < 0:
+            raise ValueError(f"invalid group: {group!r}")
+        for device in devices:
+            if (group, device) in used_devices:
+                raise ValueError(f"targets of a group must not share devices: {devices}")
+            used_devices.add((group, device))
 
 
 def finished_in_earlier_attempt(target, run_id, attempt):
@@ -127,7 +129,8 @@ def finished_in_earlier_attempt(target, run_id, attempt):
 
 
 def run():
-    targets = checked_group_targets()
+    targets = checked_targets(load_json_env("GROUP_TARGETS"), GROUP_TARGET_KEYS, {})
+    check_devices(targets)
     run_id = os.environ["GITHUB_RUN_ID"]
     if not re.fullmatch(r"[1-9][0-9]*", run_id):
         raise ValueError(f"GITHUB_RUN_ID must be a run id: {run_id!r}")

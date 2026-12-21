@@ -27,4 +27,4 @@ jobs:
           persist-credentials: false
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
-          script: await require('./.github/scripts/kernel-dashboard.cjs')({github, context, core})
+          script: await require('./harness/automations/shepherd/scripts/kernel-dashboard.cjs')({github, context, core})

@@ -15,9 +15,10 @@ import re
 import sys
 from pathlib import Path
 
-from kernel_worker import FINISHED_OUTCOMES, MAX_TARGETS, NODE_DEVICES, OUTCOMES, TARGET_ID
+from kernel_worker import FINISHED_OUTCOMES, GROUP_TARGET_KEYS, OUTCOMES, check_devices, checked_targets
+
 PLAN_FIELDS = {"issue", "targets", "deliver", "head"}
-TARGET_FIELDS = {"id", "ranks", "outcome", "group", "devices"}
+TARGET_FIELDS = GROUP_TARGET_KEYS | {"group"}
 RESULT_FIELDS = {"id", "ranks", "outcome", "run_id", "attempt", "devices"}
 NEXT_STEP = {
     "success": "done",
@@ -40,10 +41,6 @@ class Rejected(Exception):
 def require(condition, reason):
     if not condition:
         raise Rejected(reason)
-
-
-def is_int(value):
-    return type(value) is int
 
 
 def read_json(path):
@@ -89,36 +86,11 @@ def check_plan(plan, head):
     )
     require(type(plan["deliver"]) is bool, "plan deliver is not a boolean")
     require(plan["head"] == head, f"plan head is not this run's commit {head}")
-    targets = plan["targets"]
-    require(
-        isinstance(targets, list) and 1 <= len(targets) <= MAX_TARGETS,
-        f"plan lists not 1 to {MAX_TARGETS} targets",
-    )
-    taken = set()
-    for target in targets:
-        require(
-            isinstance(target, dict) and set(target) == TARGET_FIELDS,
-            f"a target must hold {sorted(TARGET_FIELDS)}",
-        )
-        name = target["id"]
-        require(isinstance(name, str) and TARGET_ID.fullmatch(name), f"target id {name!r} is not a safe slug")
-        require(
-            is_int(target["ranks"]) and 1 <= target["ranks"] <= NODE_DEVICES, f"{name} ranks out of range"
-        )
-        require(target["outcome"] in OUTCOMES, f"{name} outcome is not one of {OUTCOMES}")
-        require(is_int(target["group"]) and target["group"] >= 0, f"{name} group is not an index")
-        devices = target["devices"]
-        require(
-            isinstance(devices, list)
-            and len(devices) == target["ranks"]
-            and all(is_int(device) and 0 <= device < NODE_DEVICES for device in devices),
-            f"{name} devices are not {target['ranks']} GPUs of one node",
-        )
-        slots = {(target["group"], device) for device in devices}
-        require(len(slots) == len(devices) and not slots & taken, f"{name} shares devices in its group")
-        taken |= slots
-    names = [target["id"] for target in targets]
-    require(len(set(names)) == len(names), "plan repeats a target id")
+    try:
+        targets = checked_targets(plan["targets"], TARGET_FIELDS, {})
+        check_devices(targets)
+    except ValueError as error:
+        raise Rejected(str(error)) from error
 
 
 def latest_results(kernels, plan, run_id):

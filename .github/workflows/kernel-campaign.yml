@@ -218,6 +218,7 @@ jobs:
       contents: read
     outputs:
       deliver: ${{ steps.summary.outputs.deliver }}
+      artifact: report-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -250,7 +251,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: report-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.report.outputs.artifact }}
           path: evidence
       - id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
@@ -262,4 +263,4 @@ jobs:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           github-token: ${{ steps.app.outputs.token }}
-          script: await require('./.github/scripts/kernel-draft.cjs')({github, context, core})
+          script: await require('./harness/automations/shepherd/scripts/kernel-draft.cjs')({github, context, core})

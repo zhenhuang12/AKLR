@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const control = require('../../../.github/scripts/kernel-control.cjs');
+const control = require('../../automations/shepherd/scripts/kernel-control.cjs');
 
 const BOT = {login: 'github-actions[bot]', type: 'Bot'};
 
