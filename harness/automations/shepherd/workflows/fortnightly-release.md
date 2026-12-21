@@ -181,7 +181,7 @@ jobs:
       contents: read
     steps:
       - id: app
-        uses: actions/create-github-app-token@v3.5.0
+        uses: actions/create-github-app-token@v3.3.0
         with:
           client-id: ${{ vars.SHEPHERD_APP_ID }}
           private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
@@ -240,7 +240,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the build tool
-        run: python3 -m pip install build==1.6.1
+        run: python3 -m pip install build
       - name: Build the wheel and the source distribution, and check the wheel
         id: build
         shell: bash

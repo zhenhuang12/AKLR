@@ -272,7 +272,7 @@ on:
         github.event.workflow_run.repository.id == github.repository_id &&
         !github.event.workflow_run.repository.fork && steps.failures.outputs.handover != ''
       continue-on-error: true
-      uses: actions/create-github-app-token@v3.5.0
+      uses: actions/create-github-app-token@v3.3.0
       with:
         client-id: ${{ vars.SHEPHERD_APP_ID }}
         private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}

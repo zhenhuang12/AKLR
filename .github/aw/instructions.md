@@ -24,7 +24,7 @@ Shepherd 是 AKLR 的自动化编排系统，覆盖 Kernel 优化、Inference E2
   发布用独立 Job，并经 Environment 审批。网络只放行需要的域名。
 - 每个 Issue/PR 只保留一条 Dashboard 评论，每次重绘它；没有原帖时写运行摘要。普通刷新不调用模型。
 
-## 原生机制（v1.4.8；标 * 的是实验性的，用前先问 owner）
+## 原生机制（v1.2.2；标 * 的是实验性的，用前先问 owner）
 
 - 受理：`on.` 下的 `issues`、`slash_command`、`label_command`（触发后自动摘掉标签）、`workflow_dispatch`、
   `schedule`、`workflow_run`、`repository_dispatch`。
@@ -32,7 +32,7 @@ Shepherd 是 AKLR 的自动化编排系统，覆盖 Kernel 优化、Inference E2
   `skip-if-check-failing`、`stop-after`、`manual-approval`、`admission`；以及 `user-rate-limit`、`safe-outputs.authorization`。
 - agent 运行前：`on.steps` 加 `on.restore-memory`、`pre-agent-steps`、`jobs`、`if`、`skip-if-decision`*。
 - 委派：`safe-outputs.` 下的 `call-workflow`（同一 Run 内）、`dispatch-workflow`（`workflows`、`max`）、
-  `dispatch-repository`、`request-continuation`；以及 `tools.work-queue`、`tracker-id`。
+  `dispatch-repository`；以及 `tools.work-queue`、`tracker-id`。
 - 状态：`tools.` 下的 `ledger`（只信已提交的记录）、`repo-memory`、`cache-memory`、`comment-memory`；
   `safe-outputs.` 下的 `upload-artifact`、`data`（用 schema 约束）、`create-check-run`。
 - 反馈：`on.status-comment`、`on.reaction`、`add-comment`、`update-issue`、`report-incomplete`、
@@ -68,7 +68,7 @@ Shepherd 是 AKLR 的自动化编排系统，覆盖 Kernel 优化、Inference E2
 
 - 源文件放在 `harness/automations/shepherd/workflows/`（共享的放 `shared/`）；`.github/workflows/` 只放 `*.lock.yml`。
 - 改完运行一次 `harness/automations/shepherd/compile_workflows.sh`。不要直接运行 `gh aw compile`，不要用 `--watch`，
-  不要手改 lock 文件。gh-aw 钉在 v1.4.8，升级先问 owner。新增 workflow 时，把它加进 pre-commit `gh-aw-compile` 的 `files`。
+  不要手改 lock 文件。gh-aw 钉在 v1.2.2，升级先问 owner。新增 workflow 时，把它加进 pre-commit `gh-aw-compile` 的 `files`。
 - 校验：`compile_workflows.sh --check`、`pre-commit run`（不要加忽略）；改了 Python 再跑 `python -m pytest harness/tests/shepherd`。
 - 接入新场景时，测试正常交付、重复触发、证据失效、写入后中断，并核对并发组。
 - 排查按上游 `debug-agentic-workflow.md` 做：先看 `logs` 和 `audit`。它们都不授权真实运行。
