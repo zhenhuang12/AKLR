@@ -578,7 +578,7 @@ jobs:
           jq -e '.due' <<< "$entered" > /dev/null && echo due=true >> "$GITHUB_OUTPUT" || true
       - id: app
         if: steps.enter.outputs.due == 'true' || steps.fan_out.outputs.due == 'true'
-        uses: actions/create-github-app-token@v3.3.0
+        uses: actions/create-github-app-token@v3.5.0
         with:
           client-id: ${{ vars.SHEPHERD_APP_ID }}
           private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
