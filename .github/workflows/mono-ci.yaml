@@ -2,7 +2,7 @@ name: AKLR-mono-ci
 run-name: aklr-gpu-mi355x step isolation check
 on:
   workflow_dispatch:
-permissions: {}
+permissions: {contents: read}
 jobs:
   check:
     runs-on: aklr-gpu-mi355x
@@ -10,6 +10,8 @@ jobs:
     container:
       image: lmsysorg/sglang:v1.0.0-rocm10-mi35x@sha256:d7a39c6a632637e2a058ee96125deda3bc2972596bb2639cc0d101f68f3b366e
     steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, sparse-checkout: docs}
       - name: What a step may do
         env:
           CANARY: not-a-secret
