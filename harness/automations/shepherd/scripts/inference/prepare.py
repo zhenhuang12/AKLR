@@ -206,7 +206,7 @@ def main():
     (PREPARED / "install.env").write_text("".join(f"{name}={value}\n" for name, value in environment.items()))
     if target.get("mode") == "acceptance":
         prepare_benchmark("accuracy", target["workload"], commit)
-    set_output("runner", "aklr-gpu-mi355x")
+    set_output("runner", os.environ["INFERENCE_RUNNER"])
     set_output("container", {"image": plan["image"]["run"], "volumes": [f"{HF_CACHE}:{HF_CACHE}:ro"]})
 
 

@@ -77,6 +77,8 @@ jobs:
       - id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
+          # The variable names another runner that has the GPUs and the models' weights in /mnt/hf_cache.
+          INFERENCE_RUNNER: ${{ vars.SHEPHERD_INFERENCE_RUNNER || 'aklr-gpu-mi355x' }}
         run: python3 "$SCRIPTS/prepare.py"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
