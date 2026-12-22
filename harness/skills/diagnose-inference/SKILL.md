@@ -20,7 +20,10 @@ numbers only from the run without the profiler, because profiling slows the serv
 ## 2. Check that the trace is complete
 
 - Every rank has steps and GPU kernels, of prefill and of decode.
-- With replayed graphs, the kernels of the graphs' own capture are there too.
+- With replayed graphs, the graphs' own captures are there too. A graph's kernels have shapes and stacks only in them. Find
+  the capture of each replayed graph: of the batch size in the step annotation, and where several have it (SGLang captures
+  one with candidate filtering and one without), the one whose kernels are the replay's, but for a few copies and fills at
+  its start. With speculative decoding the drafter and the model have a capture each.
 - The kernels' time in a step fits the step's duration. A gap that no wait explains is lost data.
 
 If a part is missing, set `complete` to `false`, say what is missing, and report only what the rest confirms.
@@ -32,31 +35,41 @@ fixed concurrency follows the time of all steps. P90 TPOT follows the slow decod
 interrupts.
 
 Traces of single phases hold a number of steps that says nothing about the workload. Weigh the phases first: the steps each
-takes for one request's tokens at this concurrency (the step annotations give the tokens of a prefill step, the metrics the
-tokens that a decode step yields), times the duration of a step. The sum has to fit the time measured without the profiler.
-Each `share` below is of that whole.
+takes for one request's tokens at this concurrency, times the duration of a step. The step annotations give the tokens of a
+prefill step. With speculative decoding a decode step yields the accepted length, which a load of random tokens sets in the
+serving recipe (SGLang: `SGLANG_SIMULATE_ACC_LEN`).
+
+The sum has to fit the time measured without the profiler. When it is too long, compare the time in which the GPU works: a
+profiler slows the CPU, so idle time that does not fit is the profiler's. Leave it out and say how much. Each `share` below
+is of the fitting whole.
 
 ## 4. Account for all of the time
 
-Run the skill of TraceLens, `TraceLens/TraceLens/Agent/Analysis/skills/analysis-orchestrator/SKILL.md`. Give it a config, so
-that it asks nothing:
+Copy the captures that step 2 found for rank 0 into a directory of their own. From the whole folder TraceLens can take the
+wrong one of a batch size, which loses kernels, and it reads every file for that. Then write its reports, in the virtual
+environment `venv`, with this config (`docs/how-to/generate-perf-report-from-config.md` of the checkout has its fields):
 
 ```yaml
 analysis_mode: inference
 output_dir: <workspace>/analysis
+enable_pseudo_ops: true
+group_by_num_kernels: true
+include_call_stack: true
+group_by_parent_module: true
 jobs:
   - name: prefill
     trace_path: <workspace>/traces/traces/<prefill trace of rank 0>
-    capture_folder: <workspace>/traces/traces/graph_capture_profile
-    platform: MI355X
+    gpu_arch_json_path: <this skill's directory>/mi355x.json
   - name: decode
     trace_path: <workspace>/traces/traces/<decode trace of rank 0>
-    capture_folder: <workspace>/traces/traces/graph_capture_profile
-    platform: MI355X
+    capture_folder: <workspace>/captures
+    gpu_arch_json_path: <this skill's directory>/mi355x.json
 ```
 
-Check the names with `docs/how-to/generate-perf-report-from-config.md` of the checkout. It runs locally, without a container,
-in the virtual environment `venv`. Add its multi-rank communication report for the differences between ranks.
+TraceLens ends with 0 even when it could not join a capture. Compare the kernels and the time of each report with the trace,
+and take what differs from the trace itself. Add its multi-rank communication report for the differences between ranks. Its
+skill `TraceLens/TraceLens/Agent/Analysis/skills/analysis-orchestrator/SKILL.md` has more analyses, for where you can start
+subagents. A bandwidth above the hardware's limit means that its model of the operator assumes more work than is done.
 
 Then divide the wall-clock time of a step of each phase, each moment in one class, so that they add up to 100%:
 
@@ -75,21 +88,26 @@ duration contains its wait: compare the same call on all ranks.
 
 ## 5. Locate
 
-For each large class name the function of the engine that causes it, with file and line from the trace's stacks, its shapes
-and dtypes, the calls in a step and the time of one. Join launches of one function into one hotspot.
+For each large class name the function of the engine that causes it, with its file and line from the trace's stacks (where the
+function starts), its shapes with a dtype for each, the calls in a step and the time of one. Add the names of interfaces that
+stand in the stack around it, `<...>`. Join the launches of one function with the same shapes into one hotspot, whatever calls it.
 
 ## 6. Explain, and try to refute it
 
 Too much work, slow work, or waiting? How far is it from the hardware's limit? State a cause that the trace could contradict,
-then look for the contradiction: other shapes, other steps, other ranks. You cannot run an experiment. A cause that the
-traces do not settle is a `hypothesis`, and `diagnosis.md` names the measurement that would settle it.
+then look for the contradiction: other shapes, other steps, other ranks. You cannot run an experiment. For a cause that the
+traces do not settle, say so in `why`, and name in `diagnosis.md` the measurement that would settle it.
 
 ## 7. Bound the gain
 
 `share` is the part of the metric's total time that the hotspot decides, not of the GPU's busy time. Work that something
 else hides behind does not count. Removing the hotspot gives at most `1 / (1 - share) - 1`. `max_gain` is what is realistic
-at the hardware's limit: 10% of the time made 1.3 times faster gives 2.4%. Mention hotspots below the noise only in
-`diagnosis.md`.
+at the hardware's limit: 10% of the time made 1.3 times faster gives 2.4%. The limit is the slowest of arithmetic, memory and
+links for the work of the call, with the peaks in `mi355x.json` (weights below 8 bits compute at the rate of the activations)
+and 77 GB/s in each direction of a link between two GPUs. Add 2 us for each launch that the call cannot do without. Say in
+`evidence` which one limits, and the rate that the call reaches now. It is an upper bound: do not lower it by a guess of what
+an author will manage, and where the work is not known, such as the experts that a step reads, take the least it can be and
+say so. Mention hotspots below the noise only in `diagnosis.md`.
 
 With a diagnosis of the round before, check first that the time which was to shrink did shrink.
 
@@ -120,8 +138,12 @@ With a diagnosis of the round before, check first that the time which was to shr
 }
 ```
 
-- `id`: a short slug. Keep the id of a hotspot that the round before had.
-- `share`, `max_gain`: fractions of the whole. `confidence`: `confirmed` or `hypothesis`.
+- `id`: a short slug. Keep the id of a hotspot that the round before had, also for the largest part of one that you split.
+- `share`, `max_gain`: fractions of the whole.
+- `confidence`: `confirmed` when the traces settle that this call site decides this share, also where the cause is open.
+  Otherwise `hypothesis`, for example when the share could be the profiler's.
+- A hotspot is one function with its shapes, which someone can work on. Small ones of different functions are never joined:
+  those below the noise are a paragraph in `diagnosis.md`.
 - Every text is filled in, and ids are unique.
 
 `diagnosis.md`, at most two pages: the answer in two sentences, the table of all time, a paragraph for each hotspot with its

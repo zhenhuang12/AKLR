@@ -58,9 +58,7 @@ def upstream(monkeypatch, tmp_path):
         return routes[key]
 
     monkeypatch.setattr(stack_candidates, "http_get", lambda url: read(pages, url))
-    monkeypatch.setattr(
-        Repository, "_call", lambda self, *args: read(github, f"repos/{self.name}/{args[-1]}")
-    )
+    monkeypatch.setattr(Repository, "get", lambda self, path: read(github, f"repos/{self.name}/{path}"))
     monkeypatch.setattr(Repository, "list", lambda self, path, key=None: self.get(path))
     monkeypatch.setattr(stack_candidates, "beijing_today", lambda: date(2026, 12, 27))
     stack_file = tmp_path / "stack.json"

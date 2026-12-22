@@ -648,6 +648,17 @@ def test_stress_compares_as_the_schemas_determinism_asks(run):
     wrong = alone.clone()
     wrong[:100] += 8
     assert not driver._agrees(wrong, alone, "bounded")
+    # A small sum of large terms keeps their rounding: 5 units of its row's largest element, 11 of the output's mean.
+    terms = torch.ones(4096, 64)
+    terms[:, 0] = 64
+    terms[:, 1] = 0.5
+    sums = terms.to(torch.bfloat16)
+    other_order = sums.clone()
+    other_order[7, 1] += 1.25
+    assert driver._agrees(other_order, sums, "bounded")
+    broken_row = sums.clone()
+    broken_row[7] = sums[7].flip(0)
+    assert not driver._agrees(broken_row, sums, "bounded")
     ids = torch.arange(16)
     assert driver._agrees(ids, ids.clone(), "bounded")
     huge = torch.full((4,), 2.0**127, dtype=torch.bfloat16)  # its bound past float32's range

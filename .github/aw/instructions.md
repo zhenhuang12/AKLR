@@ -68,8 +68,8 @@ Actions drives fixed processes, such as releases and stack upgrades, directly. T
   python3 harness/automations/shepherd/scripts/common/progress/reporter.py checkpoint <target> <checkpoint>
   python3 harness/automations/shepherd/scripts/common/progress/reporter.py last-checkpoint <target>
   ```
-- **Artifacts**: each run has one `plan` and one `report`, which a retry overwrites. `earlier-checkpoints` holds the
-  checkpoints that `plan` collected from earlier runs. `finish` gathers `checkpoints-<attempt>`, from which later runs
+- **Artifacts**: each run has one `plan` and one `report`, which a retry overwrites. `worker-files` holds the
+  checkpoints that `plan` collected from earlier runs, and the Artifact SDK in one file. `finish` gathers `checkpoints-<attempt>`, from which later runs
   resume. `snapshot-<group>-<attempt>-<version>` holds the results, checkpoints and progress saved during the run. It is
   only ever added to, and readers take the newest of each group. `goals-open-<attempt>` means that targets had not
   reached their goals after that attempt.

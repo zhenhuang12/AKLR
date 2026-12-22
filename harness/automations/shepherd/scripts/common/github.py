@@ -8,8 +8,8 @@ import zipfile
 
 # The account of a workflow's own token.
 BOT = "github-actions[bot]"
-DOWNLOAD_ATTEMPTS = 3
-RETRY_SECONDS = 5
+# How long to wait before each further attempt to read. An outage of GitHub often lasts a minute.
+RETRY_SECONDS = (5, 15, 45)
 MAX_CODE_LENGTH = 300
 
 
@@ -24,15 +24,16 @@ class Repository:
         self.name = name
 
     def get(self, path):
-        return self._call(path)
+        return json.loads(self._read(path))
 
     def list(self, path, key=None):
         """Every item of a paginated list. `key` names the list in an object page, like `workflow_runs`."""
-        pages = self._call("--paginate", "--slurp", path)
+        pages = json.loads(self._read("--paginate", "--slurp", path))
         return [item for page in pages for item in (page[key] if key else page)]
 
     def send(self, method, path, body):
-        return self._call("--method", method, "--input", "-", path, body=body)
+        """Change something, in one attempt: a failed call may have taken effect."""
+        return json.loads(self._run_gh("--method", method, "--input", "-", path, body=body) or "null")
 
     def list_artifacts(self, run_id):
         """The artifacts of every attempt of the run."""
@@ -42,23 +43,20 @@ class Repository:
         """Extract an artifact that `list_artifacts` returned into the directory."""
         path = f"actions/artifacts/{artifact['id']}/zip"
         try:
-            with zipfile.ZipFile(io.BytesIO(self._download(path))) as archive:
+            with zipfile.ZipFile(io.BytesIO(self._read(path))) as archive:
                 archive.extractall(directory)
         except (GitHubError, zipfile.BadZipFile) as error:
             raise GitHubError(f"{artifact['name']}: {error}") from error
 
-    def _download(self, path):
-        for attempts_left in reversed(range(DOWNLOAD_ATTEMPTS)):
+    def _read(self, *arguments):
+        for seconds in RETRY_SECONDS:
             try:
-                return self._run_gh(path)
+                return self._run_gh(*arguments)
             except GitHubError as error:
-                is_gone = "HTTP 404" in str(error) or "HTTP 410" in str(error)
-                if is_gone or not attempts_left:
+                if "HTTP 4" in str(error):
                     raise
-            time.sleep(RETRY_SECONDS)
-
-    def _call(self, *arguments, body=None):
-        return json.loads(self._run_gh(*arguments, body=body) or "null")
+            time.sleep(seconds)
+        return self._run_gh(*arguments)
 
     def _run_gh(self, *arguments, body=None):
         *options, path = arguments

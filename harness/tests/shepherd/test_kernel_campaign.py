@@ -50,6 +50,8 @@ elif arguments[0] == "loop":
             rounds.write(json.dumps({{"commit": "HEAD", "kept": bool(speedup), "mean_case_speedup": speedup or None}}) + "\n")
             cases = [{{"speedup": speedup}}]
             (experiments / "dashboard.json").write_text(json.dumps({{"cases": cases}}))
+    if session.get("is_racy"):
+        (fake / "is_racy").touch()
     if session.get("is_cut_off"):
         (workspace / "kernel.py").write_text("unfinished")
     if session.get("waits_for_stop"):
@@ -61,6 +63,8 @@ elif "forge-finalize" in arguments and Path(arguments[arguments.index("--workspa
     sys.exit("the workspace has uncommitted changes")
 elif "forge-finalize" in arguments and "forge-finalize" not in (fake / "failing").read_text():
     Path(arguments[arguments.index("--workspace") + 1], "forge_experiments/finalize.md").write_text("reviewed")
+elif "--stress" in arguments and (fake / "is_racy").exists():
+    sys.exit("stress: FAIL")
 elif "publish" in arguments:
     path = Path((fake / "path").read_text())
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +102,7 @@ KERNEL = json.dumps({"name": "gemm", "workloads": WORKLOADS, "kernel": {"sources
 class OpenSandbox(Sandbox):
     """Confines nothing, as the stand-ins note their commands outside of it. test_kernel_sandbox.py tests the real one."""
 
-    def start(self, command, **options):
+    def start(self, command, can_change_code=True, **options):
         return subprocess.Popen([*map(str, command)], cwd=self.clone, env=self.env, **options)
 
 
@@ -117,7 +121,8 @@ def campaign(monkeypatch, tmp_path):
     (fake / "python").chmod(0o755)
     (fake / "claude").write_text(
         '#!/bin/sh\necho "claude $*" | head -1 >> "$FAKE/commands"\n'
-        'case "$*" in *"starting kernel"*) rm -f "$FAKE/refuses_start" ;; esac\n'
+        'case "$*" in *"starting kernel"*) rm -f "$FAKE/refuses_start" "$FAKE/is_racy" ;; esac\n'
+        'case "$*" in *"The kernel in"*) rm -f "$FAKE/is_racy"; echo repaired > "$PWD/../run/workspace/kernel.py" ;; esac\n'
     )
     (fake / "claude").chmod(0o755)
     monkeypatch.setenv("PATH", str(fake), prepend=":")
@@ -201,16 +206,18 @@ def test_a_loop_without_directions_left_delivers_the_validated_kernel(campaign, 
     steps = [
         "claude -p reply ok",
         "prepare",
+        "driver.py --stress",
         "loop",
         "forge-ablate",
         "forge-finalize",
-        "driver.py",
+        "driver.py --stress",
         "forge-distill",
         "publish",
         "validate",
     ]
-    positions = [commands.index(step) for step in steps]
-    assert positions == sorted(positions)
+    position = 0
+    for step in steps:
+        position = commands.index(step, position) + 1
     assert (tmp_path / "results/checkpoints/a").read_text() == "round 2 of run 7"
 
 
@@ -317,28 +324,25 @@ def test_an_unfinished_line_of_the_rounds_is_skipped(campaign):
     assert started._rounds() == [{"kept": True}]
 
 
-def test_the_starting_kernel_is_handed_to_prepare(campaign, monkeypatch):
-    steps = {}
-    started = campaign(starting_kernel="harness/start")
+@pytest.mark.parametrize("path", ["harness/start", "harness/start/kernel.py"])
+def test_the_starting_kernel_is_handed_to_prepare(campaign, path):
+    started = campaign(starting_kernel=path)
     started.agent.prepare()
-    monkeypatch.setattr(started, "_step", lambda stage, command, **_: steps.update({stage: command}))
-    started._prepare()
-    assert steps["preparing"][-2:] == ["--starting-kernel", started.agent.clone / "harness/start"]
+    with pytest.raises(CampaignError, match="no starting kernel"):
+        started._copy_start()
+    started.agent.write(started.agent.clone / "harness/start/kernel.py", "start")
+    assert started._write_task(started._copy_start())[-2:] == ["--starting-kernel", started.starting_kernel]
+    assert (started.starting_kernel / "kernel.py").read_text() == "start"
 
 
-def test_a_schema_without_a_kernel_starts_from_the_kernel_of_another_file(campaign, monkeypatch):
+def test_a_schema_without_a_kernel_starts_from_the_kernel_of_another_file(campaign):
     other = campaign.schema.parent.with_name("small") / "2c.json"
     other.parent.mkdir()
     other.write_text(json.dumps(SERVED))
-    path = "aklr/plugins/aiter/gemm/impls/flydsl/small/2c.json"
-    steps = {}
-    started = campaign(starting_kernel=path)
+    started = campaign(starting_kernel="aklr/plugins/aiter/gemm/impls/flydsl/small/2c.json")
     started.agent.prepare()
-    monkeypatch.setattr(started, "_step", lambda stage, command, **_: steps.update({stage: command}))
-    started._prepare()
-    start = started.agent.directory / "starting_kernel"
-    assert steps["preparing"][-2:] == ["--starting-kernel", start]
-    assert sorted(file.name for file in start.iterdir()) == ["kernel.py", "tiles.py"]
+    assert started._write_task(started._copy_start())[-2:] == ["--starting-kernel", started.starting_kernel]
+    assert sorted(file.name for file in started.starting_kernel.iterdir()) == ["kernel.py", "tiles.py"]
 
 
 def test_a_kernel_file_that_changes_the_schema_is_refused(campaign, tmp_path):
@@ -380,6 +384,24 @@ def test_a_starting_kernel_of_other_sizes_is_adapted_first(campaign):
     prepare = "forge_task prepare --schema-file 0a.json\n"
     before, after = campaign.commands().split(prepare)[1:]
     assert "claude -p" in before and "loop" in after
+
+
+def test_a_starting_kernel_with_a_race_is_repaired_before_the_loop(campaign):
+    started = campaign({"rounds": [1.3], "ends": "directions_exhausted"})
+    (Path(started.agent.env["FAKE"]) / "is_racy").touch()
+    assert started.run().status == "success"
+    before, after = campaign.commands().split("claude -p Change the starting kernel", 1)
+    assert "driver.py --stress" in before and "loop" not in before
+    assert after.index("prepare") < after.index("driver.py --stress") < after.index("loop")
+
+
+def test_a_race_that_the_loop_brought_in_is_repaired_before_the_validation(campaign):
+    started = campaign({"rounds": [1.3], "ends": "directions_exhausted", "is_racy": True})
+    assert started.run().status == "success"
+    after = campaign.commands().split("claude -p The kernel in", 1)[1]
+    assert after.index("driver.py --stress") < after.index("publish")
+    kernel = subprocess.run(["git", "-C", started.workspace, "show", "HEAD:kernel.py"], capture_output=True)
+    assert kernel.stdout == b"repaired\n"
 
 
 def test_a_schema_with_a_kernel_starts_from_that_kernel(campaign):

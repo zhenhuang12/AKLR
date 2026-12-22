@@ -44,12 +44,17 @@ def write_schema(
     path.parent.mkdir(parents=True, exist_ok=True)
     workloads = [{"axes": {"m": point}} for point in points]
     schema = {
+        "contract_id": f"{op_type}@1.0",
+        "attrs": {"tp_size": 4},
         "op_type": op_type,
         "inputs": dict.fromkeys(inputs),
         "workloads": workloads,
         "kernel": {"language": language, "entry_point": entry, "targets": [], "sources": sources},
     }
     path.write_text(json.dumps(schema))
+    contract = root / f"aklr/plugins/aiter/{op_type}/contract.py"
+    if not contract.exists():
+        contract.write_text(f'import torch\nOpContract(contract_id="{op_type}@1.0")\n')
 
 
 def test_plan_refuses_a_schema_that_cannot_start(monkeypatch, tmp_path):
@@ -113,6 +118,21 @@ def test_plan_refuses_a_schema_that_cannot_start(monkeypatch, tmp_path):
     ):
         with pytest.raises(SystemExit, match=reason):
             plan_one(**fields)
+
+
+def test_plan_refuses_fewer_gpus_than_the_contract_of_a_kernel_names(monkeypatch, tmp_path):
+    for module in (kernel_scenario, schema_file):
+        monkeypatch.setattr(module, "CODE", tmp_path)
+    write_schema(tmp_path, "gemm", "plain", [1], sources=["kernel.py"])
+    write_schema(tmp_path, "shard", "shard", [1], sources=["kernel.py"])
+    contract = tmp_path / "aklr/plugins/aiter/shard/contract.py"
+    contract.write_text('import torch\nOpContract(contract_id="shard@1.0", ranks="tp_size")\n')
+    plain, shard = (f"aklr/plugins/aiter/{op}/impls/flydsl/{op}/11.json" for op in ("gemm", "shard"))
+    plain = plain.replace("gemm/11", "plain/11")
+    for fields in ({"schema": shard}, {"measure": [plain, shard]}):
+        with pytest.raises(SystemExit, match="runs on 4 GPUs, ranks is 1"):
+            plan(monkeypatch, tmp_path, [{"id": "a", **fields}])
+        assert plan(monkeypatch, tmp_path, [{"id": "a", "ranks": 4, **fields}]) == [["a"]]
 
 
 @pytest.mark.parametrize(

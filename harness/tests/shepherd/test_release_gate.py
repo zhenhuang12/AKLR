@@ -30,7 +30,7 @@ def github(monkeypatch):
             raise AssertionError(f"unexpected GitHub API call {path}")
         return routes[path]
 
-    monkeypatch.setattr(Repository, "_call", lambda self, *args: read(f"repos/{self.name}/{args[-1]}"))
+    monkeypatch.setattr(Repository, "get", lambda self, path: read(f"repos/{self.name}/{path}"))
     monkeypatch.setattr(Repository, "list", lambda self, path, key=None: self.get(path))
     monkeypatch.setattr(release_gate, "beijing_today", lambda: RELEASE_FRIDAY)
     routes[f"repos/{REPOSITORY}/commits/main"] = {"sha": HEAD}

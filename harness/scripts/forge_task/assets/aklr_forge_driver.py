@@ -462,7 +462,8 @@ def _run_profile() -> int:
 STRESS_CUS = (16, 64)
 STRESS_TRIES = 3
 # Under bounded determinism two runs may differ in the last bits (atomics land in another order): a difference fails
-# only beyond this many output ulps of the element plus the output's mean.
+# only beyond this many output ulps of the element, its row's largest and the output's mean together. A small sum keeps
+# the rounding of its partial sums, which can be as large as any element of its row.
 STRESS_BOUNDED_ULPS = 8
 # A call under stress not finished after this long is taken as hung: its workgroups wait for each other.
 STRESS_SECONDS = 60.0
@@ -587,7 +588,8 @@ def _agrees(stressed, alone, determinism: str, is_row_order_free: bool = False) 
     peak = alone[finite].abs().max() if bool(finite.any()) else torch.tensor(0.0)
     if 0 < peak < torch.inf:
         stressed, alone = stressed / peak, alone / peak
-    bound = STRESS_BOUNDED_ULPS * unit * (alone.abs() + alone[finite].abs().mean())
+    largest_in_row = alone.abs().where(finite, 0.0).amax(-1, keepdim=True)
+    bound = STRESS_BOUNDED_ULPS * unit * (alone.abs() + largest_in_row + alone[finite].abs().mean())
     return not bool((finite & ((stressed - alone).abs() > bound)).any())
 
 

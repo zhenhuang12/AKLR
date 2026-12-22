@@ -394,8 +394,6 @@ def test_a_profile_captures_both_phases_of_every_rank_under_load(tmp_path, versi
         "profile",
         "--version",
         versions["new"],
-        "--steps",
-        "8",
         "--tracelens",
         tmp_path / "TraceLens",
     )
@@ -407,13 +405,13 @@ def test_a_profile_captures_both_phases_of_every_rank_under_load(tmp_path, versi
     assert server["env"]["SGLANG_GRAPH_BATCH_CAPTURE"] == "1"
     assert server["env"]["TRACELENS_SHAPE_DISCOVERY"] == "1"
     assert server["env"]["PYTHONPATH"].startswith(f"{tool}:")
-    start, stop = host.posts
-    assert (start["path"], stop["path"]) == ("/start_profile", "/stop_profile")
-    assert start["body"] == {
+    prefill, stop, decode, _ = host.posts
+    assert (prefill["path"], stop["path"]) == ("/start_profile", "/stop_profile")
+    assert (decode["body"]["profile_id"], decode["body"]["num_steps"]) == ("decode", 16)
+    assert prefill["body"] == {
         "output_dir": traces,
-        "profile_id": "A",
-        "num_steps": 8,
-        "profile_by_stage": True,
+        "profile_id": "prefill",
+        "num_steps": 4,
         "activities": ["CPU", "GPU"],
         "with_stack": True,
         "record_shapes": True,
@@ -421,11 +419,13 @@ def test_a_profile_captures_both_phases_of_every_rank_under_load(tmp_path, versi
         "merge_profiles": False,
     }
     manifest = json.loads((tmp_path / "out/manifest.json").read_text())
-    captured = [(trace["rank"], trace["phase"]) for trace in manifest["traces"]]
-    assert captured == [(rank, phase) for rank in range(4) for phase in ("prefill", "decode")]
+    captured = [(trace["phase"], trace["rank"]) for trace in manifest["traces"]]
+    assert captured == [(phase, rank) for phase in ("prefill", "decode") for rank in range(4)]
     assert all(trace["bytes"] and trace["kernels"] == 3 for trace in manifest["traces"])
-    assert [trace["steps"] for trace in manifest["traces"][:2]] == [{"EXTEND": 8}, {"DECODE": 8}]
-    assert manifest["window"]["steps"] == 8 and manifest["window"]["requests_in_flight"] == 48
+    assert [trace["steps"] for trace in manifest["traces"][3:5]] == [{"EXTEND": 4}, {"DECODE": 16}]
+    assert [window["steps"] for window in manifest["windows"]] == [4, 16] and manifest[
+        "requests_in_flight"
+    ] == 48
     assert [Path(trace["file"]).parts[0] for trace in manifest["graph_captures"]] == ["traces"]
     assert "repetitions" not in results
 

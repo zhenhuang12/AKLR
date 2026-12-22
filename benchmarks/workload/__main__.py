@@ -58,7 +58,6 @@ def parser() -> argparse.ArgumentParser:
         if name == "measure":
             command.add_argument("--repeats", type=positive_int, default=1, help="of every version")
         if name == "profile":
-            command.add_argument("--steps", type=positive_int, default=profile.DEFAULT_STEPS)
             command.add_argument(
                 "--tracelens", type=Path, help="TraceLens checkout, for Triton kernels' shapes"
             )
@@ -98,8 +97,6 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "profile":
             profile.check_request(plan, args.tracelens)
-            if args.steps > profile.MAX_STEPS:
-                raise Refused(f"--steps is at most {profile.MAX_STEPS}")
         out = args.out.resolve()
         work = (args.work or out / "work").resolve()
         session = Session(args.command, args.workload, plan, versions, grant, out, work)
@@ -108,9 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_CODES["refused"]
     bodies = {
         "measure": lambda session: measure.run(session, args.repeats),
-        "profile": lambda session: profile.run(
-            session, args.steps, args.tracelens and args.tracelens.resolve()
-        ),
+        "profile": lambda session: profile.run(session, args.tracelens and args.tracelens.resolve()),
         "served": served.run,
     }
     return EXIT_CODES[session.execute(args.hub, bodies[args.command])]

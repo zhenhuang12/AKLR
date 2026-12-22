@@ -116,31 +116,34 @@ class Round:
             self._drop([kernel.name], "its interface was dropped")
         return [kernel for kernel in kernels if kernel not in lost]
 
-    def test_kernels(self, kernels):
-        """Keep the kernels together when they are better, else each one that is not worse."""
+    def test_kernels(self, kernels, must_gain=False):
+        """Keep the kernels together when they are better, else each one that gains by itself. A lone one may be neutral."""
         if not kernels:
             return
         names = [kernel.name for kernel in kernels]
         is_single = len(kernels) == 1
         try:
             new = self.current.with_kernels(kernels)
-            is_kept = self._test(new, names, confirm=kernels, attempts=2 if is_single else 1)
+            is_kept = self._test(
+                new, names, confirm=kernels, attempts=2 if is_single else 1, must_gain=must_gain
+            )
         except NotServed as error:
             unused = [kernel for kernel in kernels if kernel.path in error.paths]
             self._drop([kernel.name for kernel in unused], "AKLR did not serve it")
-            self.test_kernels([kernel for kernel in kernels if kernel not in unused])
+            self.test_kernels([kernel for kernel in kernels if kernel not in unused], must_gain)
             return
         if not is_kept and not is_single:
             for kernel in kernels:
-                self.test_kernels([kernel])
+                # Small losses, each within the noise, would add up again to what was just refused.
+                self.test_kernels([kernel], must_gain=True)
 
-    def _test(self, new, names, confirm=(), attempts=2):
+    def _test(self, new, names, confirm=(), attempts=2, must_gain=False):
         """Keep the new version unless it is worse, or fails to run in every attempt. Returns whether it was kept."""
         try:
             comparison = self._compare(new, confirm)
         except VersionFailed as error:
             if attempts > 1:
-                return self._test(new, names, confirm, attempts - 1)
+                return self._test(new, names, confirm, attempts - 1, must_gain)
             self._drop(names, describe(error))
             return False
         if comparison.worse_metrics:
@@ -149,6 +152,9 @@ class Round:
         if len(confirm) > 1 and not comparison.is_improved:
             # One that is worse could hide behind the others.
             self._drop(names, "no gain together: measured one by one", comparison)
+            return False
+        if must_gain and comparison.gain <= 0:
+            self._drop(names, "no gain by itself", comparison)
             return False
         self._keep(new, names, comparison)
         return True

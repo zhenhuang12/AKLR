@@ -1,4 +1,8 @@
-"""Has `aklr validate` measure and judge kernels, in a sandbox of its own with a fresh clone that no agent could touch."""
+"""Has `aklr validate` measure and judge kernels, in a sandbox of its own with a fresh clone that no agent could touch.
+
+A kernel runs while it is validated. It cannot change the clone, so not the code that judges it, but it could write
+where the report is written.
+"""
 
 import json
 from dataclasses import dataclass, replace
@@ -34,6 +38,8 @@ class KernelValidator:
     def __init__(self, target, devices):
         self.target = target
         gpus = {"HIP_VISIBLE_DEVICES": ",".join(map(str, devices)), "GPU_ARCHS": "gfx950"}
+        # Python would import from a directory that a kernel can write.
+        gpus["PYTHONNOUSERSITE"] = "1"
         self.sandbox = Sandbox(WORK_DIRECTORY / target.id / "validator", gpus)
 
     def measure(self, paths, hours):
@@ -58,8 +64,9 @@ class KernelValidator:
 
     def _validate(self, stage, paths, *options, hours=2):
         ProgressReporter().stage(self.target.id, stage)
-        directory = self.sandbox.directory / stage.replace(" ", "_")
-        self._run(stage, ["python", "-m", "aklr", "validate", "--out", directory, *options, *paths], hours)
+        directory = self.sandbox.home / stage.replace(" ", "_")
+        command = ["python", "-m", "aklr", "validate", "--out", directory, *options, *paths]
+        self._run(stage, command, hours, can_change_code=False)
         report = self.sandbox.read(directory / "report.json")
         if not report:
             raise CampaignError(f"{stage}: aklr validate wrote no report")
@@ -72,11 +79,11 @@ class KernelValidator:
             if not self._run("validating", command, hours=0.05):
                 raise CampaignError(f"{path} could not be committed for the validation")
 
-    def _run(self, stage, command, hours):
+    def _run(self, stage, command, hours, can_change_code=True):
         """Run the command, logged under its stage. Returns whether it succeeded."""
         log = RESULTS_DIRECTORY / "logs" / self.target.id / f"{stage.replace(' ', '_')}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        return self.sandbox.run(command, hours, log=log)[0] == 0
+        return self.sandbox.run(command, hours, log, can_change_code)[0] == 0
 
 
 def read_verdict(report, path, measured):

@@ -1,6 +1,6 @@
 """Run a command that writes only below one directory, and reads only there and below a few others:
 
-    python3 -I landlock.py READABLE:READABLE:... DIRECTORY COMMAND...
+    python3 -I landlock.py READABLE:READABLE:... WRITABLE COMMAND...
 
 Landlock (docs.kernel.org/userspace-api/landlock.html) needs no privileges. It also denies the command to inspect a
 process that is not confined with it, so /proc shows it no other environment. sandbox.py starts this as the first
@@ -28,14 +28,14 @@ def syscall(number, *arguments):
     return libc.syscall(number, *(ctypes.c_long(a) if isinstance(a, int) else a for a in arguments))
 
 
-def confine(readable, directory):
+def confine(readable, writable):
     """Confine this process and those it starts, for good."""
     if syscall(CREATE_RULESET, 0, 0, 1) < MINIMUM_ABI:
         raise OSError(f"this kernel has no Landlock of ABI {MINIMUM_ABI} or later")
     handled = struct.pack("Q", EVERY_RIGHT)
     ruleset = syscall(CREATE_RULESET, handled, len(handled), 0)
     allowed = {path: READ for path in readable if os.path.isdir(path)}
-    for path, rights in {**allowed, directory: EVERY_RIGHT, "/dev": EVERY_RIGHT}.items():
+    for path, rights in {**allowed, writable: EVERY_RIGHT, "/dev": EVERY_RIGHT}.items():
         rule = struct.pack("=Qi", rights, os.open(path, os.O_PATH))
         if syscall(ADD_RULE, ruleset, 1, rule, 0):
             raise OSError(ctypes.get_errno(), f"Landlock refused the rule for {path}")

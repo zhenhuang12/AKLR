@@ -58,8 +58,13 @@ runs:
         python3 -m common.progress.snapshots checkpoints --issue "$ISSUE" --request "$REQUEST"
         # Keeps the directory in the artifact when there are none.
         touch checkpoints/.keep
-        npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/sdk" @actions/artifact@6.3.1 esbuild@0.25.12
-        "$RUNNER_TEMP/sdk/node_modules/.bin/esbuild" "$RUNNER_TEMP/sdk/node_modules/@actions/artifact/lib/artifact.js" \
+    # Apart from the steps that have a token.
+    - if: steps.admit.outputs.refused != 'true'
+      shell: bash
+      run: |
+        sdk=$RUNNER_TEMP/sdk
+        npm install --no-audit --no-fund --ignore-scripts --prefix "$sdk" @actions/artifact@6.3.1 esbuild@0.25.12
+        "$sdk/node_modules/.bin/esbuild" "$sdk/node_modules/@actions/artifact/lib/artifact.js" \
           --bundle --platform=node --outfile=artifact-sdk.cjs
     - if: steps.admit.outputs.refused != 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

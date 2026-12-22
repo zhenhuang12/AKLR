@@ -47,6 +47,14 @@ def test_it_reads_and_writes_only_below_its_own_directory(agent, tmp_path):
     assert [path.read_text() for path in other.iterdir()] == ["private"]
 
 
+def test_a_kernel_under_validation_cannot_change_the_code_that_judges_it(agent):
+    agent.write(agent.clone / "judge.py", "strict")
+    script = "echo out > $HOME/report; echo lax > judge.py; echo x > new.py; rm judge.py"
+    agent.run(["sh", "-c", script], can_change_code=False)
+    assert agent.read(agent.clone / "judge.py") == "strict" and not (agent.clone / "new.py").exists()
+    assert agent.read(agent.home / "report") == "out\n"
+
+
 def test_a_link_leads_the_worker_to_no_other_file(agent, tmp_path):
     (tmp_path / "result").write_text("private")
     (agent.clone / "link").symlink_to(tmp_path / "result")

@@ -1,5 +1,6 @@
 """The schema files of the code under work: what a kernel has to compute, and often the kernel that AKLR serves for it."""
 
+import ast
 import json
 import os
 import sys
@@ -56,6 +57,20 @@ class SchemaFile:
     @property
     def is_measured(self):
         return all("accuracy" in workload for workload in self.content["workloads"])
+
+    @property
+    def ranks(self):
+        """The GPUs that call the kernel together, in the schema attribute that its contract names, if any.
+
+        The contract is only parsed: an agent may have written it, and it imports torch, which the plan job lacks.
+        """
+        contract = CODE.joinpath(*self.path.parts[: self.path.parts.index("impls")], "contract.py")
+        calls = [node for node in ast.walk(ast.parse(contract.read_text())) if isinstance(node, ast.Call)]
+        for call in calls:
+            arguments = {argument.arg: getattr(argument.value, "value", None) for argument in call.keywords}
+            if arguments.get("contract_id") == self.content["contract_id"] and "ranks" in arguments:
+                return self.content["attrs"][arguments["ranks"]]
+        return 1
 
     def can_start(self, backend):
         """Whether forge_task can start from this file's kernel with the backend."""
