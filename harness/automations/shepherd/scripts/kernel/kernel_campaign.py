@@ -115,13 +115,14 @@ class KernelCampaign:
         schema = self.agent.directory / "schema" / self.schema_file.path
         self.agent.write(schema, json.dumps(self.schema))
         options = ["--schema-file", schema, "--run-dir", self.task, "--kernel-backend", self.target.backend]
-        if self.target.starting_kernel:
+        start = SchemaFile.find_start(self.target)
+        if start is None:
             options += ["--starting-kernel", self.agent.clone / self.target.starting_kernel]
-        elif self.schema_file.has_kernel:
-            served_kernel = self.agent.directory / "served_kernel"
-            for source in self.schema_file.kernel["sources"]:
-                self.agent.write(served_kernel / source["path"], source["content"])
-            options += ["--starting-kernel", served_kernel]
+        elif start.has_kernel:
+            starting_kernel = self.agent.directory / "starting_kernel"
+            for source in start.kernel["sources"]:
+                self.agent.write(starting_kernel / source["path"], source["content"])
+            options += ["--starting-kernel", starting_kernel]
         self._step("checking the model", ["claude", "-p", "reply ok", "--model", MODEL], hours=0.1)
         self._step("preparing", ["python", "harness/scripts/forge_task", "prepare", *options])
 

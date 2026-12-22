@@ -21,6 +21,8 @@ NOISE_REPEATS = 3
 # How often both versions are measured again after a first pair that was too close to the noise.
 CLOSE_REPEATS = 2
 INTERFACES = ["new interfaces"]
+# A schema without a kernel needs one, but a campaign may write its kernel in any other.
+EXPORT_LANGUAGE = "flydsl"
 
 
 class Round:
@@ -79,12 +81,25 @@ class Round:
         )
 
     def _measure_baseline(self, candidates):
-        """The first round changes nothing. It completes the measurements of the committed kernels."""
+        """The first round completes the measurements of the committed kernels and the schemas, and changes no kernel."""
         self.current = self.current.with_kernels(candidates)
         self._report("measuring the baseline and its noise")
         measured = self.workload.measure(self.current, repeats=NOISE_REPEATS)
         self.noise = {metric: measured[metric]["noise"] for metric in METRICS}
-        return {"baseline": {metric: measured[metric]["value"] for metric in METRICS}}
+        baseline = {metric: measured[metric]["value"] for metric in METRICS}
+        return {"baseline": baseline, **self._export_schemas()}
+
+    def _export_schemas(self):
+        """Add the schemas that a kernel for the workload can be written for, where no file has the Points."""
+        self._report("exporting the Points without a schema")
+        try:
+            schemas = self.workload.export_schemas(self.current, EXPORT_LANGUAGE)
+        except Exception as error:
+            # Whatever failed, the measured baseline is still good.
+            print(f"No schemas were added: {describe(error)}", flush=True)
+            return {"schemas": {}, "export_failure": describe(error)}
+        self.current = self.current.with_schemas(schemas)
+        return {"schemas": schemas}
 
     def test_interfaces(self, kernels):
         """Keep the interfaces that plugin runs committed since the last round unless they cost time by themselves.
@@ -102,7 +117,7 @@ class Round:
         return [kernel for kernel in kernels if kernel not in lost]
 
     def test_kernels(self, kernels):
-        """Keep the kernels together unless they make the version worse, else each one that does not."""
+        """Keep the kernels together when they are better, else each one that is not worse."""
         if not kernels:
             return
         names = [kernel.name for kernel in kernels]
@@ -130,6 +145,10 @@ class Round:
             return False
         if comparison.worse_metrics:
             self._drop(names, f"worse beyond the noise: {', '.join(comparison.worse_metrics)}", comparison)
+            return False
+        if len(confirm) > 1 and not comparison.is_improved:
+            # One that is worse could hide behind the others.
+            self._drop(names, "no gain together: measured one by one", comparison)
             return False
         self._keep(new, names, comparison)
         return True

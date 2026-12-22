@@ -343,6 +343,21 @@ def test_the_starting_kernel_is_handed_to_prepare(campaign, monkeypatch):
     assert steps["preparing"][-2:] == ["--starting-kernel", started.agent.clone / "harness/start"]
 
 
+def test_a_schema_without_a_kernel_starts_from_the_kernel_of_another_file(campaign, monkeypatch):
+    other = campaign.schema.parent.with_name("small") / "2c.json"
+    other.parent.mkdir()
+    other.write_text(json.dumps(SERVED))
+    path = "aklr/plugins/aiter/gemm/impls/flydsl/small/2c.json"
+    steps = {}
+    started = campaign(starting_kernel=path)
+    started.agent.prepare()
+    monkeypatch.setattr(started, "_step", lambda stage, command, **_: steps.update({stage: command}))
+    started._prepare()
+    start = started.agent.directory / "starting_kernel"
+    assert steps["preparing"][-2:] == ["--starting-kernel", start]
+    assert sorted(file.name for file in start.iterdir()) == ["kernel.py", "tiles.py"]
+
+
 def test_a_kernel_file_that_changes_the_schema_is_refused(campaign, tmp_path):
     changed = json.dumps({**json.loads(KERNEL), "workloads": []})
     with pytest.raises(CampaignError, match="changes the schema"):
@@ -386,7 +401,7 @@ def test_a_schema_with_a_kernel_starts_from_that_kernel(campaign):
         "sources": [],
         "targets": [{"arch": "gfx950"}],
     }
-    start = started.agent.directory / "served_kernel"
+    start = started.agent.directory / "starting_kernel"
     assert {file.name: file.read_text() for file in start.iterdir()} == {
         "kernel.py": "from .tiles import tiles",
         "tiles.py": "tiles = 1",

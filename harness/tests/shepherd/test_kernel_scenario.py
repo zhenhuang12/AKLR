@@ -91,6 +91,10 @@ def test_plan_refuses_a_schema_that_cannot_start(monkeypatch, tmp_path):
     link.symlink_to(outside)
     for start in ("start", "start/kernel.py"):
         assert plan_one(schema="moe", starting_kernel=start) == [["a"]]
+    write_schema(tmp_path, "moe", "small", [1], sources=["kernel.py"], language="triton")
+    small = "aklr/plugins/aiter/moe/impls/triton/small/11.json"
+    empty = "aklr/plugins/aiter/moe/impls/flydsl/moe/10.json"
+    assert plan_one(schema=empty, starting_kernel=small, backend="triton") == [["a"]]
     for fields, reason in (
         ({"schema": "unknown"}, "no kernel-less schema"),
         ({"schema": "aklr/plugins/aiter/gemm/impls/flydsl/plain/none.json"}, "not a schema file"),
@@ -103,6 +107,8 @@ def test_plan_refuses_a_schema_that_cannot_start(monkeypatch, tmp_path):
         ({"schema": "scaled"}, "needs a starting_kernel"),
         ({"schema": "moe"}, "needs a starting_kernel"),
         ({"schema": "moe", "starting_kernel": "none"}, "not in AKLR"),
+        ({"schema": "moe", "starting_kernel": small}, "cannot start from the kernel"),
+        ({"schema": "moe", "starting_kernel": empty}, "has no kernel"),
         ({"schema": "moe", "starting_kernel": "/etc/passwd"}, "not in AKLR"),
     ):
         with pytest.raises(SystemExit, match=reason):

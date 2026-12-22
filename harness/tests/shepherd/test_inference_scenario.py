@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "harness/automations/shepherd/scripts"))
 from common.scenario import Outcome, Result
 from inference import hotspots, inference_scenario, workload_cli
 from inference.inference_scenario import InferenceScenario, InferenceTarget
-from inference.version import SETTINGS, VERSION, Version
+from inference.version import SETTINGS, VERSION, StepFailed, Version
 from inference.workload_cli import NotServed, VersionFailed, WorkloadCli, WorkloadError
 
 FIELDS = {"id": "e2e", "workload": "m/mi355x/sglang/8k1k", "concurrency": 48}
@@ -235,6 +235,46 @@ def test_an_incomplete_trace_is_captured_once_more(cli):
     with pytest.raises(WorkloadError, match="no step"):
         cli.cli.profile(Version("0"))
     assert len(cli.commands) == 2
+
+
+@pytest.fixture
+def exported(cli, tmp_path, monkeypatch):
+    """What `aklr export` writes for the calls of the workload, below the op's name."""
+    monkeypatch.chdir(tmp_path)
+    steps = []
+
+    def run_in_version(name, *command):
+        steps.append(name)
+        if name == "export":
+            file = Path(command[command.index("--to") + 1], "moe/impls/flydsl/moe_m8/0a.json")
+            file.parent.mkdir(parents=True)
+            file.write_text(json.dumps({"workloads": [{"axes": {"m": 8}}, {"axes": {"m": 768}}]}))
+
+    monkeypatch.setattr(workload_cli, "run_in_version", run_in_version)
+    return steps
+
+
+def add_op(directory):
+    (VERSION / directory).mkdir(parents=True)
+    (VERSION / directory / "contract.py").touch()
+
+
+def test_an_exported_schema_goes_to_the_op_it_belongs_to(cli, exported):
+    add_op("aklr/plugins/aiter/provider/moe")
+    # Named like the op, but without its contract.
+    (VERSION / "aklr/plugins/sglang/moe").mkdir(parents=True)
+    path = "aklr/plugins/aiter/provider/moe/impls/flydsl/moe_m8/0a.json"
+    assert cli.cli.export_schemas(Version("0"), "flydsl") == {path: [{"m": 8}, {"m": 768}]}
+    assert (VERSION / path).is_file() and exported == ["export", "export check"]
+    assert "workload served" in " ".join(map(str, cli.commands[0]))
+
+
+@pytest.mark.parametrize("ops", [[], ["aklr/plugins/aiter/moe", "aklr/plugins/sglang/moe"]])
+def test_an_exported_schema_without_one_place_is_an_error(cli, exported, ops):
+    for op in ops:
+        add_op(op)
+    with pytest.raises(StepFailed, match=f"{len(ops)} directories .* moe"):
+        cli.cli.export_schemas(Version("0"), "flydsl")
 
 
 def test_the_accuracy_of_kept_settings_is_not_passed_by_a_benchmark_that_ignores_them(

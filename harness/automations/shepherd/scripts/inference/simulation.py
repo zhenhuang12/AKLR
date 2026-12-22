@@ -64,6 +64,9 @@ class SimulatedWorkload:
         DIAGNOSIS.parent.mkdir(parents=True, exist_ok=True)
         DIAGNOSIS.write_text(json.dumps({"complete": True, "missing": "", "hotspots": [HOTSPOT]}))
 
+    def export_schemas(self, version, language):
+        return {}
+
     def accuracy(self):
         return "pass"
 

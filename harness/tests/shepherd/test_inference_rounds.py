@@ -315,6 +315,7 @@ def test_the_baseline_takes_no_measurement_of_another_kernel_than_its_own(reques
                 inference_worker.METRICS, {"gain": None, "noise": 0.01, "value": 1}
             )
         )
+        export_schemas = staticmethod(lambda *_: {})
         profile = staticmethod(profiled.append)
 
     # Nothing is checked out here.
@@ -324,6 +325,37 @@ def test_the_baseline_takes_no_measurement_of_another_kernel_than_its_own(reques
     assert "differs" in result.details["trials"][0]["reason"]
     assert result.details["candidates"] == state["skipped"]
     assert result.goal_met and profiled
+
+
+def test_the_first_round_adds_the_schemas_that_the_workload_lacks(request_):
+    path = "aklr/plugins/moe/impls/flydsl/moe_m768/0a.json"
+    exports = []
+
+    def export_schemas(self, version, language):
+        exports.append(version)
+        file = Path("version", path)
+        file.parent.mkdir(parents=True)
+        file.write_text("{}")
+        return {path: [{"m": 768}]}
+
+    request_.monkeypatch.setattr(inference_worker.SimulatedWorkload, "export_schemas", export_schemas)
+    first = request_.run(simulate={})
+    assert first["schemas"] == {path: [{"m": 768}]} and path in request_.files()
+    assert request_.goal_met and Path("results/diagnosis/hotspots.json").is_file()
+    # They are part of the baseline, so the next round has nothing else to measure than its kernel.
+    second = request_.run(simulate={"a": 0.05})
+    assert decided(second) == [(["a"], True)] and len(exports) == 1
+    assert path in request_.files()
+
+
+def test_a_failed_export_keeps_the_baseline(request_):
+    def export_schemas(self, version, language):
+        raise WorkloadError("the server died")
+
+    request_.monkeypatch.setattr(inference_worker.SimulatedWorkload, "export_schemas", export_schemas)
+    details = request_.run(simulate={})
+    assert details["schemas"] == {} and details["export_failure"] == "the server died"
+    assert details["baseline"] and request_.goal_met
 
 
 def interface_costs(request_, cost):
@@ -467,6 +499,13 @@ def test_kernels_that_are_only_worse_together_keep_the_ones_that_fit():
     # b is measured on top of a.
     round = run_round([-0.05, 0.05, -0.04], "a", "b")
     assert decisions(round) == [(["a", "b"], False), (["a"], True), (["b"], False)]
+
+
+def test_a_worse_kernel_does_not_hide_behind_a_better_one():
+    # 0.007 is within the noise, so the pair is measured again before each kernel is measured alone.
+    round = run_round([0.007, 0.007, 0.06, -0.05], "a", "b")
+    assert decisions(round) == [(["a", "b"], False), (["a"], True), (["b"], False)]
+    assert round.gain == pytest.approx(0.06)
 
 
 def test_a_kernel_that_is_not_served_or_breaks_the_server_leaves_the_others():

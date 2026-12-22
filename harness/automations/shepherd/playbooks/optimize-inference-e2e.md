@@ -68,15 +68,29 @@ Every dispatch but the final acceptance is a step: set `step` to `"true"`.
 2. **First round.** Dispatch `inference_campaign`. It measures the baseline and its noise, and diagnoses it. A kernel
    that its results say `differs from the measured kernel` was changed on `main` meanwhile: AKLR does not serve it in the
    baseline. Name it in your report.
+
+   It also adds a schema without a kernel for every Point that the workload calls and no file has. `schemas` in its results
+   gives each path with its Points. The files are only on the request's branch, not in your checkout. With an `export_failure` there are none: name it in your report, and
+   work only on hotspots that need none of them.
 3. **Look up every hotspot.** The diagnosis does not know AKLR. For each hotspot with `confidence` `confirmed` and a
    `max_gain` above the noise, find out whether AKLR has an interface for its call site, shapes and dtypes: step 1 of
    `harness/skills/add-aklr-plugin/SKILL.md` says how, without its run of the workload. A `hypothesis` starts no work.
+   Where there is an interface, look for the Points of the hotspot in the op's files under `impls/` and in `schemas` of the
+   first round.
 4. **Dispatch all of them at once**, in one answer, one run for each hotspot:
-   - with an interface: `kernel_campaign`. Give the schema's file, also when it already has a kernel. Its targets are
-     defined in `harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md`, section "The plan". Give
-     `branch` as `shepherd/inference-<request>`. The hotspot with the largest `max_gain` may have several runs, in
-     different backends.
-   - without one: `plugin_campaign`, as below. When it met its goal, its report names the schemas for `kernel_campaign`.
+   - **A file with a kernel has its Points**: `kernel_campaign` with that file as `schema`.
+   - **Only a schema without a kernel has them**: `kernel_campaign` with the path of that schema and
+     - `points`: of its Points only those that the shapes in the diagnosis show the measured load to use, copied exactly. The
+       export has every batch size that the engine captured.
+     - `starting_kernel`, where the kernel playbook asks for one: usually the file of the op's existing kernel for another
+       size, with that kernel's language as `backend`.
+   - **AKLR has no interface**: `plugin_campaign`, as below. When it met its goal, its report names the schemas for
+     `kernel_campaign`, which are then of the second case.
+
+   The targets of `kernel_campaign` are defined in `harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md`,
+   section "The plan". Give `branch` as `shepherd/inference-<request>`. A schema that is split by its Points goes out as one
+   target for each regime, each in a run of its own. The hotspot with the largest `max_gain` may have several runs, in
+   different backends.
 5. **Decide on an end-to-end run whenever a kernel run ends.** Give the slowest speedup of each untested kernel by its
    hotspot, over the served kernel, or over the baseline where AKLR serves none, and `--last` when no kernel or plugin run
    is left. The command counts only the best kernel of each hotspot:

@@ -34,18 +34,21 @@ def check_schema(target, file):
     task = file.task(target.points, target.backend)
     if target.points and len(task["workloads"]) != len(target.points):
         raise ValueError(f"target {target.id}: {target.schema} has no Point for some of {target.points}")
-    if target.starting_kernel:
-        start = (CODE / target.starting_kernel).resolve()
-        kernel = start / "kernel.py" if start.is_dir() else start
-        if not start.is_relative_to(CODE) or not kernel.is_file():
+    start = SchemaFile.find_start(target)
+    if start is None:
+        path = (CODE / target.starting_kernel).resolve()
+        kernel = path / "kernel.py" if path.is_dir() else path
+        if not path.is_relative_to(CODE) or not kernel.is_file():
             raise ValueError(f"target {target.id} starting_kernel is not in AKLR: {target.starting_kernel}")
-    elif file.has_kernel:
-        if not file.can_start(target.backend):
+    elif start.has_kernel:
+        if not start.can_start(target.backend):
             raise ValueError(
-                f"target {target.id}: {target.backend} cannot start from the kernel of {target.schema},"
-                f" {file.kernel['language']} with the entry point {file.kernel['entry_point']}:"
+                f"target {target.id}: {target.backend} cannot start from the kernel of {start.path},"
+                f" {start.kernel['language']} with the entry point {start.kernel['entry_point']}:"
                 " name its backend, or a starting_kernel"
             )
+    elif target.starting_kernel:
+        raise ValueError(f"target {target.id} starting_kernel has no kernel: {target.starting_kernel}")
     elif task["op_type"] != "gemm" or not set(task["inputs"]) <= {"a", "b", "bias"}:
         # forge_task has a starting kernel of its own only for these.
         raise ValueError(f"target {target.id} needs a starting_kernel: {target.schema} is not a plain GEMM")
@@ -79,8 +82,8 @@ class KernelTarget(Target):
     # The Points of the schema to write the kernel for, by their axes. None: all of them.
     points: list | None = None
     backend: str = "flydsl"
-    # The kernel to start from, kernel.py or its directory in the repository. None: the schema's own, or torch for a
-    # plain GEMM.
+    # The kernel to start from, in the repository: a schema file that holds one, a kernel.py or its directory. None: the
+    # schema's own, or torch for a plain GEMM.
     starting_kernel: str | None = None
     # The GPUs the target uses on one node.
     ranks: int = 1

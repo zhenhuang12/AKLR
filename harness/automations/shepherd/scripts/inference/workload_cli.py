@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from inference.version import MEASURED, PREPARED, SETTINGS, VERSION
+from inference.version import MEASURED, PREPARED, SETTINGS, VERSION, StepFailed, run_in_version
 
 # run_on_version.sh puts it there.
 TRACELENS = Path("/tmp/tracelens")
@@ -66,6 +66,28 @@ class WorkloadCli:
         """Record in the directory every call that AKLR sees while the version runs the workload."""
         export = {"env": {"AKLR_EXPORT": "1", "AKLR_EXPORT_DIR": str(directory)}}
         self._run("served", ["--concurrency", self.target.concurrency], version.with_setting(export))
+
+    def export_schemas(self, version, language, changed=None):
+        """Add to VERSION schemas without a kernel for the called Points that no file has. Returns the Points by path.
+
+        `changed` limits them to the ops with one of these files.
+        """
+        calls, schemas = self.directory / "calls", self.directory / "schemas"
+        self.export_calls(version, calls)
+        run_in_version("export", "aklr", "export", "--from", calls, "--to", schemas, "--language", language)
+        added = {}
+        for file in sorted(schemas.rglob("*.json")):
+            path = file.relative_to(schemas)
+            op = find_op(path.parts[0])
+            if changed is None or any(Path(name).is_relative_to(op) for name in changed):
+                target = op.parent / path
+                (VERSION / target).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(file, VERSION / target)
+                workloads = json.loads(file.read_text())["workloads"]
+                added[str(target)] = [workload["axes"] for workload in workloads]
+        if added:
+            run_in_version("export check", "aklr", "export", "check")
+        return added
 
     def accuracy(self):
         """The verdict of the accuracy benchmark on the accumulated version, `pass` when it holds."""
@@ -133,6 +155,14 @@ class WorkloadCli:
         done = subprocess.run(command, cwd=VERSION / "benchmarks", env=env, stderr=subprocess.PIPE, text=True)
         print(done.stderr or "", file=sys.stderr, flush=True)
         return done
+
+
+def find_op(name):
+    """The directory of the op in VERSION, relative to it."""
+    found = [contract.parent for contract in (VERSION / "aklr/plugins").rglob(f"{name}/contract.py")]
+    if len(found) != 1:
+        raise StepFailed(f"{len(found)} directories under aklr/plugins hold the op {name}")
+    return found[0].relative_to(VERSION)
 
 
 def describe_failure(done, results):

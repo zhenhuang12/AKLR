@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -15,6 +16,10 @@ VERSION = Path("version")
 MEASURED = Path("measured/schemas")
 SETTINGS = Path("measured/settings.json")
 PATCH = Path("results/commit.patch")
+
+
+class StepFailed(RuntimeError):
+    """A check or a program did not pass on the version."""
 
 
 @dataclass(frozen=True)
@@ -41,6 +46,8 @@ class Candidate:
 class Version:
     commit: str
     kernels: tuple = ()
+    # Files without a kernel that WorkloadCli.export_schemas left in VERSION. They do not change what AKLR serves.
+    schemas: tuple = ()
     # {"arguments" | "env": {name: value}}, on top of the ones that the commit has.
     settings: dict = field(default_factory=dict)
 
@@ -51,6 +58,9 @@ class Version:
 
     def with_kernels(self, kernels):
         return replace(self, kernels=(*self.kernels, *kernels))
+
+    def with_schemas(self, schemas):
+        return replace(self, schemas=(*self.schemas, *schemas))
 
     def with_setting(self, setting):
         return replace(self, settings=merge_settings(self.settings, setting))
@@ -67,6 +77,8 @@ class Version:
         for kernel in self.kernels:
             copy_if_present(kernel.file("kernels"), checkout / kernel.path)
             copy_if_present(kernel.file("measured"), checkout / MEASURED / kernel.path)
+        for schema in self.schemas:
+            copy_if_present(VERSION / schema, checkout / schema)
         settings_file = checkout / SETTINGS
         kept = json.loads(settings_file.read_text()) if settings_file.is_file() else {}
         settings = merge_settings(kept, self.settings)
@@ -101,6 +113,14 @@ def save_patch(checkout, added=(".",), base="HEAD"):
     command = ["git", "-C", checkout, "diff", "--cached", "--binary", "--no-renames", base]
     PATCH.parent.mkdir(exist_ok=True)
     PATCH.write_bytes(subprocess.run(command, check=True, capture_output=True).stdout)
+
+
+def run_in_version(name, module, *arguments):
+    command = [sys.executable, "-m", module, *map(str, arguments)]
+    done = subprocess.run(command, cwd=VERSION, stderr=subprocess.PIPE, text=True)
+    print(done.stderr, file=sys.stderr, flush=True)
+    if done.returncode:
+        raise StepFailed(f"{name} ended with {done.returncode}: {done.stderr.strip()[-300:]}")
 
 
 def copy_if_present(source, target):

@@ -36,6 +36,13 @@ class SchemaFile:
         """The file at a path, or the only one without a kernel of a name. Raises ValueError when there is none."""
         return cls(schema if "/" in schema else forge_schema.find(CODE, schema).relative_to(CODE))
 
+    @classmethod
+    def find_start(cls, target):
+        """The file with the kernel that the target starts from, if any. None when that is a kernel.py or its directory."""
+        if not target.starting_kernel:
+            return cls.find(target.schema)
+        return cls(target.starting_kernel) if target.starting_kernel.endswith(".json") else None
+
     @property
     def kernel(self):
         return self.content["kernel"]

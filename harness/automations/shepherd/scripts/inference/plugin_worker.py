@@ -3,7 +3,6 @@
 The agent's code runs here, in a job without secrets. Nothing is committed unless the workload calls it.
 """
 
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,15 +14,11 @@ from common.progress.reporter import ProgressReporter
 from common.scenario import Outcome, Result
 from inference.inference_worker import describe
 from inference.plugin_scenario import PluginScenario
-from inference.version import VERSION, Version, save_patch
+from inference.version import VERSION, StepFailed, Version, run_in_version, save_patch
 from inference.workload_cli import VersionFailed, WorkloadCli
 
 AGENT_PATCH = Path("plugin/plugin.patch")
 ALLOWED = ("aklr/plugins/", "tests/plugins/")
-
-
-class StepFailed(RuntimeError):
-    """The interface did not pass a check."""
 
 
 class PluginCheck:
@@ -44,15 +39,10 @@ class PluginCheck:
         self._stage("hook tests")
         run_in_version("hook tests", "pytest", "-q", f"tests/plugins/{framework}/test_hook.py", *own_tests)
         self._stage("running the workload")
-        calls, schemas = self.directory / "calls", self.directory / "schemas"
-        WorkloadCli(self.target, self.directory).export_calls(self._commit(), calls)
-        run_in_version(
-            "export", "aklr", "export", "--from", calls, "--to", schemas, "--language", self.target.language
-        )
-        added = self._add_schemas(schemas, changed)
+        workload = WorkloadCli(self.target, self.directory)
+        added = workload.export_schemas(self._commit(), self.target.language, changed)
         if not added:
             raise StepFailed("the workload does not call the new interface")
-        run_in_version("export check", "aklr", "export", "check")
         return added
 
     def _stage(self, name):
@@ -64,31 +54,10 @@ class PluginCheck:
         tree = run_git("write-tree")
         return Version(run_git(*identity, "commit-tree", tree, "-p", "HEAD", "-m", "interface"))
 
-    def _add_schemas(self, exported, changed):
-        """Copy the exported schemas of the ops that the agent changed to their place. Returns their paths."""
-        added = []
-        for file in sorted(exported.rglob("*.json")):
-            path = file.relative_to(exported)
-            op = path.parts[0]
-            parents = {
-                parent.parent for name in changed for parent in Path(name).parents if parent.name == op
-            }
-            for parent in parents:
-                (VERSION / parent / path).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(file, VERSION / parent / path)
-                added.append(str(parent / path))
-        return added
-
 
 def run_git(*arguments):
     done = subprocess.run(["git", *arguments], cwd=VERSION, check=True, capture_output=True, text=True)
     return done.stdout.strip()
-
-
-def run_in_version(name, module, *arguments):
-    done = subprocess.run([sys.executable, "-m", module, *map(str, arguments)], cwd=VERSION)
-    if done.returncode:
-        raise StepFailed(f"{name} ended with {done.returncode}")
 
 
 def simulate(target):
@@ -97,7 +66,7 @@ def simulate(target):
     schema = f"aklr/plugins/simulated/impls/{target.id}.json"
     (VERSION / schema).parent.mkdir(parents=True, exist_ok=True)
     (VERSION / schema).write_text("{}\n")
-    return [schema]
+    return {schema: []}
 
 
 def check(target):

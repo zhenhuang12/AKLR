@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "automations/shepherd/scripts"))
 
-from inference import plugin_worker
+from inference import plugin_worker, workload_cli
 from inference.plugin_scenario import PluginScenario, PluginTarget
 from inference.workload_cli import WorkloadCli
 
@@ -38,6 +38,8 @@ def job(monkeypatch, tmp_path):
     version = tmp_path / "version"
     (version / "aklr/plugins/sglang/layers").mkdir(parents=True)
     (version / "aklr/plugins/sglang/layers/__init__.py").touch()
+    (version / "aklr/plugins/aiter/other").mkdir(parents=True)
+    (version / "aklr/plugins/aiter/other/contract.py").touch()
 
     def git(*arguments):
         command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *arguments]
@@ -69,9 +71,10 @@ def run(monkeypatch, exported, failing=None, **changes):
             for path in exported:
                 file = Path(command[command.index("--to") + 1], path)
                 file.parent.mkdir(parents=True)
-                file.write_text("{}")
+                file.write_text('{"workloads": [{"axes": {"m": 8}}]}')
 
-    monkeypatch.setattr(plugin_worker, "run_in_version", run_in_version)
+    for module in (plugin_worker, workload_cli):
+        monkeypatch.setattr(module, "run_in_version", run_in_version)
     monkeypatch.setattr(
         WorkloadCli, "export_calls", lambda self, version, directory: commands.append("workload")
     )
@@ -85,7 +88,7 @@ def test_an_interface_that_the_workload_calls_is_kept_with_its_schemas(job, monk
     code, result, commands = run(monkeypatch, [SCHEMA, "other/impls/flydsl/x/1.json"])
     assert code == 0 and result["goal_met"]
     assert commands == ["hook tests", "workload", "export", "export check"]
-    assert result["details"]["schemas"] == [f"{OP.rsplit('/', 1)[0]}/{SCHEMA}"]
+    assert result["details"]["schemas"] == {f"{OP.rsplit('/', 1)[0]}/{SCHEMA}": [{"m": 8}]}
     patch = Path("results/commit.patch").read_text()
     assert "contract.py" in patch and "0a.json" in patch and "1.json" not in patch
     assert "egg-info" not in patch
