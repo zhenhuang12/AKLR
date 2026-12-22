@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""Capture a short window of the engine's profiler while the workload's client holds the concurrency.
+"""Capture a few prefill and decode steps of the engine while the workload's client holds the concurrency.
 
 The capture meets what TraceLens reads from an SGLang trace (its docs/how-to/generate-perf-report-pytorch-inference.md):
 shapes, stacks and detailed step annotations of every rank, unmerged, and for the kernels a CUDA graph replays, which
 run no Python, the traces of the graphs' own capture. SGLang 1.0.0 has all of these without a patch.
+
+Each phase has traces of its own with the same number of steps, because one short window can hold a single phase only.
+How much of the workload's time a phase takes follows from the measurement without the profiler.
 """
 
 from __future__ import annotations
@@ -28,8 +31,10 @@ from utils.server import start_server, stop
 from workload.definition import Refused
 from workload.session import Session
 
-DEFAULT_STEPS = 64
-MAX_STEPS = 256
+DEFAULT_STEPS = 16
+MAX_STEPS = 64
+# SGLang's names of the phases, which end the names of their files.
+PHASES = {"EXTEND": "prefill", "DECODE": "decode"}
 # The window opens this many waves of requests into the point, when prefills and decodes have drifted apart.
 WAVES_BEFORE_WINDOW = 4
 LOAD_TIMEOUT_S = 300
@@ -87,12 +92,12 @@ def _load(argv: list[str], inferencex: Path, log: Path):
         stop(process)
 
 
-def _rank_file(traces: Path, profile_id: str, rank: int) -> Path | None:
-    """SGLang names a rank's trace <profile id>-TP-<rank>[-DP-..][-EP-..].trace.json.gz."""
-    return next(iter(sorted(traces.glob(f"{profile_id}-TP-{rank}[.-]*trace.json.gz"))), None)
+def _trace_file(traces: Path, profile_id: str, rank: int, phase: str) -> Path | None:
+    """SGLang names it <profile id>-TP-<rank>[-DP-..][-EP-..]-<phase>.trace.json.gz."""
+    return next(iter(sorted(traces.glob(f"{profile_id}-TP-{rank}-*{phase}.trace.json.gz"))), None)
 
 
-def _read_trace(file: Path, out: Path, rank: int) -> dict:
+def _read_trace(file: Path, out: Path, rank: int, phase: str) -> dict:
     """What a rank's trace holds; reading it whole also proves that it was written whole."""
     steps, kernels = Counter(), 0
     with gzip.open(file, "rt", errors="replace") as lines:
@@ -100,7 +105,13 @@ def _read_trace(file: Path, out: Path, rank: int) -> dict:
             kernels += '"cat": "kernel"' in line
             if '"cat": "user_annotation"' in line and (step := STEP.search(line)):
                 steps[step[1]] += 1
-    return {**_file_entry(file, out), "rank": rank, "steps": dict(steps), "kernels": kernels}
+    return {
+        **_file_entry(file, out),
+        "rank": rank,
+        "phase": PHASES[phase],
+        "steps": dict(steps),
+        "kernels": kernels,
+    }
 
 
 def _file_entry(file: Path, out: Path) -> dict:
@@ -122,6 +133,7 @@ def run(session: Session, steps: int, tracelens: Path | None) -> str:
         "output_dir": str(traces),
         "profile_id": version.label,
         "num_steps": steps,
+        "profile_by_stage": True,
         "activities": ["CPU", "GPU"],
         "with_stack": True,
         "record_shapes": True,
@@ -146,14 +158,14 @@ def run(session: Session, steps: int, tracelens: Path | None) -> str:
             time.sleep(timing["dry_run_s"] / waves * WAVES_BEFORE_WINDOW)
             _wait(lambda: _running(server) == conc, server, LOAD_TIMEOUT_S, f"load at concurrency {conc}")
             window = {"steps": steps, "requests_in_flight": conc, "started_at": utc_now()}
-            print(f"[{utc_now()}] capturing {steps} steps at concurrency {conc}", flush=True)
+            print(f"[{utc_now()}] capturing {steps} steps of each phase at concurrency {conc}", flush=True)
             _request(server, "/start_profile", capture, timeout=EXPORT_TIMEOUT_S)
-            ranks = range(plan["recipe"]["gpus"])
+            parts = [(rank, phase) for rank in range(plan["recipe"]["gpus"]) for phase in PHASES]
             _wait(
-                lambda: all(_rank_file(traces, version.label, rank) for rank in ranks),
+                lambda: all(_trace_file(traces, version.label, *part) for part in parts),
                 server,
                 EXPORT_TIMEOUT_S,
-                "trace of every rank",
+                "trace of every rank and phase",
             )
             # The profile has ended by itself after its steps, so SGLang answers this with an error, once its
             # scheduler is done with the export: the answer says that the files are complete.
@@ -166,14 +178,14 @@ def run(session: Session, steps: int, tracelens: Path | None) -> str:
     manifest = {
         "workload": session.results["workload"],
         "window": window,
-        "ranks": [_read_trace(_rank_file(traces, version.label, rank), out, rank) for rank in ranks],
+        "traces": [_read_trace(_trace_file(traces, version.label, *part), out, *part) for part in parts],
         "graph_captures": [
             _file_entry(file, out) for file in sorted((traces / "graph_capture_profile").glob("*.json.gz"))
         ],
     }
     write_json(out / "manifest.json", manifest)
-    problems = [f"rank {rank['rank']} has no GPU kernel" for rank in manifest["ranks"] if not rank["kernels"]]
-    problems += [f"rank {rank['rank']} has no step" for rank in manifest["ranks"] if not rank["steps"]]
+    problems = [f"{trace['file']} has no GPU kernel" for trace in manifest["traces"] if not trace["kernels"]]
+    problems += [f"{trace['file']} has no step" for trace in manifest["traces"] if not trace["steps"]]
     if not manifest["graph_captures"]:
         problems.append("no trace of the CUDA graphs' capture")
     if not is_load_held:

@@ -11,7 +11,7 @@ from pathlib import Path
 # Records its arguments and environment, answers what the runtimes ask of SGLang, and logs an op's dispatch when
 # AKLR_TRACE is on. FAKE_SERVER (JSON, in the recipe's environment) says how it misbehaves.
 SERVER = """#!{python}
-import glob, gzip, http.server, json, os, sys
+import glob, gzip, http.server, itertools, json, os, sys
 from pathlib import Path
 
 options = json.loads(os.environ.get("FAKE_SERVER", "{{}}"))
@@ -41,10 +41,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # SGLang's profiler takes only its admin key, and refuses everyone when it was started without one.
             return self.answer(403, {{}})
         if self.path == "/start_profile":
-            for rank in range(options.get("ranks", 4)):
-                events = ['"cat": "user_annotation", "name": "step[DECODE bs=48]"'] * body["num_steps"]
+            for rank, phase in itertools.product(range(4), ("EXTEND", "DECODE")):
+                events = [f'"cat": "user_annotation", "name": "step[{{phase}} bs=48]"'] * body["num_steps"]
                 events += ['"cat": "kernel", "name": "gemm"'] * options.get("kernels", 3)
-                path = Path(body["output_dir"], f"{{body['profile_id']}}-TP-{{rank}}.trace.json.gz")
+                path = Path(body["output_dir"], f"{{body['profile_id']}}-TP-{{rank}}-{{phase}}.trace.json.gz")
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(gzip.compress("\\n".join(events).encode()))
         # As SGLang answers when num_steps has already ended the profile.

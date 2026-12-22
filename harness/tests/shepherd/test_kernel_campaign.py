@@ -30,8 +30,9 @@ if "prepare" in arguments:
     (fake / "prepared").write_text(str(schema) + "\n" + schema.read_text())
     (run / "workspace/forge_experiments/kernelforge").mkdir(parents=True)
     (run / "workspace/kernel.py").write_text("best")
+    identity = ["-c", "user.name=a", "-c", "user.email=a@b"]
     for command in (["init", "-q"], ["add", "kernel.py"], ["commit", "-qm", "best"]):
-        subprocess.run(["git", "-C", run / "workspace", *command], check=True)
+        subprocess.run(["git", "-C", run / "workspace", *identity, *command], check=True)
     for name in ("forge_loop.sh", "forge_loop_resume.sh"):
         (run / name).write_text('#!/bin/sh\nexec python loop ' + name + ' ' + str(run / "workspace") + '\n')
         (run / name).chmod(0o755)

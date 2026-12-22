@@ -19,7 +19,7 @@ numbers only from the run without the profiler, because profiling slows the serv
 
 ## 2. Check that the trace is complete
 
-- Every rank has steps and GPU kernels.
+- Every rank has steps and GPU kernels, of prefill and of decode.
 - With replayed graphs, the kernels of the graphs' own capture are there too.
 - The kernels' time in a step fits the step's duration. A gap that no wait explains is lost data.
 
@@ -31,6 +31,11 @@ Queueing, prefill, decode, or one disturbing the other? The mean and the P90 can
 fixed concurrency follows the time of all steps. P90 TPOT follows the slow decode steps, often those that a prefill
 interrupts.
 
+Traces of single phases hold a number of steps that says nothing about the workload. Weigh the phases first: the steps each
+takes for one request's tokens at this concurrency (the step annotations give the tokens of a prefill step, the metrics the
+tokens that a decode step yields), times the duration of a step. The sum has to fit the time measured without the profiler.
+Each `share` below is of that whole.
+
 ## 4. Account for all of the time
 
 Run the skill of TraceLens, `TraceLens/TraceLens/Agent/Analysis/skills/analysis-orchestrator/SKILL.md`. Give it a config, so
@@ -40,7 +45,12 @@ that it asks nothing:
 analysis_mode: inference
 output_dir: <workspace>/analysis
 jobs:
-  - trace_path: <workspace>/traces/traces/<trace of rank 0>
+  - name: prefill
+    trace_path: <workspace>/traces/traces/<prefill trace of rank 0>
+    capture_folder: <workspace>/traces/traces/graph_capture_profile
+    platform: MI355X
+  - name: decode
+    trace_path: <workspace>/traces/traces/<decode trace of rank 0>
     capture_folder: <workspace>/traces/traces/graph_capture_profile
     platform: MI355X
 ```
@@ -48,7 +58,7 @@ jobs:
 Check the names with `docs/how-to/generate-perf-report-from-config.md` of the checkout. It runs locally, without a container,
 in the virtual environment `venv`. Add its multi-rank communication report for the differences between ranks.
 
-Then divide the wall-clock time of a step, each moment in one class, so that they add up to 100%:
+Then divide the wall-clock time of a step of each phase, each moment in one class, so that they add up to 100%:
 
 | Class | Ask |
 |---|---|

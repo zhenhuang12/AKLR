@@ -384,7 +384,7 @@ def test_another_kernel_serving_the_call_is_named(tmp_path):
 # Profiling.
 
 
-def test_a_profile_captures_every_rank_under_load(tmp_path, versions, host):
+def test_a_profile_captures_both_phases_of_every_rank_under_load(tmp_path, versions, host):
     host.set_client(point_s=30)
     tool = tmp_path / "TraceLens/TraceLens/TraceUtils/generic_shape_profiler"
     tool.mkdir(parents=True)
@@ -413,6 +413,7 @@ def test_a_profile_captures_every_rank_under_load(tmp_path, versions, host):
         "output_dir": traces,
         "profile_id": "A",
         "num_steps": 8,
+        "profile_by_stage": True,
         "activities": ["CPU", "GPU"],
         "with_stack": True,
         "record_shapes": True,
@@ -420,9 +421,10 @@ def test_a_profile_captures_every_rank_under_load(tmp_path, versions, host):
         "merge_profiles": False,
     }
     manifest = json.loads((tmp_path / "out/manifest.json").read_text())
-    assert [trace["rank"] for trace in manifest["ranks"]] == [0, 1, 2, 3]
-    assert all(trace["bytes"] and trace["kernels"] == 3 for trace in manifest["ranks"])
-    assert manifest["ranks"][0]["steps"] == {"DECODE": 8}
+    captured = [(trace["rank"], trace["phase"]) for trace in manifest["traces"]]
+    assert captured == [(rank, phase) for rank in range(4) for phase in ("prefill", "decode")]
+    assert all(trace["bytes"] and trace["kernels"] == 3 for trace in manifest["traces"])
+    assert [trace["steps"] for trace in manifest["traces"][:2]] == [{"EXTEND": 8}, {"DECODE": 8}]
     assert manifest["window"]["steps"] == 8 and manifest["window"]["requests_in_flight"] == 48
     assert [Path(trace["file"]).parts[0] for trace in manifest["graph_captures"]] == ["traces"]
     assert "repetitions" not in results

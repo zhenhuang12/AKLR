@@ -14,7 +14,7 @@ python3 -m workload show --workload $workload --version new.json
 python3 -m workload measure --workload $workload --concurrency 48 \
   --version old.json --version new.json --repeats 2 --out /tmp/measure
 
-# A window of the engine's profiler on every rank, for TraceLens. Measures nothing.
+# Some prefill and some decode steps of every rank in the engine's profiler, for TraceLens. Measures nothing.
 python3 -m workload profile --workload $workload --concurrency 48 \
   --version new.json --tracelens /path/to/TraceLens --out /tmp/profile
 

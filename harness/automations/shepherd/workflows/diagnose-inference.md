@@ -109,7 +109,8 @@ Read `harness/skills/diagnose-inference/SKILL.md` in full and follow it.
 
 - Workload: `${{ inputs.workload }}` at concurrency ${{ inputs.concurrency }}
 - Metric to improve: `${{ inputs.metric }}`
-- `traces/traces/`: the engine's trace of every rank, with `graph_capture_profile/` for the replayed graphs
+- `traces/traces/`: the engine's traces of every rank, one of prefill steps (`*-EXTEND*`) and one of decode steps
+  (`*-DECODE*`), with `graph_capture_profile/` for the replayed graphs
 - `traces/manifest.json`: what was captured, and `traces/measured.json`: the metrics and their noise, measured without
   the profiler
 - `traces/previous_hotspots.json`: the diagnosis of the round before, if there was one
