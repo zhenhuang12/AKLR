@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from common.scenario import RESULTS_DIRECTORY, Outcome, Result
+from common.scenario import Outcome, Result
 from kernel.kernel_campaign import MODEL, KernelCampaign
 from kernel.kernel_scenario import NODE_DEVICES, KernelScenario
 from kernel.measurement import measure_kernels
@@ -25,13 +25,6 @@ def check_device_variables(targets):
     for name in ("CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"):
         if name in os.environ:
             raise ValueError(f"{name} would conflict with the HIP_VISIBLE_DEVICES each target is given")
-
-
-def hide_results():
-    """Keep results and saved states from the agents' users."""
-    for directory in (RESULTS_DIRECTORY, Path("checkpoints")):
-        directory.mkdir(exist_ok=True)
-        directory.chmod(0o700)
 
 
 def assign_devices(targets):
@@ -61,8 +54,7 @@ def run_target(target, devices, model_url):
 def main():
     targets = KernelScenario().unfinished_targets()
     check_device_variables(targets)
-    hide_results()
-    # Taken out of the environment, so that no process started from here inherits it.
+    # Taken out of the environment, so that no process started from here inherits it. The sandbox hides the original.
     model_key = os.environ.pop("MODEL_API_KEY", "")
     needs_model = any(target.schema for target in targets)
     model_url = start_model_proxy(os.environ["MODEL_BASE_URL"], model_key, MODEL) if needs_model else ""

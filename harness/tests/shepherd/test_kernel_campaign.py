@@ -1,4 +1,4 @@
-"""The whole campaign of one target, with stand-ins for the commands it runs and without other users."""
+"""The whole campaign of one target, with stand-ins for the commands it runs and without a sandbox."""
 
 import hashlib
 import json
@@ -11,11 +11,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "automations/shepherd/scripts"))
 
-from kernel import kernel_campaign, kernel_validator, schema_file
-from kernel.isolated_user import IsolatedUser
+from kernel import kernel_campaign, kernel_validator, sandbox, schema_file
 from kernel.kernel_campaign import CampaignError, KernelCampaign
 from kernel.kernel_scenario import KernelTarget
 from kernel.measurement import measure_kernels
+from kernel.sandbox import Sandbox
 
 # Stands in for `python`. Behaviour comes from the files in $FAKE, and every command is noted there.
 FAKE_PYTHON = r"""#!{python}
@@ -92,23 +92,11 @@ WORKLOADS = [{"axes": {"m": 1}}, {"axes": {"m": 512}}]
 KERNEL = json.dumps({"name": "gemm", "workloads": WORKLOADS, "kernel": {"sources": ["kernel.py"]}})
 
 
-class LocalUser(IsolatedUser):
-    """Runs as the user of the test."""
-
-    def prepare(self):
-        shutil.rmtree(self.directory, ignore_errors=True)
-        (self.directory / "home/tmp").mkdir(parents=True)
-        self.clone.mkdir()
-        subprocess.run(["git", "init", "-q", self.clone], check=True)
-        self.env |= {
-            f"GIT_{role}_{field}": "a@b" for role in ("AUTHOR", "COMMITTER") for field in ("NAME", "EMAIL")
-        }
+class OpenSandbox(Sandbox):
+    """Confines nothing, as the stand-ins note their commands outside of it. test_kernel_sandbox.py tests the real one."""
 
     def start(self, command, **options):
         return subprocess.Popen([*map(str, command)], cwd=self.clone, env=self.env, **options)
-
-    def stop_everything(self):
-        pass
 
 
 @pytest.fixture
@@ -134,10 +122,11 @@ def campaign(monkeypatch, tmp_path):
     monkeypatch.setenv("SHEPHERD_EARLIER_CHECKPOINTS", str(tmp_path / "earlier/checkpoints"))
     monkeypatch.chdir(tmp_path)
     for module in (kernel_campaign, kernel_validator):
-        monkeypatch.setattr(module, "IsolatedUser", LocalUser)
+        monkeypatch.setattr(module, "Sandbox", OpenSandbox)
         monkeypatch.setattr(module, "WORK_DIRECTORY", tmp_path / "work")
     monkeypatch.setattr(kernel_campaign, "CODE", tmp_path / "repo")
     monkeypatch.setattr(schema_file, "CODE", tmp_path / "repo")
+    monkeypatch.setattr(sandbox, "CODE", tmp_path / "repo")
     monkeypatch.setattr(kernel_campaign, "POLL_SECONDS", 0.01)
 
     def build(
@@ -302,18 +291,6 @@ def test_a_later_run_of_the_same_request_gets_no_new_time_limit(campaign, monkey
 
 
 def test_a_loop_that_outlasts_its_time_limit_is_ended(campaign, monkeypatch):
-    def kill(user):
-        for process in user.started:
-            process.kill()
-
-    def start(user, command, **options):
-        process = start_unwatched(user, command, **options)
-        user.started = [*getattr(user, "started", []), process]
-        return process
-
-    start_unwatched = LocalUser.start
-    monkeypatch.setattr(LocalUser, "start", start)
-    monkeypatch.setattr(LocalUser, "stop_everything", kill)
     monkeypatch.setattr(kernel_campaign, "LOOP_GRACE_HOURS", -12 + 0.5 / 3600)
     endless = {"rounds": [], "waits_for_stop": True, "ends": None}
     with pytest.raises(CampaignError, match="crashed twice"):
@@ -371,8 +348,9 @@ def test_a_target_with_points_prepares_and_delivers_only_these(campaign, tmp_pat
     fields = {"points": [{"m": 1}], "published": json.dumps(small)}
     started = campaign(session, **fields)
     assert started.run().status == "success"
-    path, text = (tmp_path / "bin/prepared").read_text().split("\n")
-    assert json.loads(text) == {**small, "kernel": {"sources": []}}
+    path, text = (tmp_path / "bin/prepared").read_text().split("\n", 1)
+    # AKLR refuses a schema that is not formatted as it writes them.
+    assert text == schema_file.schema_text({**small, "kernel": {"sources": []}})
     # Outside the clone, where `aklr export check` would reject it, at the path that tells forge_task the plugin.
     assert path.endswith("/aklr/plugins/aiter/gemm/impls/flydsl/gemm/0a.json")
     assert not Path(path).is_relative_to(started.agent.clone)
@@ -393,6 +371,7 @@ def test_a_schema_with_a_kernel_starts_from_that_kernel(campaign):
     started = campaign({"rounds": [1.3], "ends": "directions_exhausted"})
     assert started.run().status == "success"
     prepared = json.loads((Path(started.agent.env["FAKE"]) / "prepared").read_text().split("\n", 1)[1])
+    assert list(prepared["kernel"]) == ["language", "targets", "entry_point", "sources"]
     # What describes the served kernel or was measured on it does not hold for the new one.
     assert prepared["workloads"] == WORKLOADS
     assert prepared["kernel"] == {
@@ -484,6 +463,6 @@ def test_the_agent_sees_no_private_variable(campaign, monkeypatch):
     for name in ("GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "MODEL_API_KEY", "INPUT_X"):
         monkeypatch.setenv(name, "secret")
     started = campaign()
-    validator = started.validator.user
+    validator = started.validator.sandbox
     assert "secret" not in started.agent.env.values() and "secret" not in validator.env.values()
     assert not [name for name in validator.env if name.startswith("ANTHROPIC")]

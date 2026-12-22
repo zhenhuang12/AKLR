@@ -40,7 +40,7 @@ on:
 permissions: {}
 env:
   SCRIPTS: harness/automations/shepherd/scripts/kernel
-  # The checkout to optimize. It may hold what an agent wrote: the jobs read it, and only the isolated users run it.
+  # The checkout to optimize. It may hold what an agent wrote: the jobs read it, and run it only in a sandbox.
   CODE_UNDER_WORK: code-under-work
 
 jobs:
@@ -122,7 +122,7 @@ jobs:
           ref: ${{ needs.plan.outputs.commit }}
           path: ${{ env.CODE_UNDER_WORK }}
           persist-credentials: false
-      - name: Install the campaign's tools and users
+      - name: Install the campaign's tools
         # A target that is not simulated has `simulate: null`.
         if: contains(toJSON(matrix.targets.*.simulate), 'null')
         timeout-minutes: 60

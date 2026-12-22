@@ -6,12 +6,14 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[5]
-sys.path.insert(0, str(ROOT / "harness/scripts"))
+sys.path[:0] = [str(ROOT / "harness/scripts"), str(ROOT)]
 
 from forge_task import schema as forge_schema
 
+from aklr.core.contract import expr
+
 # The checkout to optimize. ROOT holds the automation, always of main. This one may hold what an agent wrote, so its
-# files are only read here, and only the isolated users run them.
+# files are only read here, and run only in a sandbox.
 CODE = Path(os.environ.get("CODE_UNDER_WORK", ROOT)).resolve()
 # What forge_task calls in a kernel.
 ENTRY_POINT = "kernel.py::run"
@@ -71,9 +73,14 @@ class SchemaFile:
         if self.has_kernel:
             # Its author and the versions it requires are not the new kernel's.
             kernel = {
-                "entry_point": ENTRY_POINT,
                 "language": LANGUAGES.get(backend, backend),
-                "sources": [],
                 "targets": kernel["targets"],
+                "entry_point": ENTRY_POINT,
+                "sources": [],
             }
         return {**self.content, "workloads": workloads, "kernel": kernel}
+
+
+def schema_text(schema):
+    """The text of the schema's file as AKLR writes it: AKLR refuses any other formatting or order."""
+    return expr.json_file_text(schema)

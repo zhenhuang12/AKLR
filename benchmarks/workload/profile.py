@@ -11,6 +11,7 @@ from __future__ import annotations
 import gzip
 import json
 import re
+import secrets
 import time
 import urllib.error
 import urllib.request
@@ -36,6 +37,8 @@ EXPORT_TIMEOUT_S = 1800
 POLL_S = 0.5
 CLIENT_STARTED = "Starting main benchmark run..."
 PROFILER_ARGUMENTS = ("--enable-profile-cuda-graph",)
+# SGLang's profiler endpoints take only the key its server was started with. This one is good for this process alone.
+ADMIN_KEY = secrets.token_hex()
 STEP = re.compile(r'"name": "step\[(\w+)')
 # In a TraceLens checkout: gives shapes to the kernels that do not go through PyTorch's dispatcher (Triton, FlyDSL).
 SHAPE_TOOL = Path("TraceLens/TraceUtils/generic_shape_profiler")
@@ -52,9 +55,8 @@ def check_request(plan: dict, tracelens: Path | None) -> None:
 
 def _request(server: Server, path: str, body: dict | None = None, timeout: float = 60) -> dict | str:
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(
-        server.base_url + path, data=data, headers={"Content-Type": "application/json"}
-    )
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {ADMIN_KEY}"}
+    request = urllib.request.Request(server.base_url + path, data=data, headers=headers)
     with urllib.request.urlopen(request, timeout=timeout) as response:
         text = response.read().decode()
     return json.loads(text) if text.startswith("{") else text
@@ -127,6 +129,7 @@ def run(session: Session, steps: int, tracelens: Path | None) -> str:
         "merge_profiles": False,
     }
     session.results["capture"] = {"arguments": PROFILER_ARGUMENTS, "env": env, "request": capture}
+    env = {**env, "SGLANG_ADMIN_API_KEY": ADMIN_KEY}
     with session.server(version, out / "server", env, PROFILER_ARGUMENTS) as server:
         if down := await_ready(server, plan["recipe"]["runtime"], host):
             raise RuntimeError(down)

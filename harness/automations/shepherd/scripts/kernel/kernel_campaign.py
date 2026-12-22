@@ -1,7 +1,7 @@
 """Optimize one schema's kernel with the commands of harness/skills/forge-loop-campaign, then validate it.
 
-The agent and the code it writes run as the target's own user, who can read neither the model's key nor another
-target. The kernel is validated afterwards by a second user, see kernel_validator.py.
+The agent and the code it writes run in the target's own sandbox, where they can read neither the model's key nor
+another target. The kernel is validated afterwards in a second one, see kernel_validator.py.
 The loop's records are files the agent could change: they only steer the campaign, and that validation decides.
 """
 
@@ -15,12 +15,10 @@ from pathlib import Path, PurePosixPath
 
 from common.progress.reporter import ProgressReporter, replace_file
 from common.scenario import RESULTS_DIRECTORY, Outcome, Result
-from kernel.isolated_user import HOUR, IsolatedUser
 from kernel.kernel_validator import WORK_DIRECTORY, CampaignError, KernelValidator, save_schema
-from kernel.schema_file import CODE, SchemaFile
+from kernel.sandbox import HOUR, TOOLS, Sandbox
+from kernel.schema_file import CODE, SchemaFile, schema_text
 
-# Written by install_tools.sh.
-REVIEW_GUIDES = Path("/opt/aklr-kernel/review_guides")
 MODEL = "claude-opus-5-5"
 POLL_SECONDS = 30
 # A loop that crashes this often without finishing a round is given up.
@@ -56,8 +54,7 @@ class KernelCampaign:
             "ANTHROPIC_SMALL_FAST_MODEL": MODEL,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": MODEL,
         }
-        directory = WORK_DIRECTORY / target.id / "agent"
-        self.agent = IsolatedUser(f"kernel-agent-{devices[0]}", directory, {**gpus, **model})
+        self.agent = Sandbox(WORK_DIRECTORY / target.id / "agent", {**gpus, **model})
         self.task = self.agent.directory / "run"
         self.workspace = self.task / "workspace"
         self.experiments = self.workspace / "forge_experiments"
@@ -65,34 +62,30 @@ class KernelCampaign:
 
     def run(self):
         self.logs.mkdir(parents=True, exist_ok=True)
-        WORK_DIRECTORY.mkdir(exist_ok=True)
         self.agent.prepare()
-        try:
-            archive, state = self._find_saved_state()
-            can_resume = state is not None and state["fingerprint"] == self._fingerprint()
-            # The time limit is the request's, over all of its runs. Only a person's new request starts it again.
-            is_same_request = state is not None and state["request"] == os.environ["SHEPHERD_REQUEST"]
-            hours_used = state["hours_used"] if is_same_request else 0.0
-            if can_resume:
-                self._restore(archive)
-            elif self.target.hours - hours_used < MIN_LOOP_HOURS:
-                return self._result(
-                    Outcome.STOPPED, "the time limit was reached before the changed target could start"
+        archive, state = self._find_saved_state()
+        can_resume = state is not None and state["fingerprint"] == self._fingerprint()
+        # The time limit is the request's, over all of its runs. Only a person's new request starts it again.
+        is_same_request = state is not None and state["request"] == os.environ["SHEPHERD_REQUEST"]
+        hours_used = state["hours_used"] if is_same_request else 0.0
+        if can_resume:
+            self._restore(archive)
+        elif self.target.hours - hours_used < MIN_LOOP_HOURS:
+            return self._result(
+                Outcome.STOPPED, "the time limit was reached before the changed target could start"
+            )
+        else:
+            if state:
+                print(
+                    f"{self.target.id}: the target, its schema or the stack changed; starting over",
+                    flush=True,
                 )
-            else:
-                if state:
-                    print(
-                        f"{self.target.id}: the target, its schema or the stack changed; starting over",
-                        flush=True,
-                    )
-                self._prepare()
-            has_ended = can_resume and is_same_request and state["target"] == asdict(self.target)
-            ending = (state["ending"] if has_ended else None) or self._optimize(hours_used)
-            if not self._rounds(kept=True):
-                return self._result(Outcome.STOPPED, f"{ending}, and no candidate was faster than the start")
-            kernel = self._finalize()
-        finally:
-            self.agent.stop_everything()
+            self._prepare()
+        has_ended = can_resume and is_same_request and state["target"] == asdict(self.target)
+        ending = (state["ending"] if has_ended else None) or self._optimize(hours_used)
+        if not self._rounds(kept=True):
+            return self._result(Outcome.STOPPED, f"{ending}, and no candidate was faster than the start")
+        kernel = self._finalize()
         return self._validate(kernel, ending)
 
     def _result(self, outcome, reason, goal_met=None, points=()):
@@ -100,10 +93,9 @@ class KernelCampaign:
         return Result(target=self.target, outcome=outcome, goal_met=goal_met, details=details)
 
     def _step(self, stage, command, hours=1.0, is_required=True):
-        """Run one command of the campaign as the agent's user, logged under its stage."""
+        """Run one command of the campaign in the agent's sandbox, logged under its stage."""
         self.progress.stage(self.target.id, stage)
         code, _ = self.agent.run(command, hours, log=self.logs / f"{stage.replace(' ', '_')}.log")
-        self.agent.stop_everything()
         if code and is_required:
             raise CampaignError(f"{stage} ended with {code}")
         return code == 0
@@ -113,7 +105,7 @@ class KernelCampaign:
     def _prepare(self):
         # Outside the clone, because its name no longer fits its content without the kernel or some of the Points.
         schema = self.agent.directory / "schema" / self.schema_file.path
-        self.agent.write(schema, json.dumps(self.schema))
+        self.agent.write(schema, schema_text(self.schema))
         options = ["--schema-file", schema, "--run-dir", self.task, "--kernel-backend", self.target.backend]
         start = SchemaFile.find_start(self.target)
         if start is None:
@@ -164,17 +156,19 @@ class KernelCampaign:
         self.progress.stage(self.target.id, f"optimizing, {reported} rounds done")
         with open(self.logs / "forge_loop.log", "a") as log:
             process = self.agent.start([script, *options], stdout=log, stderr=log)
-            while process.poll() is None and time.time() < deadline:
-                time.sleep(POLL_SECONDS)
-                rounds = self._rounds()
-                if len(rounds) > reported:
-                    reported = len(rounds)
-                    self._save_state(hours_used + (time.time() - started) / HOUR)
-                    self.progress.stage(self.target.id, describe_rounds(rounds))
-                    if self._has_reached_goal():
-                        self.agent.run(["touch", self.workspace / ".stop"])
-            self.agent.stop_everything()
-            process.wait()
+            try:
+                while process.poll() is None and time.time() < deadline:
+                    time.sleep(POLL_SECONDS)
+                    rounds = self._rounds()
+                    if len(rounds) > reported:
+                        reported = len(rounds)
+                        self._save_state(hours_used + (time.time() - started) / HOUR)
+                        self.progress.stage(self.target.id, describe_rounds(rounds))
+                        if self._has_reached_goal():
+                            self.agent.run(["touch", self.workspace / ".stop"])
+            finally:
+                process.kill()
+                process.wait()
 
     def _rounds(self, kept=False):
         lines = self.agent.read(self.experiments / "kernelforge/rounds.jsonl").splitlines()
@@ -208,7 +202,7 @@ class KernelCampaign:
         ruff = f"python -m ruff {{}} --config {self.agent.clone}/pyproject.toml"
         lint = ["--lint", ruff.format("check --no-fix"), "--lint", ruff.format("format --check")]
         is_flydsl = self.target.backend == "flydsl"
-        guides = sorted(REVIEW_GUIDES.glob("*.md")) if is_flydsl else []
+        guides = sorted((TOOLS / "review_guides").glob("*.md")) if is_flydsl else []
         review = [option for guide in guides for option in ("--review-guide", guide)]
         finalize = [*forge, "forge-finalize", *workspace, *AGENT_OPTIONS, *lint, *review]
         self._step("reviewing", finalize, hours=2.5)

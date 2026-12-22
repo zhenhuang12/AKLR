@@ -37,6 +37,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "{{}}")
         with open("{posts}", "a") as log:
             log.write(json.dumps({{"path": self.path, "body": body}}) + "\\n")
+        if self.headers.get("Authorization") != "Bearer " + os.environ.get("SGLANG_ADMIN_API_KEY", ""):
+            # SGLang's profiler takes only its admin key, and refuses everyone when it was started without one.
+            return self.answer(403, {{}})
         if self.path == "/start_profile":
             for rank in range(options.get("ranks", 4)):
                 events = ['"cat": "user_annotation", "name": "step[DECODE bs=48]"'] * body["num_steps"]
