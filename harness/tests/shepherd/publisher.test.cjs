@@ -18,7 +18,7 @@ async function run(t, command, options = {}) {
   const calls = [];
   const saved = {};
   const messages = [];
-  const artifacts = sdk && {
+  const artifacts = {
     uploadArtifact: async (name, files, root) => {
       calls.push(name);
       saved[name] = Object.fromEntries(files.map(file => [path.relative(root, file), fs.readFileSync(file, 'utf8')]));
@@ -89,7 +89,6 @@ test('a rerun continues from the newest snapshot of its group', async t => {
   assert.deepEqual(calls, ['snapshot-0-3-1', REFRESH]);
   assert.equal(saved['snapshot-0-3-1']['progress.jsonl'], 'snapshot-0-2-10\nnew\n');
   assert.deepEqual((await run(t, 'true', {attempt: 3, sdk})).calls, []);
-  await assert.rejects(run(t, 'true', {attempt: 2, sdk: null}), /cannot be restored/);
 });
 
 test('an interrupted restore leaves no results that would replace the complete ones', async t => {
@@ -131,7 +130,6 @@ test('only the script fails the step', async t => {
   const dispatch = async () => { throw new Error('refused'); };
   assert.deepEqual((await run(t, report('one'), {dispatch})).messages,
     [['warning', 'Progress was not published: refused']]);
-  assert.deepEqual((await run(t, report('one'), {sdk: null})).messages, []);
 });
 
 test('the script does not inherit the credentials of the action', async t => {

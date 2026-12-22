@@ -113,11 +113,24 @@ jobs:
         with:
           name: prepared
           path: prepared
-      - uses: ./harness/automations/shepherd/actions/run
+      # These three steps are the same in every campaign. They are no local action, because the host of the GPU runner,
+      # which looks an action up, has no checkout.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          run: bash "$SCRIPTS/run_on_version.sh" "$SCRIPTS/inference_worker.py" "$VERSION" "$TRACELENS_COMMIT"
-          group: 0
-          minutes: 1330
+          name: worker-files
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          COMMAND: bash "$SCRIPTS/run_on_version.sh" "$SCRIPTS/inference_worker.py" "$VERSION" "$TRACELENS_COMMIT"
+          GROUP: 0
+          MINUTES: 1330
+        with:
+          script: await require('./harness/automations/shepherd/scripts/common/progress/publisher.cjs')({github, context, core})
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: snapshot-0-${{ github.run_attempt }}-final
+          path: results/
+          overwrite: true
       # Apart from the results, which Shepherd downloads for every run.
       - id: traces
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

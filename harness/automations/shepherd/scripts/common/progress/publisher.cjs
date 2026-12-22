@@ -15,7 +15,7 @@ const RETENTION_DAYS = 65;
 const TIMEOUT_EXIT_CODE = 124;
 
 class ProgressPublisher {
-  // `artifacts` is the SDK's client, or undefined when it could not be loaded.
+  // `artifacts` is the client of the Artifact SDK.
   constructor({github, context, core}, {artifacts, group, issue, minutes, minInterval = MIN_INTERVAL_MS}) {
     Object.assign(this, {github, context, core, artifacts, group, issue, minutes});
     this.interval = Math.max(minInterval, minutes * 60_000 / MAX_SNAPSHOTS);
@@ -52,12 +52,11 @@ class ProgressPublisher {
   // A rerun continues from the newest snapshot of the earlier attempts.
   async #restoreResults() {
     if (this.context.runAttempt === 1) return;
-    if (!this.artifacts) throw new Error('Earlier results cannot be restored without the Artifact SDK');
     const {artifacts} = await this.artifacts.listArtifacts();
     const newest = artifacts.filter(({name}) => name.startsWith(`snapshot-${this.group}-`))
       .sort((a, b) => a.name.localeCompare(b.name, 'en', {numeric: true})).at(-1);
     if (!newest) return;
-    // Moved into place when it is complete: actions/run saves the results directory even when this fails.
+    // Moved into place when it is complete: the job saves the results directory even when this fails.
     const incomplete = `${this.results}.incomplete`;
     await this.artifacts.downloadArtifact(newest.id, {path: incomplete});
     fs.renameSync(incomplete, this.results);
@@ -105,7 +104,7 @@ class ProgressPublisher {
 
   async #publishChange() {
     const {size} = fs.statSync(this.log);
-    if (!this.artifacts || size === this.publishedSize) return;
+    if (size === this.publishedSize) return;
     await this.#uploadSnapshot();
     this.publishedSize = size;
     if (this.issue) await this.#refreshDashboard();
@@ -133,4 +132,13 @@ class ProgressPublisher {
   }
 }
 
-module.exports = {ProgressPublisher};
+// The step of a campaign's worker job. actions/plan put the SDK beside the checkpoints.
+async function publish({github, context, core}) {
+  const {COMMAND: command, GROUP: group, ISSUE: issue, MINUTES: minutes} = process.env;
+  const {DefaultArtifactClient} = require(path.resolve('artifact-sdk.cjs'));
+  const artifacts = new DefaultArtifactClient();
+  await new ProgressPublisher({github, context, core}, {artifacts, group, issue, minutes}).run(command);
+}
+
+module.exports = publish;
+module.exports.ProgressPublisher = ProgressPublisher;

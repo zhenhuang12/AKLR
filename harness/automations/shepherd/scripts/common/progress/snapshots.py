@@ -1,4 +1,4 @@
-"""Reads the snapshots of the results directory that publisher.cjs and actions/run saved."""
+"""Reads the snapshots of the results directory that publisher.cjs and the worker job saved."""
 
 import argparse
 import os
@@ -10,7 +10,7 @@ from pathlib import Path
 from common.github import GitHubError, Repository
 from common.runs.worker_run import WorkerRuns
 
-# actions/run saves the `final` one when the script ended.
+# The worker job saves the `final` one when the script ended.
 SNAPSHOT_NAME = re.compile(r"snapshot-(?P<group>\d+)-(?P<attempt>\d+)-(?P<version>\d+|final)")
 
 

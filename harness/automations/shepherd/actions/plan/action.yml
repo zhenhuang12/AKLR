@@ -1,7 +1,8 @@
 name: Shepherd plan
 description: >-
   Start a Worker run before any resource is taken: refuse a repeated or stopped request, then check and save the plan
-  and collect the checkpoints of earlier runs on the same issue. A refused run is marked, so that it counts as no
+  and collect what the Worker's jobs need: the checkpoints of earlier runs on the same issue, and the SDK that
+  publisher.cjs saves progress with. A refused run is marked, so that it counts as no
   delegation; end the job when `refused` is true. A Worker with the input `step` runs its plan job in the concurrency
   group `shepherd-plan-<request>` with `queue: max`, so that each run sees the targets of those admitted before. Needs a
   checkout and actions, contents, issues and pull-requests read.
@@ -55,13 +56,18 @@ runs:
         PYTHONPATH: harness/automations/shepherd/scripts
       run: |
         python3 -m common.progress.snapshots checkpoints --issue "$ISSUE" --request "$REQUEST"
-        # An artifact cannot be empty.
+        # Keeps the directory in the artifact when there are none.
         touch checkpoints/.keep
+        npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/sdk" @actions/artifact@6.3.1 esbuild@0.25.12
+        "$RUNNER_TEMP/sdk/node_modules/.bin/esbuild" "$RUNNER_TEMP/sdk/node_modules/@actions/artifact/lib/artifact.js" \
+          --bundle --platform=node --outfile=artifact-sdk.cjs
     - if: steps.admit.outputs.refused != 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
       with:
-        name: earlier-checkpoints
-        path: checkpoints
+        name: worker-files
+        path: |
+          checkpoints
+          artifact-sdk.cjs
         include-hidden-files: true
         overwrite: true
     - id: plan
