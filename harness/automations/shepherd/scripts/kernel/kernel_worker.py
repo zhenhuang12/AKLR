@@ -10,15 +10,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.scenario import RESULTS_DIRECTORY, Outcome, Result
 from kernel.kernel_campaign import MODEL, KernelCampaign
 from kernel.kernel_scenario import NODE_DEVICES, KernelScenario
+from kernel.measurement import measure_kernels
 from kernel.model_proxy import start_model_proxy
 from kernel.simulation import simulate
 
 
-def check_device_variables():
+def check_device_variables(targets):
     rocr_devices = os.environ.get("ROCR_VISIBLE_DEVICES")
-    if rocr_devices is not None and len(rocr_devices.split(",")) != NODE_DEVICES:
+    needed = sum(target.ranks for target in targets)
+    if rocr_devices is not None and len(rocr_devices.split(",")) < needed:
         raise ValueError(
-            f"ROCR_VISIBLE_DEVICES must expose the node's {NODE_DEVICES} devices: {rocr_devices!r}"
+            f"ROCR_VISIBLE_DEVICES must expose the {needed} devices the targets need: {rocr_devices!r}"
         )
     for name in ("CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"):
         if name in os.environ:
@@ -47,6 +49,8 @@ def run_target(target, devices, model_url):
     try:
         if target.simulate:
             return simulate(target, devices)
+        if target.measure:
+            return measure_kernels(target, devices)
         return KernelCampaign(target, devices, model_url).run()
     except Exception as error:
         print(f"{target.id}: {error}", flush=True)
@@ -55,12 +59,12 @@ def run_target(target, devices, model_url):
 
 
 def main():
-    check_device_variables()
-    hide_results()
     targets = KernelScenario().unfinished_targets()
+    check_device_variables(targets)
+    hide_results()
     # Taken out of the environment, so that no process started from here inherits it.
     model_key = os.environ.pop("MODEL_API_KEY", "")
-    needs_model = any(target.simulate is None for target in targets)
+    needs_model = any(target.schema for target in targets)
     model_url = start_model_proxy(os.environ["MODEL_BASE_URL"], model_key, MODEL) if needs_model else ""
     outcomes = []
     # Each result is saved as soon as its target ends, whatever the others still do.

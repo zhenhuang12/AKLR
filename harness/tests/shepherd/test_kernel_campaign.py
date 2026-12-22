@@ -1,5 +1,6 @@
 """The whole campaign of one target, with stand-ins for the commands it runs and without other users."""
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -10,10 +11,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "automations/shepherd/scripts"))
 
-from kernel import kernel_campaign
+from kernel import kernel_campaign, kernel_validator, schema_file
 from kernel.isolated_user import IsolatedUser
 from kernel.kernel_campaign import CampaignError, KernelCampaign
 from kernel.kernel_scenario import KernelTarget
+from kernel.measurement import measure_kernels
 
 # Stands in for `python`. Behaviour comes from the files in $FAKE, and every command is noted there.
 FAKE_PYTHON = r"""#!{python}
@@ -64,13 +66,23 @@ elif "publish" in arguments:
 elif "validate" in arguments:
     out = Path(arguments[arguments.index("--out") + 1])
     out.mkdir()
-    points = {{"p": {{"axes": {{"m": 1}}, "accuracy": (fake / "accuracy").read_text(), "speedup": 1.2}}}}
-    report = {{"validators": [{{"name": "bench", "evaluations": {{arguments[-1]: points}}}}]}}
-    (out / "report.json").write_text(json.dumps(report))
-    if (fake / "is_measured").exists():
-        measured = out / "schemas" / arguments[-1]
-        measured.parent.mkdir(parents=True)
-        measured.write_text("measured")
+    paths = [argument for argument in arguments if argument.startswith("aklr/plugins/")]
+    findings = json.loads((fake / "findings").read_text())
+    point = {{"axes": {{"m": 1}}, "accuracy": (fake / "accuracy").read_text(), "speedup": 1.2}}
+    bench = {{"name": "bench", "status": "passed", "detail": "", "findings": findings, "records": []}}
+    bench["evaluations"] = {{path: {{"m=1": point}} for path in paths}}
+    if "--base" in arguments:
+        # As AKLR does it: only a kernel that the base has measurements of is an incumbent.
+        committed = subprocess.run(["git", "grep", "-l", "accuracy", arguments[arguments.index("--base") + 1]],
+                                   capture_output=True, text=True).stdout
+        versus = "incumbent" if committed else "baseline"
+        bench["records"] = [{{"schema_path": paths[0], "workload": {{"axes": {{"m": 1}}}}, "versus": versus,
+                              "comparison": {{"speedup": 1.1}}}}]
+    (out / "report.json").write_text(json.dumps({{"validators": [bench]}}))
+    for path in paths if (fake / "is_measured").exists() else []:
+        measured = out / "schemas" / path
+        measured.parent.mkdir(parents=True, exist_ok=True)
+        measured.write_text('{{"accuracy": "measured"}}')
 elif any(name in arguments for name in (fake / "failing").read_text().split()):
     sys.exit(1)
 """
@@ -104,7 +116,7 @@ def campaign(monkeypatch, tmp_path):
     """Builds the campaign of a target whose loop has the given sessions."""
     schema = tmp_path / "repo/aklr/plugins/aiter/gemm/impls/flydsl/gemm/0a.json"
     schema.parent.mkdir(parents=True)
-    schema.write_text(json.dumps({"name": "gemm", "workloads": WORKLOADS, "kernel": {}}))
+    schema.write_text(json.dumps({"name": "gemm", "workloads": WORKLOADS, "kernel": {"sources": []}}))
     (tmp_path / "repo/stack.json").write_text("{}")
     subprocess.run("git init -q && git -c user.name=a -c user.email=a@b commit -q --allow-empty -m a", shell=True,
                    cwd=tmp_path / "repo", check=True)  # fmt: skip
@@ -121,14 +133,22 @@ def campaign(monkeypatch, tmp_path):
     monkeypatch.setenv("SHEPHERD_RESULTS", str(tmp_path / "results"))
     monkeypatch.setenv("SHEPHERD_EARLIER_CHECKPOINTS", str(tmp_path / "earlier/checkpoints"))
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(kernel_campaign, "IsolatedUser", LocalUser)
-    monkeypatch.setattr(kernel_campaign, "ROOT", tmp_path / "repo")
-    monkeypatch.setattr(kernel_campaign, "WORK_DIRECTORY", tmp_path / "work")
+    for module in (kernel_campaign, kernel_validator):
+        monkeypatch.setattr(module, "IsolatedUser", LocalUser)
+        monkeypatch.setattr(module, "WORK_DIRECTORY", tmp_path / "work")
+    monkeypatch.setattr(kernel_campaign, "CODE", tmp_path / "repo")
+    monkeypatch.setattr(schema_file, "CODE", tmp_path / "repo")
     monkeypatch.setattr(kernel_campaign, "POLL_SECONDS", 0.01)
-    monkeypatch.setattr(kernel_campaign, "find_schema", lambda name: schema)
 
     def build(
-        *sessions, accuracy="passed", failing="", path=None, published=KERNEL, is_measured=True, **fields
+        *sessions,
+        accuracy="passed",
+        failing="",
+        path=None,
+        published=KERNEL,
+        is_measured=True,
+        findings=(),
+        **fields,
     ):
         (fake / "is_measured").unlink(missing_ok=True)
         if is_measured:
@@ -139,22 +159,48 @@ def campaign(monkeypatch, tmp_path):
         (fake / "path").write_text(path or "aklr/plugins/aiter/gemm/impls/flydsl/gemm/1b.json")
         (fake / "published").write_text(published)
         (fake / "commands").write_text("")
-        return KernelCampaign(KernelTarget(id="a", schema="gemm", **fields), [0], "http://127.0.0.1:1")
+        (fake / "findings").write_text(json.dumps(findings))
+        target = KernelTarget(**{"id": "a", "schema": str(schema.relative_to(tmp_path / "repo")), **fields})
+        return KernelCampaign(target, [0], "http://127.0.0.1:1")
 
     build.commands = lambda: (fake / "commands").read_text()
+    build.schema = schema
     return build
+
+
+SERVED = {
+    "name": "gemm",
+    "workloads": [{**workload, "accuracy": "passed", "speedup": 1.3} for workload in WORKLOADS],
+    "kernel": {
+        "author": "someone",
+        "entry_point": "kernel.py::run",
+        "language": "flydsl",
+        "requires": {"flydsl": ">=0.1"},
+        "sources": [
+            {"path": "kernel.py", "content": "from .tiles import tiles"},
+            {"path": "tiles.py", "content": "tiles = 1"},
+        ],
+        "targets": [{"arch": "gfx950"}],
+    },
+}
+
+
+def without_measurements(schema):
+    return {**schema, "workloads": WORKLOADS}
 
 
 def test_a_loop_without_directions_left_delivers_the_validated_kernel(campaign, tmp_path):
     result = campaign({"rounds": [0, 1.3], "ends": "directions_exhausted"}).run()
     assert (result.status, result.goal_met) == ("success", True)
-    assert result.details["points"] == [{"axes": {"m": 1}, "accuracy": "passed", "speedup": 1.2}]
+    kernel = "aklr/plugins/aiter/gemm/impls/flydsl/gemm/1b.json"
+    point = {"kernel": kernel, "axes": {"m": 1}, "accuracy": "passed", "speedup": 1.2, "over_served": None}
+    assert result.details["points"] == [point]
     assert (
         tmp_path / "results/kernels/aklr/plugins/aiter/gemm/impls/flydsl/gemm/1b.json"
     ).read_text() == KERNEL
     # Dispatch serves no kernel without its measurements.
     measured = tmp_path / "results/measured/aklr/plugins/aiter/gemm/impls/flydsl/gemm/1b.json"
-    assert measured.read_text() == "measured"
+    assert measured.read_text() == '{"accuracy": "measured"}'
     assert (tmp_path / "results/logs/a/finalize.md").read_text() == "reviewed"
     commands = campaign.commands()
     steps = [
@@ -237,6 +283,12 @@ def test_a_later_run_resumes_the_saved_state_unless_the_schema_changed(campaign,
     assert "prepare" in campaign.commands()
 
 
+def test_a_campaign_saved_before_schemas_could_have_a_kernel_is_still_resumed(campaign):
+    task = {"name": "gemm", "workloads": WORKLOADS, "kernel": {"sources": []}}
+    saved = b"\0".join([json.dumps(task).encode(), b"{}", b"flydsl", b""])
+    assert campaign()._fingerprint() == hashlib.sha256(saved).hexdigest()
+
+
 def test_a_later_run_of_the_same_request_gets_no_new_time_limit(campaign, monkeypatch, tmp_path):
     campaign({"rounds": [1.3], "ends": "budget_exhausted"}).run()
     state = tmp_path / "results/checkpoints/a.state.tar.json"
@@ -305,7 +357,7 @@ def test_a_target_with_points_prepares_and_delivers_only_these(campaign, tmp_pat
     started = campaign(session, **fields)
     assert started.run().status == "success"
     path, text = (tmp_path / "bin/prepared").read_text().split("\n")
-    assert json.loads(text) == {**small, "kernel": {}}
+    assert json.loads(text) == {**small, "kernel": {"sources": []}}
     # Outside the clone, where `aklr export check` would reject it, at the path that tells forge_task the plugin.
     assert path.endswith("/aklr/plugins/aiter/gemm/impls/flydsl/gemm/0a.json")
     assert not Path(path).is_relative_to(started.agent.clone)
@@ -321,9 +373,102 @@ def test_a_path_outside_the_schemas_folder_is_not_published(campaign):
         campaign(session, path="aklr/plugins/aiter/other/impls/flydsl/gemm/1b.json").run()
 
 
+def test_a_schema_with_a_kernel_starts_from_that_kernel(campaign):
+    campaign.schema.write_text(json.dumps(SERVED))
+    started = campaign({"rounds": [1.3], "ends": "directions_exhausted"})
+    assert started.run().status == "success"
+    prepared = json.loads((Path(started.agent.env["FAKE"]) / "prepared").read_text().split("\n", 1)[1])
+    # What describes the served kernel or was measured on it does not hold for the new one.
+    assert prepared["workloads"] == WORKLOADS
+    assert prepared["kernel"] == {
+        "entry_point": "kernel.py::run",
+        "language": "flydsl",
+        "sources": [],
+        "targets": [{"arch": "gfx950"}],
+    }
+    start = started.agent.directory / "served_kernel"
+    assert {file.name: file.read_text() for file in start.iterdir()} == {
+        "kernel.py": "from .tiles import tiles",
+        "tiles.py": "tiles = 1",
+    }
+
+
+@pytest.mark.parametrize("is_measured", [True, False])
+def test_a_new_kernel_is_compared_with_the_served_one(campaign, is_measured):
+    campaign.schema.write_text(json.dumps(SERVED if is_measured else without_measurements(SERVED)))
+    started = campaign({"rounds": [1.3], "ends": "directions_exhausted"})
+    result = started.run()
+    assert result.details["points"][0]["speedup"] == 1.2
+    # `aklr validate` knows no incumbent without a measurement: a missing one is made first.
+    assert campaign.commands().count("aklr validate") == (1 if is_measured else 2)
+    if not is_measured:
+        assert result.details["points"][0]["over_served"] == 1.1
+
+
+def test_a_changed_served_kernel_starts_the_work_over(campaign):
+    campaign.schema.write_text(json.dumps(SERVED))
+    session = {"rounds": [1.3], "ends": "directions_exhausted"}
+    campaign(session).run()
+    changed = json.loads(json.dumps(SERVED))
+    changed["kernel"]["sources"][1]["content"] = "tiles = 2"
+    campaign.schema.write_text(json.dumps(changed))
+    campaign(session).run()
+    assert "prepare" in campaign.commands()
+
+
+def finding(code, path=None):
+    return {"code": code, "schema_path": path, "detail": f"about {code}"}
+
+
+def test_a_platform_fault_is_a_failure_of_the_target(campaign):
+    session = {"rounds": [1.3], "ends": "directions_exhausted"}
+    with pytest.raises(CampaignError, match="about platform_fault"):
+        campaign(session, findings=[finding("platform_fault")]).run()
+
+
+def test_a_rejection_names_its_reason(campaign):
+    session = {"rounds": [1.3], "ends": "directions_exhausted"}
+    result = campaign(session, findings=[finding("no_qualifying_workload")]).run()
+    assert result.status == "unmet"
+    assert "rejected the kernel: no_qualifying_workload: about" in result.details["reason"]
+
+
+def measure(campaign, tmp_path, **options):
+    files = [f"aklr/plugins/aiter/gemm/impls/flydsl/gemm/{name}.json" for name in ("0a", "2c")]
+    for file in files:
+        (tmp_path / "repo" / file).write_text(json.dumps(without_measurements(SERVED)))
+    findings = [finding(code, files[1]) for code in options.pop("rejected_for", [])]
+    campaign(findings=findings, **options)
+    return files, measure_kernels(KernelTarget(id="m", measure=files), [0])
+
+
+def test_a_measurement_runs_only_the_validation(campaign, tmp_path):
+    files, result = measure(campaign, tmp_path)
+    assert result.status == "success"
+    assert [point["kernel"] for point in result.details["points"]] == files
+    assert campaign.commands().splitlines() == ["-m aklr validate --out"]
+    assert all((tmp_path / "results/measured" / file).is_file() for file in files)
+    assert not (tmp_path / "results/kernels").exists()
+
+
+def test_a_rejected_kernel_is_a_normal_result_of_a_measurement(campaign, tmp_path):
+    files, result = measure(campaign, tmp_path, rejected_for=["no_qualifying_workload"])
+    assert result.status == "success" and result.details["reason"] == "AKLR accepted 1 of 2 kernels"
+    assert result.details["rejections"] == {files[1]: "no_qualifying_workload: about no_qualifying_workload"}
+    measured = tmp_path / "results/measured"
+    assert (measured / files[0]).is_file() and not (measured / files[1]).exists()
+
+
+def test_a_platform_fault_leaves_the_other_measurements(campaign, tmp_path):
+    files, result = measure(campaign, tmp_path, rejected_for=["platform_fault"])
+    assert result.status == "failure" and files[1] in result.details["rejections"]
+    assert (tmp_path / "results/measured" / files[0]).is_file()
+
+
 def test_the_agent_sees_no_private_variable(campaign, monkeypatch):
     for name in ("GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "MODEL_API_KEY", "INPUT_X"):
         monkeypatch.setenv(name, "secret")
     started = campaign()
-    assert "secret" not in started.agent.env.values() and "secret" not in started.validator.env.values()
-    assert not [name for name in started.validator.env if name.startswith("ANTHROPIC")]
+    validator = started.validator.user
+    assert "secret" not in started.agent.env.values() and "secret" not in validator.env.values()
+    assert not [name for name in validator.env if name.startswith("ANTHROPIC")]

@@ -84,6 +84,9 @@ Actions drives fixed processes, such as releases and stack upgrades, directly. T
    `Result(...).save()` as soon as each target ends.
 4. **Write the Worker workflow** after `workflows/kernel-campaign.yml`, with the three jobs `plan`, `worker` and
    `finish`. Do not rename them or give them a `name`: resuming a paused run reruns `finish` on its own.
+   An agent in a Worker is a gh-aw workflow of its own with `workflow_call`, called as a job
+   (`workflows/diagnose-inference.md`). It hands files over with `upload-artifact`, and a job without an agent uses them.
+   The compiler's concurrency groups need a `job-discriminator` there.
 5. **Connect it to Shepherd**: add an entry to `dispatch-workflow.workflows` and the routing table of `shepherd.md`, and
    to `workflow_run.workflows` of `shepherd-events.yml`.
 6. **Check**: run `compile_workflows.sh` and the tests below. `test_scenarios.py` names the steps that were missed.

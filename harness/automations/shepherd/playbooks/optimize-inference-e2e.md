@@ -1,0 +1,152 @@
+# Optimize a served model end to end
+
+## Route
+
+Use this playbook to raise a metric of a workload that the benchmarks define. The request goes in rounds until the goal is
+reached and accepted, or no direction is left. Every round starts from the version the last one left.
+
+What was decided stays with the request:
+
+- The branch `shepherd/inference-<request>` holds the accumulated version. Only programs commit to it, one commit for each
+  round. It starts at the commit of the first round and does not follow `main`.
+- `evidence/<run>/results/e2e.json` of an `inference_campaign` run has the round: what was kept or dropped and why, `gain`,
+  `total_gain`, `noise` and `next`. `results/diagnosis/` beside it has `hotspots.json` and `diagnosis.md`.
+- Your ledger entry has why you chose what follows. Name the hotspots, the estimate and what the last round measured.
+
+There is no limit on rounds, GPU time or cost.
+
+## What the request must say
+
+- **The workload**: model, engine, hardware, input and output lengths, and concurrency. Find its id
+  `<model>/<target>/<framework>/<workload>` in `benchmarks/e2e_perf/e2e.yaml`. A workload that is not there has to be added
+  first: ask.
+- **The goal**: the metric, and the gain to reach if the request states one. The other two of total throughput, P90 TTFT
+  and P90 TPOT must not get worse beyond the noise. Ask when the request accepts a trade between them.
+- **What may be changed.** Kernels and AKLR interfaces always. A serving argument or an environment variable only when the
+  request names it with its values. The engine's and AITER's source, never: report the place and the expected gain. The
+  model, precision, load and concurrency are fixed.
+
+Final acceptance needs the model in `benchmarks/accuracy/accuracy.yaml`. When it is missing, say so with `add_comment` in
+your first answer and go on: it has to be there before the final acceptance, on the request's branch too.
+
+Ask with `add_comment` when something is missing or unclear, and do not dispatch.
+
+## The end-to-end step
+
+`inference_campaign` takes one target. All of them have the id `e2e`, so that only one runs at a time.
+
+- `id`: `e2e`.
+- `workload`, `concurrency`: as above.
+- `metric`: `total_token_throughput` (default), `p90_ttft_ms` or `p90_tpot_ms`.
+- `goal`: the gain over the original baseline as a fraction, `0.1` for 10%. A lower latency is a gain. Omit it when the
+  request states none.
+- `mode`: `round` (default) or `acceptance`.
+- `estimate`: what the estimate below printed for this round.
+- `granted`: what the request allows to change, `{"arguments": {"mem-fraction-static": ["0.88", "0.9"]}, "env": {}}`, in the
+  request's own names and values.
+- `settings`: the granted settings to test in this round, each for one cause of the diagnosis:
+  `[{"arguments": {"mem-fraction-static": "0.9"}}]`.
+- `simulate`: only when the request asks for a simulation. See the end.
+
+A round takes the kernels of every ended kernel run of the request that no round has tested. Do not name them.
+
+## The rounds
+
+Every dispatch but the final acceptance is a step: set `step` to `"true"`.
+
+1. **Complete the baseline.** AKLR serves no kernel without measurements. List the kernels the model can use that lack them,
+   those of the model's and the engine's directories and the shared ones its layers call:
+
+   ```bash
+   git ls-files 'aklr/plugins/**/impls/**/*.json' | while read -r file; do
+     jq -e '(.kernel.sources != []) and all(.workloads[]; has("speedup") | not)' "$file" > /dev/null && echo "$file"
+   done
+   ```
+
+   When there are any, dispatch `kernel_campaign` with one target `{"id": "baseline", "measure": [...]}`, without
+   `branch` because it does not exist yet, and wait for it.
+2. **First round.** Dispatch `inference_campaign`. It measures the baseline and its noise, and diagnoses it. A kernel
+   that its results say `differs from the measured kernel` was changed on `main` meanwhile: AKLR does not serve it in the
+   baseline. Name it in your report.
+3. **Look up every hotspot.** The diagnosis does not know AKLR. For each hotspot with `confidence` `confirmed` and a
+   `max_gain` above the noise, find out whether AKLR has an interface for its call site, shapes and dtypes: step 1 of
+   `harness/skills/add-aklr-plugin/SKILL.md` says how, without its run of the workload. A `hypothesis` starts no work.
+4. **Dispatch all of them at once**, in one answer, one run for each hotspot:
+   - with an interface: `kernel_campaign`. Give the schema's file, also when it already has a kernel. Its targets are
+     defined in `harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md`, section "The plan". Give
+     `branch` as `shepherd/inference-<request>`. The hotspot with the largest `max_gain` may have several runs, in
+     different backends.
+   - without one: `plugin_campaign`, as below. When it met its goal, its report names the schemas for `kernel_campaign`.
+5. **Decide on an end-to-end run whenever a kernel run ends.** Give the slowest speedup of each untested kernel by its
+   hotspot, over the served kernel, or over the baseline where AKLR serves none, and `--last` when no kernel or plugin run
+   is left. The command counts only the best kernel of each hotspot:
+
+   ```bash
+   python3 harness/automations/shepherd/scripts/inference/hotspots.py estimate \
+     --evidence /tmp/gh-aw/agent/evidence [--last] <hotspot id>=<speedup> ...
+   ```
+
+   Dispatch a round with the printed `estimate` only when `worth_an_e2e_run` is true. Otherwise wait with `noop`.
+6. **After a round** do what its `next` says. With new hotspots go on at 3, without waiting for kernel runs that are still
+   working. A round that changed nothing has no new diagnosis: the last one holds.
+
+Tell the user with `add_comment`, once, when the `max_gain` of all remaining hotspots together cannot reach the goal, and go
+on with those worth doing.
+
+A `max_gain` that needs a change nobody granted: say with `add_comment` what it is, the evidence, the gain and the permission
+it needs. Go on with the rest.
+
+## The plugin step
+
+`plugin_campaign` takes one target: `id` (`plugin-<hotspot id>`), `workload`, `concurrency`, `hotspot` (the hotspot's object
+from `hotspots.json`, unchanged) and `language` (`flydsl` by default, `triton` or `hip`). It commits the interface with its
+schemas only when the workload calls it. When it did not, read its report before you try once more, and never start kernel work
+on it.
+
+A plugin run that failed although its result met the goal could not commit: its change conflicts with another one on the
+branch. Dispatch the plugin step again, which starts from the newest version. `/shepherd retry` would conflict again.
+
+The next round first measures the interfaces that were added since the last one, without new kernels. Where they alone make
+the version worse, the round takes all of them off the branch and drops their kernels: the row `new interfaces` of its
+results says by how much. An interface has to be free until a kernel is served, so the route does too much before it
+decides. Dispatch the plugin step again with the measured cost in `reason`, one interface at a time when there were
+several, and start kernel work on it only after a round kept it. Do not wait for kernel runs of the dropped interface. After
+a second drop leave the hotspot and report it.
+
+## The end
+
+Go to final acceptance when a round's `next` says so, or when every remaining `max_gain` is below the noise or outside of what
+is allowed. Wait first for the end-to-end step that is running. Kernel runs that are still working do not matter.
+
+Dispatch `inference_campaign` with `mode` `acceptance` and without `step`. It measures the original baseline and the
+accumulated version at every concurrency, repeats the goal's, and runs the accuracy benchmark. It completes the request when,
+at the goal's concurrency, the goal is reached and no other metric is worse, and the accuracy passes. Other concurrencies do
+not decide: `next` names those that are worse. Pass them on to the user.
+
+When it did not:
+
+- only the gain is too small, and directions are left: go on with a round, also without new kernels. It starts from the gain
+  that the acceptance measured and profiles the version again.
+- another metric is worse or the accuracy did not pass: say so with `add_comment` and ask. No round finds the cause.
+- no direction was left: finish. Report with `add_comment` the gain of the best version, the gap to the goal, what limits
+  the workload now and which permission would help.
+
+When no round kept anything, skip the acceptance and report the diagnosis.
+
+## Recovery
+
+- A failed end-to-end step decided nothing. Dispatch it again when its reason is not the request's own.
+- `next` says that the trace is not complete, after two captures: report what is confirmed, start no kernel work and ask.
+- A round in which AKLR served none of the new kernels measured nothing, and is no round without improvement. Its reasons
+  say which kernels. Find out why before you dispatch more for the same hotspot.
+- A failed `diagnose` job is repeated by `/shepherd retry <run>`. A diagnosis that `finish` found invalid is not: dispatch a
+  round without new kernels, which profiles again.
+- The accuracy of a version with kept settings is `unknown`, because the accuracy benchmark cannot test settings. Report the
+  measured gain and ask how to go on. Do not dispatch the acceptance again.
+
+## Simulation
+
+Only when the request asks for it. Nothing uses a GPU, and no number says anything about AKLR. `simulate` of an end-to-end
+step is an object with the gain of each made-up kernel of the round, `null` for one that AKLR does not serve:
+`{"a": 0.06, "b": -0.05}`. It is `{}` for the first round and the acceptance. Use the numbers of the request, skip steps 1, 3, 4
+and 5, and let `next` decide. `simulate` of a plugin step is `success` or `unmet`.

@@ -5,8 +5,8 @@ const KERNELS = 'evidence/kernels';
 const KERNEL_FILE = /^aklr\/plugins\/[\w/.-]+\/impls\/\w+\/\w+\/[0-9a-f]+\.json$/;
 
 // The validated kernels, or the report alone when every target was simulated.
-function deliveredFiles(runId, report) {
-  if (!fs.existsSync(KERNELS)) return [{ path: `docs/shepherd/simulation-${runId}.md`, content: report }];
+function deliveredFiles(runId, report, isSimulated) {
+  if (isSimulated) return [{ path: `docs/shepherd/simulation-${runId}.md`, content: report }];
   return fs.readdirSync(KERNELS, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
     .map(entry => {
       const file = path.join(entry.parentPath, entry.name);
@@ -22,8 +22,14 @@ module.exports = async ({ github, context, core }) => {
   const { git, pulls } = github.rest;
   const branch = `shepherd/kernel-campaign-${runId}`;
   const report = fs.readFileSync('evidence/report/report.md', 'utf8');
-  const files = deliveredFiles(runId, report);
-  const isSimulated = !fs.existsSync(KERNELS);
+  const hasKernels = fs.existsSync(KERNELS);
+  // What the report says of a simulated target.
+  const isSimulated = !hasKernels && report.includes('simulated, no kernel');
+  if (!hasKernels && !isSimulated) {
+    await core.summary.addRaw('The kernels were only measured: there is nothing to deliver.').write();
+    return;
+  }
+  const files = deliveredFiles(runId, report, isSimulated);
   const title = isSimulated
     ? `docs(shepherd): record simulated campaign ${runId}`
     : `feat(kernels): ${files.length} kernel(s) from Shepherd campaign ${runId}`;

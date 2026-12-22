@@ -7,7 +7,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "automations/shepherd/scripts"))
 
 from common.scenario import Outcome, Result
-from kernel import kernel_scenario
+from kernel import kernel_scenario, schema_file
 from kernel.kernel_scenario import KernelScenario, KernelTarget
 
 
@@ -27,28 +27,42 @@ def test_plan_fills_nodes_of_eight_devices_in_the_order_of_the_targets(monkeypat
     assert plan(monkeypatch, tmp_path, targets) == [["a", "b"], ["c", "d"]]
 
 
-def write_schema(root, op_type, name, points, sources=(), inputs=("a", "b")):
-    path = root / f"aklr/plugins/aiter/{op_type}/impls/flydsl/{name}/{len(points)}{len(sources)}.json"
+def test_a_target_with_one_gpu_gets_its_own_job_once_there_is_a_runner_for_it(monkeypatch, tmp_path):
+    ranks = {"a": 1, "b": 2, "c": 1, "d": 4}
+    targets = [{"id": name, "ranks": count, "simulate": "success"} for name, count in ranks.items()]
+    monkeypatch.setenv("SINGLE_GPU_RUNNER", "")
+    assert plan(monkeypatch, tmp_path, targets) == [["a", "b", "c", "d"]]
+    monkeypatch.setenv("SINGLE_GPU_RUNNER", "aklr-gpu-mi355x-1")
+    assert plan(monkeypatch, tmp_path, targets) == [["b", "d"], ["a"], ["c"]]
+    assert plan(monkeypatch, tmp_path, targets[:1]) == [["a"]]
+
+
+def write_schema(
+    root, op_type, name, points, sources=(), inputs=("a", "b"), language="flydsl", entry="kernel.py::run"
+):
+    path = root / f"aklr/plugins/aiter/{op_type}/impls/{language}/{name}/{len(points)}{len(sources)}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     workloads = [{"axes": {"m": point}} for point in points]
     schema = {
         "op_type": op_type,
         "inputs": dict.fromkeys(inputs),
         "workloads": workloads,
-        "kernel": {"sources": sources},
+        "kernel": {"language": language, "entry_point": entry, "targets": [], "sources": sources},
     }
     path.write_text(json.dumps(schema))
 
 
 def test_plan_refuses_a_schema_that_cannot_start(monkeypatch, tmp_path):
-    monkeypatch.setattr(kernel_scenario, "ROOT", tmp_path)
+    for module in (kernel_scenario, schema_file):
+        monkeypatch.setattr(module, "CODE", tmp_path)
     write_schema(tmp_path, "gemm", "plain", [1, 8])
     write_schema(tmp_path, "gemm", "plain", [1], sources=["kernel.py"])
+    write_schema(tmp_path, "gemm", "tuned", [1], sources=["kernel.py"], language="triton")
+    write_schema(tmp_path, "gemm", "tuned", [1], ["kernel.hip"], language="hip", entry="kernel.hip::run")
+    write_schema(tmp_path, "gemm", "odd", [1], sources=["kernel.py"], entry="kernel.py::run_head")
     write_schema(tmp_path, "gemm", "wide", [1, 512])
-    simulated = KernelTarget(id="a", simulate="success", points=[{"m": 1}])
-    assert KernelScenario().report_columns(simulated, None)["Points"] == "all"
     split = KernelTarget(id="a", schema="wide", points=[{"m": 1}])
-    assert KernelScenario().report_columns(split, None)["Points"] == "1 of 2"
+    assert KernelScenario().report_columns(split, None)["Points"] == 1
     write_schema(tmp_path, "gemm", "scaled", [1], inputs=("a", "b", "a_scale"))
     write_schema(tmp_path, "moe", "moe", [1])
     (tmp_path / "start").mkdir()
@@ -61,11 +75,30 @@ def test_plan_refuses_a_schema_that_cannot_start(monkeypatch, tmp_path):
     assert plan_one(schema="aklr/plugins/aiter/gemm/impls/flydsl/wide/20.json") == [["a"]]
     regimes = [{"id": f"m{m}", "schema": "wide", "points": [{"m": m}]} for m in (1, 512)]
     assert plan(monkeypatch, tmp_path, regimes) == [["m1", "m512"]]
+    served = "aklr/plugins/aiter/gemm/impls/flydsl/plain/11.json"
+    triton, hip = (
+        f"aklr/plugins/aiter/gemm/impls/{language}/tuned/11.json" for language in ("triton", "hip")
+    )
+    odd = "aklr/plugins/aiter/gemm/impls/flydsl/odd/11.json"
+    assert plan_one(schema=served) == [["a"]]
+    for backend in ("triton", "tlx"):
+        assert plan_one(schema=triton, backend=backend) == [["a"]]
+    assert plan_one(schema=hip, starting_kernel="start") == [["a"]]
+    assert plan_one(measure=[served, hip]) == [["a"]]
+    outside = tmp_path.parent / "outside.json"
+    outside.write_text((tmp_path / served).read_text())
+    link = tmp_path / "aklr/plugins/aiter/gemm/impls/flydsl/plain/link.json"
+    link.symlink_to(outside)
     for start in ("start", "start/kernel.py"):
         assert plan_one(schema="moe", starting_kernel=start) == [["a"]]
     for fields, reason in (
         ({"schema": "unknown"}, "no kernel-less schema"),
-        ({"schema": "aklr/plugins/aiter/gemm/impls/flydsl/plain/11.json"}, "not a schema without"),
+        ({"schema": "aklr/plugins/aiter/gemm/impls/flydsl/plain/none.json"}, "not a schema file"),
+        ({"schema": str(link.relative_to(tmp_path))}, "not a schema file"),
+        ({"schema": triton}, "cannot start from the kernel"),
+        ({"schema": hip}, "cannot start from the kernel"),
+        ({"schema": odd}, "cannot start from the kernel"),
+        ({"measure": ["aklr/plugins/aiter/gemm/impls/flydsl/wide/20.json"]}, "has no kernel to measure"),
         ({"schema": "plain", "points": [{"m": 2}]}, "has no Point"),
         ({"schema": "scaled"}, "needs a starting_kernel"),
         ({"schema": "moe"}, "needs a starting_kernel"),
@@ -82,6 +115,10 @@ def test_plan_refuses_a_schema_that_cannot_start(monkeypatch, tmp_path):
         {"schema": ""},
         {"schema": "../x"},
         {"schema": "aklr/plugins/../x.json"},
+        {"measure": []},
+        {"measure": ["gemm"]},
+        {"measure": ["aklr/plugins/a.json"]},
+        {"measure": ["aklr/plugins/a.json", "aklr/plugins/a.json"], "schema": ""},
         {"backend": "hip"},
         {"starting_kernel": 1},
         {"points": []},
@@ -106,8 +143,8 @@ def test_a_target_outside_the_interface_is_refused(fields):
 def test_the_report_shows_the_slowest_point_and_every_point_as_evidence():
     target = KernelTarget(id="a", schema="gemm", speedup=1.1)
     points = [
-        {"axes": {"m": 1}, "accuracy": "passed", "speedup": 1.05},
-        {"axes": {"m": 8}, "accuracy": "passed", "speedup": 1.4},
+        {"kernel": "k.json", "axes": {"m": 1}, "accuracy": "passed", "speedup": 1.05, "over_served": None},
+        {"kernel": "k.json", "axes": {"m": 8}, "accuracy": "passed", "speedup": 1.4, "over_served": 1.2},
     ]
     result = Result(
         target=target, outcome=Outcome.SUCCESS, goal_met=False, details={"points": points, "reason": "time"}
@@ -116,5 +153,29 @@ def test_the_report_shows_the_slowest_point_and_every_point_as_evidence():
     assert columns["Slowest / fastest Point"] == "1.050x / 1.400x"
     assert columns["Points"] == "all"
     assert columns["Goal"] == "every Point 1.1x"
-    assert [row["Speedup"] for row in KernelScenario().report_details(target, result)] == ["1.050x", "1.400x"]
+    rows = KernelScenario().report_details(target, result)
+    assert [row["Over the baseline"] for row in rows] == ["1.050x", "1.400x"]
+    assert [row["Over the served kernel"] for row in rows] == ["-", "1.200x"]
     assert KernelScenario().report_details(target, None) == []
+
+
+def test_the_report_of_a_measurement_shows_why_a_kernel_was_rejected():
+    target = KernelTarget(id="a", measure=["aklr/plugins/a.json", "aklr/plugins/b.json"])
+    point = {"kernel": "aklr/plugins/a.json", "axes": {"m": 1}, "accuracy": "passed", "speedup": 1.1}
+    details = {
+        "points": [{**point, "over_served": None}],
+        "rejections": {"aklr/plugins/b.json": "wrong"},
+        "reason": "",
+    }
+    result = Result(target=target, outcome=Outcome.SUCCESS, goal_met=True, details=details)
+    columns = KernelScenario().report_columns(target, result)
+    assert (columns["Schema"], columns["Goal"]) == ("2 kernel files", "measured")
+    rows = KernelScenario().report_details(target, result)
+    assert [row["Verdict"] for row in rows] == ["passed", "`wrong`"]
+
+
+def test_the_report_names_the_branch_that_was_worked_on(monkeypatch):
+    assert KernelScenario().notice == ""
+    monkeypatch.setenv("CODE_BRANCH", "shepherd/inference-1")
+    monkeypatch.setenv("CODE_COMMIT", "abc")
+    assert KernelScenario().notice == "The code under work is `shepherd/inference-1` at `abc`."

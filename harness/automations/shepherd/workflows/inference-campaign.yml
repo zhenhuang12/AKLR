@@ -1,0 +1,215 @@
+name: inference-campaign
+# common/runs/worker_run.py reads the issue, the request and the step from this title.
+run-name: "Inference campaign #${{ inputs.issue || '0' }} (${{ inputs.request || format('run-{0}', github.run_id) }})${{ inputs.step == 'true' && ' step' || '' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue or PR for progress (empty for run summary only)
+        type: string
+      targets:
+        description: 'JSON array with one target as the playbook defines it, e.g. [{"id":"e2e","workload":"dsv41flash-fp4-tp4/mi355x/sglang/8k1k","concurrency":48,"goal":0.1}]'
+        type: string
+        required: true
+      deliver:
+        description: Always false. The request's branch is delivered by a pull request of its own
+        type: string
+        default: 'false'
+      step:
+        description: Whether the run is one step of a larger request, which Shepherd continues also after a success
+        type: string
+        default: 'false'
+      request:
+        description: Where the request is written, comment-<id> or run-<id> (Shepherd fills it in)
+        type: string
+      reason:
+        description: Why this run was delegated, kept in the report
+        type: string
+      continues:
+        description: The run of the same request this one continues (empty for the first)
+        type: string
+      aw_context:
+        description: The calling run, filled in by gh-aw when Shepherd dispatches
+        type: string
+
+permissions: {}
+env:
+  SCRIPTS: harness/automations/shepherd/scripts/inference
+  SHEPHERD_REQUEST: ${{ inputs.request || format('run-{0}', github.run_id) }}
+  # AMD-AGI/TraceLens.
+  TRACELENS_COMMIT: 5b44f45f4d83a9ff7650a98e26f320075a88e9b3
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: shepherd-plan-${{ inputs.request || github.run_id }}
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      refused: ${{ steps.plan.outputs.refused }}
+      targets: ${{ toJSON(fromJSON(steps.plan.outputs.matrix || '{"include":[{}]}').include[0].targets) }}
+      version: ${{ fromJSON(steps.prepare.outputs.version || '""') }}
+      runner: ${{ fromJSON(steps.prepare.outputs.runner || '""') }}
+      container: ${{ steps.prepare.outputs.container }}
+      tracelens: ${{ env.TRACELENS_COMMIT }}
+    steps:
+      # With every branch, for the request's own.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pyyaml==6.0.3
+      - id: plan
+        uses: ./harness/automations/shepherd/actions/plan
+        with:
+          scenario: harness/automations/shepherd/scripts/inference/inference_scenario.py
+          inputs: ${{ toJSON(inputs) }}
+      - if: steps.plan.outputs.refused == 'true'
+        run: exit 1
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 "$SCRIPTS/prepare.py"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: prepared
+          path: |
+            prepared
+            !prepared/artifacts
+            !prepared/results
+          overwrite: true
+
+  # It runs kernels and interfaces that agents wrote, so it has no secrets and a token that can only read.
+  worker:
+    needs: plan
+    runs-on: ${{ needs.plan.outputs.runner }}
+    container: ${{ fromJSON(needs.plan.outputs.container) }}
+    timeout-minutes: 1420
+    env:
+      GROUP_TARGETS: ${{ needs.plan.outputs.targets }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    permissions:
+      contents: read
+    outputs:
+      traces: ${{ steps.traces.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: prepared
+          path: prepared
+      - uses: ./harness/automations/shepherd/actions/run
+        with:
+          run: bash "$SCRIPTS/run_on_version.sh" "$SCRIPTS/inference_worker.py" "$VERSION" "$TRACELENS_COMMIT"
+          group: 0
+          minutes: 1330
+      # Apart from the results, which Shepherd downloads for every run.
+      - id: traces
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: traces
+          path: traces
+          if-no-files-found: ignore
+          overwrite: true
+
+  commit:
+    needs: [plan, worker]
+    if: fromJSON(needs.plan.outputs.targets)[0].mode == 'round'
+    # Every Worker that commits to the request's branch, one after the other.
+    concurrency:
+      group: shepherd-branch-${{ inputs.request || github.run_id }}
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: prepared
+          path: prepared
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: harness/automations/shepherd/scripts
+          TARGET: ${{ fromJSON(needs.plan.outputs.targets)[0].id }}
+        run: |
+          python3 -m common.progress.snapshots results --run "$GITHUB_RUN_ID" --directory results
+          bash "$SCRIPTS/commit_version.sh" "shepherd/inference-$SHEPHERD_REQUEST" "$TARGET" > round.json
+      # prepare.py of the next run reads it: from here on the round counts.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: round
+          path: round.json
+          overwrite: true
+
+  diagnose:
+    needs: [plan, worker]
+    if: needs.worker.outputs.traces != ''
+    uses: ./.github/workflows/diagnose-inference.lock.yml
+    with:
+      workload: ${{ fromJSON(needs.plan.outputs.targets)[0].workload }}
+      concurrency: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)[0].concurrency) }}
+      metric: ${{ fromJSON(needs.plan.outputs.targets)[0].metric }}
+      tracelens: ${{ needs.plan.outputs.tracelens }}
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    secrets: inherit
+
+  finish:
+    needs: [plan, worker, commit, diagnose]
+    # A paused or cancelled run reports too, and so does one whose plan failed.
+    if: always() && github.ref == 'refs/heads/main' && needs.plan.outputs.refused != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - if: needs.diagnose.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: diagnosis
+          path: diagnosed
+      - if: needs.diagnose.result == 'success'
+        run: |
+          python3 "$SCRIPTS/hotspots.py" check diagnosed/diagnosis/hotspots.json
+          cat diagnosed/diagnosis/diagnosis.md >> "$GITHUB_STEP_SUMMARY"
+          # Read with the results of the worker, as those of a second group.
+          touch diagnosed/progress.jsonl
+      - if: needs.diagnose.result == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: snapshot-1-${{ github.run_attempt }}-final
+          path: diagnosed
+          overwrite: true
+      - if: always()
+        uses: ./harness/automations/shepherd/actions/finish
+        with:
+          scenario: harness/automations/shepherd/scripts/inference/inference_scenario.py
+          issue: ${{ inputs.issue }}

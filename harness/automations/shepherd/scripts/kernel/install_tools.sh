@@ -4,7 +4,9 @@
 set -euo pipefail
 TOOLS=/opt/aklr-kernel
 CLAUDE_VERSION=2.1.317
+# The automation, which is installed here, and the code that the campaigns clone.
 AKLR=$PWD
+CODE=$AKLR/$CODE_UNDER_WORK
 
 retry() { for _ in 1 2; do "$@" && return; sleep 20; done; "$@"; }
 
@@ -24,7 +26,7 @@ venv_site=$("$TOOLS/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_p
 echo "import site; site.addsitedir(\"$image_site\")" > "$venv_site/image.pth"
 export PATH=$TOOLS/venv/bin:$PATH AITER_USE_SYSTEM_TRITON=1 GPU_ARCHS=gfx950
 unset PYTHONHOME
-aiter=$(python3 -c 'import json; print(json.load(open("stack.json"))["aiter"])')
+aiter=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["aiter"])' "$CODE/stack.json")
 retry pip install -q "amd-aiter @ git+https://github.com/ROCm/aiter.git@$aiter"
 python - "$aiter" <<'CHECK'
 import json, sys
@@ -61,9 +63,9 @@ for index in {0..7}; do
   done
 done
 chmod -R a+rX "$TOOLS" "$AKLR"
-# The checkout belongs to the runner's user, and each campaign clones it.
-git config --system --add safe.directory "$AKLR"
-git config --system --add safe.directory "$AKLR/.git"
+# The checkout belongs to the runner's user, and the campaigns' users clone it.
+git config --system --add safe.directory "$CODE"
+git config --system --add safe.directory "$CODE/.git"
 
 {
   echo "AITER_USE_SYSTEM_TRITON=1"

@@ -36,13 +36,14 @@ class Repository:
                 "conclusion": conclusion,
                 "actor": {"type": "Bot"},
                 "created_at": "2026-12-01T00:00:00Z",
+                "updated_at": "2026-12-01T01:00:00Z",
                 "run_started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             }
         )
 
     def list(self, path, key=None):
         if key == "workflow_runs":
-            return [] if "shepherd.lock.yml" in path else self.runs
+            return self.runs if "kernel-campaign.yml" in path else []
         if path.endswith("/reactions"):
             return [{"user": {"login": BOT}, "content": "+1"}]
         return self.comments

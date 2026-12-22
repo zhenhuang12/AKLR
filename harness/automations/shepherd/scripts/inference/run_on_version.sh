@@ -1,0 +1,35 @@
+#!/bin/bash
+# Run a Worker script with the accumulated version checked out and, on a GPU machine, installed into the image.
+# usage: run_on_version.sh <script> <commit> [TraceLens commit]
+set -euo pipefail
+
+script=$1 commit=$2 tracelens=${3:-}
+git config --global --add safe.directory '*'
+# An earlier job on this machine may have left its entry.
+git worktree prune
+git worktree add --quiet --detach version "$commit"
+# A simulated target has no image.
+if [[ -f prepared/install.env ]]; then
+  # shellcheck source=/dev/null
+  . prepared/install.env
+  (cd version && scripts/install_aklr.sh /tmp/aklr-cache "$FRAMEWORK" "$AITER")
+  # For an interface's hook tests.
+  python3 -m pip install --quiet pytest
+  set -a
+  # shellcheck source=/dev/null
+  . /tmp/aklr-cache/aklr.env
+  set +a
+  export AKLR_EXECUTION_FILE=$PWD/prepared/execution.json HF_HUB_CACHE=/mnt/hf_cache HF_HUB_OFFLINE=1
+  if [[ -n $tracelens ]]; then
+    git clone --quiet https://github.com/AMD-AGI/TraceLens /tmp/tracelens
+    git -C /tmp/tracelens checkout --quiet --detach "$tracelens"
+  fi
+fi
+python3 "$script"
+# The repository may be public.
+if [[ -d traces ]]; then
+  find traces -name '*.gz' -print0 | while IFS= read -r -d '' trace; do
+    zcat "$trace" | sed "s/$(hostname)/gpu-machine/g" | gzip > "$trace.tmp"
+    mv "$trace.tmp" "$trace"
+  done
+fi

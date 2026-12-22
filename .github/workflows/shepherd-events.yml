@@ -11,8 +11,8 @@ on:
   issue_comment:
     types: [created]
   workflow_run:
-    # The Worker workflow of every scenario.
-    workflows: [kernel-campaign]
+    # Every Worker workflow. common/runs/worker_run.py reads this line, and shepherd.md lists the same ones.
+    workflows: [kernel-campaign, inference-campaign, plugin-campaign]
     types: [requested, in_progress, completed]
     branches: [main]
   # Only a safety net: whenever a Worker run ends, runs whose own event was lost are looked for too.
@@ -89,7 +89,8 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event.action == 'completed' || contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name))
-    # A waiting run may be replaced: each one looks at every recent Worker run.
+    # When several Workers end close together, GitHub keeps only the newest waiting run. None of them is missed: the
+    # newest starts after all of them ended, and looks at every recent Worker run.
     concurrency: shepherd-wake
     runs-on: ubuntu-latest
     timeout-minutes: 5

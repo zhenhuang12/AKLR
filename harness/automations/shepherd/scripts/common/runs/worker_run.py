@@ -1,17 +1,21 @@
 """The Worker runs of a repository. GitHub's runs and artifacts are the only record: nothing is stored here."""
 
+import json
 import re
 import tempfile
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
+from itertools import takewhile
 from pathlib import Path
 
 from common.github import GitHubError
 
 EVENTS_WORKFLOW = Path(__file__).resolve().parents[3] / "workflows/shepherd-events.yml"
-# The run-name of every Worker workflow and of Shepherd, which adds the Worker attempt it was woken for.
+# The run-name of every Worker workflow, which marks a step of a larger request, and of Shepherd, which adds the Worker
+# attempt it was woken for.
 RUN_TITLE = re.compile(
-    r"[^#]+ #(?P<issue>\d+) \((?P<request>(?:comment|run)-\d+)\)(?: resumes (?P<woken_for>\d+-\d+))?"
+    r"[^#]+ #(?P<issue>\d+) \((?P<request>(?:comment|run)-\d+)\)"
+    r"(?P<step> step)?(?: resumes (?P<woken_for>\d+-\d+))?"
 )
 # GitHub lets a run be rerun for 30 days after it was created, and an attempt last 35.
 RERUN_PERIOD = timedelta(days=30)
@@ -31,6 +35,8 @@ class WorkerRun:
         self.issue = int(title["issue"])
         # Where the request is written: comment-<id> or run-<id>.
         self.request = title["request"]
+        # Shepherd decides what follows a step even when it met its goals.
+        self.is_step = bool(title["step"])
         self.id = data["id"]
         self.attempt = data["run_attempt"]
         self.attempt_id = f"{self.id}-{self.attempt}"
@@ -39,16 +45,34 @@ class WorkerRun:
         self.conclusion = data["conclusion"]
         self.dispatched_by_shepherd = data["actor"]["type"] == "Bot"
         self.attempt_started_at = parse_time(data["run_started_at"])
+        # Only for a finished run.
+        self.ended_at = parse_time(data["updated_at"])
         self.rerun_deadline = parse_time(data["created_at"]) + RERUN_PERIOD
 
     @cached_property
     def artifacts(self):
         return self.repository.list_artifacts(self.id)
 
+    @cached_property
+    def target_ids(self):
+        """The targets of the checked plan. Empty for a run that has none, or not yet."""
+        artifact = self.find_artifact("plan")
+        if not artifact:
+            return set()
+        with tempfile.TemporaryDirectory() as directory:
+            self.repository.download_artifact(artifact, directory)
+            targets = json.loads(Path(directory, "plan.json").read_text())["targets"]
+        # A plan that was not accepted still holds the text it was given.
+        return {target["id"] for target in targets} if isinstance(targets, list) else set()
+
     @property
     def met_goals(self):
         # actions/finish leaves the artifact when an attempt succeeded with a goal open.
         return self.conclusion == "success" and not self.find_artifact(f"goals-open-{self.attempt}")
+
+    @property
+    def completes_request(self):
+        return self.met_goals and not self.is_step
 
     @property
     def was_denied(self):
@@ -69,6 +93,33 @@ class WorkerRun:
         return next((artifact for artifact in self.artifacts if artifact["name"] == name), None)
 
 
+class Request:
+    """The runs that serve one request, oldest first, without those that were denied admission.
+
+    With a step among them, the request has several steps: its runs may work at once, on different targets.
+    """
+
+    def __init__(self, runs):
+        self.runs = runs
+        self.has_steps = any(run.is_step for run in runs)
+
+    def continuation_of(self, run):
+        """The newest later run that took over the run's work, or None."""
+        later = [
+            other
+            for other in self.runs
+            if other.id > run.id and (not self.has_steps or other.target_ids & run.target_ids)
+        ]
+        return later[-1] if later else None
+
+    @property
+    def failures_in_a_row(self):
+        """How many of the runs that ended last failed. A goal left open is no failure, and a cancelled run neither."""
+        ended = [run for run in self.runs if run.is_finished and run.conclusion != "cancelled"]
+        newest_first = sorted(ended, key=lambda run: run.ended_at, reverse=True)
+        return len(list(takewhile(lambda run: run.conclusion != "success", newest_first)))
+
+
 class WorkerRuns:
     """The recent Worker runs on main, oldest first."""
 
@@ -87,8 +138,7 @@ class WorkerRuns:
         raise Refused(f"run {run_id} is not a recent Worker run on main")
 
     def of_request(self, request):
-        """The runs that serve the request, without those that were denied admission."""
-        return [run for run in self.all if run.request == request and not run.was_denied]
+        return Request([run for run in self.all if run.request == request and not run.was_denied])
 
     def before(self, run_id, request, issue):
         """The runs before `run_id` on the same issue, or of the same request when `issue` is 0."""

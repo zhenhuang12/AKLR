@@ -10,5 +10,5 @@ mkdir -p "$inputs"
 python3 -m common.runs.delegation admit --by shepherd --issue "$ISSUE" --request "$REQUEST" \
   --continues "$RESUME_RUN" > "$inputs/continuations_left"
 if [[ -n $RESUME_RUN ]]; then
-  python3 -m common.progress.snapshots results --run "$RESUME_RUN" --directory "$inputs/evidence/results"
+  python3 -m common.progress.evidence --request "$REQUEST" --directory "$inputs/evidence"
 fi

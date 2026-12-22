@@ -66,14 +66,31 @@ def test_a_kernel_campaign_gets_the_proxy_and_the_key_leaves_the_environment(mon
     assert seen["url"].startswith("http://127.0.0.1:") and seen["key"] is None
 
 
+def test_a_measurement_needs_no_model(monkeypatch, tmp_path):
+    measured = []
+
+    def measure(target, devices):
+        measured.append((target.measure, devices))
+        return Result(target=target, outcome=Outcome.SUCCESS, goal_met=True)
+
+    monkeypatch.setattr(kernel_worker, "measure_kernels", measure)
+    monkeypatch.delenv("MODEL_API_KEY", raising=False)
+    # A runner with one GPU.
+    monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "0")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GROUP_TARGETS", json.dumps([{"id": "a", "measure": ["aklr/plugins/a.json"]}]))
+    assert kernel_worker.main() == 0
+    assert measured == [(["aklr/plugins/a.json"], [0])]
+
+
 @pytest.mark.parametrize(
     "name, value",
-    [("ROCR_VISIBLE_DEVICES", "0,1"), ("CUDA_VISIBLE_DEVICES", "0"), ("GPU_DEVICE_ORDINAL", "0")],
+    [("ROCR_VISIBLE_DEVICES", "0"), ("CUDA_VISIBLE_DEVICES", "0"), ("GPU_DEVICE_ORDINAL", "0")],
 )
 def test_a_device_selection_that_conflicts_is_refused(monkeypatch, name, value):
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=name):
-        kernel_worker.check_device_variables()
+        kernel_worker.check_device_variables([KernelTarget(id="a", simulate="success", ranks=2)])
 
 
 @pytest.mark.parametrize(

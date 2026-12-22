@@ -1,68 +1,66 @@
 """The kernel scenario: its targets, how they share GPU nodes, and its report."""
 
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[5]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(ROOT / "harness/scripts"))
 
 from common.github import as_code
 from common.scenario import Outcome, Scenario, Target
-from forge_task import schema as forge_schema
+from kernel.schema_file import CODE, SchemaFile
 
 NODE_DEVICES = 8
 MAX_HOURS = 12
 BACKENDS = ("flydsl", "triton", "gluon", "tlx")
-SCHEMA = re.compile(r"\w+|aklr/plugins/[\w/-]+\.json", re.ASCII)
+FILE = re.compile(r"aklr/plugins/[\w/-]+\.json", re.ASCII)
+NAME = re.compile(r"\w+", re.ASCII)
 SIMULATED_OUTCOMES = (*(outcome.value for outcome in Outcome), "unmet")
 
 
-def find_schema(schema):
-    """The file of the schema without a kernel, given by its name or, when several share the name, by its path.
-
-    Raises ValueError when there is none, or more than one.
-    """
-    if "/" not in schema:
-        return forge_schema.find(ROOT, schema)
-    path = ROOT / schema
-    if not path.is_file() or json.loads(path.read_text())["kernel"]["sources"]:
-        raise ValueError(f"not a schema without a kernel: {schema}")
-    return path
+def check_files(target):
+    """Raise ValueError when the target's files in the code under work cannot start a campaign or a measurement."""
+    for path in target.measure or ():
+        if not SchemaFile(path).has_kernel:
+            raise ValueError(f"target {target.id}: {path} has no kernel to measure")
+    if target.schema:
+        check_schema(target, SchemaFile.find(target.schema))
 
 
-def check_schema(target):
-    """Raise ValueError when the target's schema or Points cannot start a campaign."""
-    path = find_schema(target.schema)
-    schema = read_schema(path, target.points)
-    if target.points and len(schema["workloads"]) != len(target.points):
+def check_schema(target, file):
+    task = file.task(target.points, target.backend)
+    if target.points and len(task["workloads"]) != len(target.points):
         raise ValueError(f"target {target.id}: {target.schema} has no Point for some of {target.points}")
     if target.starting_kernel:
-        start = (ROOT / target.starting_kernel).resolve()
+        start = (CODE / target.starting_kernel).resolve()
         kernel = start / "kernel.py" if start.is_dir() else start
-        if not start.is_relative_to(ROOT) or not kernel.is_file():
+        if not start.is_relative_to(CODE) or not kernel.is_file():
             raise ValueError(f"target {target.id} starting_kernel is not in AKLR: {target.starting_kernel}")
-    elif schema["op_type"] != "gemm" or not set(schema["inputs"]) <= {"a", "b", "bias"}:
+    elif file.has_kernel:
+        if not file.can_start(target.backend):
+            raise ValueError(
+                f"target {target.id}: {target.backend} cannot start from the kernel of {target.schema},"
+                f" {file.kernel['language']} with the entry point {file.kernel['entry_point']}:"
+                " name its backend, or a starting_kernel"
+            )
+    elif task["op_type"] != "gemm" or not set(task["inputs"]) <= {"a", "b", "bias"}:
         # forge_task has a starting kernel of its own only for these.
         raise ValueError(f"target {target.id} needs a starting_kernel: {target.schema} is not a plain GEMM")
 
 
-def read_schema(path, points=None):
-    """The schema with only the workloads at the given Points, or with all of them."""
-    schema = json.loads(path.read_text())
-    if points:
-        schema["workloads"] = [workload for workload in schema["workloads"] if workload["axes"] in points]
-    return schema
+def is_schema(value):
+    return isinstance(value, str) and bool(NAME.fullmatch(value) or FILE.fullmatch(value))
 
 
-def count_points(target):
-    """How many of the schema's Points the target covers, for the report."""
-    if target.simulate or not target.points:
-        return "all"
-    return f"{len(target.points)} of {len(read_schema(find_schema(target.schema))['workloads'])}"
+def is_list_of_files(value):
+    if not isinstance(value, list) or not all(
+        isinstance(path, str) and FILE.fullmatch(path) for path in value
+    ):
+        return False
+    return 0 < len(set(value)) == len(value)
 
 
 def is_list_of_points(value):
@@ -74,16 +72,19 @@ def is_list_of_points(value):
 
 @dataclass(frozen=True, kw_only=True)
 class KernelTarget(Target):
-    # The AKLR schema, without a kernel, to write one for: its name or its file.
+    # The AKLR schema to write a kernel for: its file, or its name for the one without a kernel.
     schema: str = ""
+    # Instead of a schema: committed kernel files to measure only, without an agent.
+    measure: list | None = None
     # The Points of the schema to write the kernel for, by their axes. None: all of them.
     points: list | None = None
     backend: str = "flydsl"
-    # The kernel to start from, kernel.py or its directory in this repository. Only a plain GEMM needs none.
+    # The kernel to start from, kernel.py or its directory in the repository. None: the schema's own, or torch for a
+    # plain GEMM.
     starting_kernel: str | None = None
     # The GPUs the target uses on one node.
     ranks: int = 1
-    # The time limit of the optimization loop.
+    # The time limit of the optimization loop, or of the measurement.
     hours: float = MAX_HOURS
     # The speedup over the baseline that every Point must reach. None: optimize until no direction is left.
     speedup: float | None = None
@@ -92,12 +93,16 @@ class KernelTarget(Target):
 
     def validate(self):
         super().validate()
-        if self.simulate is None:
+        if self.simulate is not None:
+            self._check(self.simulate in SIMULATED_OUTCOMES, "simulate", f"one of {SIMULATED_OUTCOMES}")
+        elif self.measure is not None:
             self._check(
-                isinstance(self.schema, str) and SCHEMA.fullmatch(self.schema), "schema", "a name or a file"
+                is_list_of_files(self.measure) and not self.schema,
+                "measure",
+                "distinct kernel files, without a schema",
             )
         else:
-            self._check(self.simulate in SIMULATED_OUTCOMES, "simulate", f"one of {SIMULATED_OUTCOMES}")
+            self._check(is_schema(self.schema), "schema", "a name or a file")
         self._check(
             self.starting_kernel is None or isinstance(self.starting_kernel, str),
             "starting_kernel",
@@ -131,42 +136,87 @@ class KernelScenario(Scenario):
     worker_workflow = "kernel-campaign"
     target_type = KernelTarget
 
+    @property
+    def notice(self):
+        branch = os.environ.get("CODE_BRANCH")
+        if not branch:
+            return ""
+        return f"The code under work is {as_code(branch)} at {as_code(os.environ['CODE_COMMIT'])}."
+
     def group_targets(self, targets):
-        """Fill one node after the other, in the order of the targets."""
+        """Fill one node after the other, in the order of the targets.
+
+        Where a runner with a single GPU exists, a target that needs no more has a job of its own on it.
+        """
         for target in targets:
             if target.simulate is None:
-                check_schema(target)
-        groups = [[]]
+                check_files(target)
+        has_single_gpu_runner = bool(os.environ.get("SINGLE_GPU_RUNNER"))
+        alone = [target for target in targets if has_single_gpu_runner and target.ranks == 1]
+        nodes = []
         for target in targets:
-            used_devices = sum(other.ranks for other in groups[-1])
-            if used_devices + target.ranks > NODE_DEVICES:
-                groups.append([])
-            groups[-1].append(target)
-        return groups
+            if target in alone:
+                continue
+            if not nodes or sum(other.ranks for other in nodes[-1]) + target.ranks > NODE_DEVICES:
+                nodes.append([])
+            nodes[-1].append(target)
+        return nodes + [[target] for target in alone]
 
     def report_columns(self, target, result):
         details = result.details if result else {}
         speedups = [point["speedup"] for point in details.get("points", []) if point["speedup"]]
         return {
-            "Schema": "simulated, no kernel" if target.simulate else as_code(target.schema),
-            "Points": count_points(target),
-            "Goal": f"every Point {target.speedup}x" if target.speedup else "as fast as possible",
+            "Schema": describe_schema(target),
+            "Points": len(target.points) if target.points else "all",
+            "Goal": describe_goal(target),
             "Slowest / fastest Point": f"{min(speedups):.3f}x / {max(speedups):.3f}x" if speedups else "-",
             "Why it ended": as_code(details.get("reason") or "-"),
         }
 
     def report_details(self, target, result):
-        """Every Point's accuracy and speedup over the baseline, from the independent validation."""
-        points = result.details.get("points", []) if result else []
-        return [
+        """Every Point's accuracy and speedups from the independent validation, and why it rejected a measured kernel."""
+        details = result.details if result else {}
+        points = [
             {
                 "Target": target.id,
+                "Kernel": as_code(point["kernel"]),
                 "Point": as_code(json.dumps(point["axes"])),
-                "Accuracy": point["accuracy"],
-                "Speedup": f"{point['speedup']:.3f}x" if point["speedup"] else "-",
+                "Verdict": point["accuracy"],
+                "Over the baseline": format_speedup(point["speedup"]),
+                "Over the served kernel": format_speedup(point["over_served"]),
             }
-            for point in points
+            for point in details.get("points", [])
         ]
+        rejections = [
+            {
+                "Target": target.id,
+                "Kernel": as_code(path),
+                "Point": "all",
+                "Verdict": as_code(reason),
+                "Over the baseline": "-",
+                "Over the served kernel": "-",
+            }
+            for path, reason in details.get("rejections", {}).items()
+        ]
+        return points + rejections
+
+
+def describe_schema(target):
+    if target.simulate:
+        return "simulated, no kernel"
+    if target.measure:
+        return f"{len(target.measure)} kernel files"
+    return as_code(target.schema)
+
+
+def describe_goal(target):
+    if target.measure:
+        return "measured"
+    return f"every Point {target.speedup}x" if target.speedup else "as fast as possible"
+
+
+def format_speedup(speedup):
+    return f"{speedup:.3f}x" if speedup else "-"
 
 
 if __name__ == "__main__":

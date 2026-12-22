@@ -1,7 +1,7 @@
 """Optimize one schema's kernel with the commands of harness/skills/forge-loop-campaign, then validate it.
 
 The agent and the code it writes run as the target's own user, who can read neither the model's key nor another
-target. The kernel is validated afterwards by a second user, in a fresh clone that the agent never touched.
+target. The kernel is validated afterwards by a second user, see kernel_validator.py.
 The loop's records are files the agent could change: they only steer the campaign, and that validation decides.
 """
 
@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import time
 from dataclasses import asdict
 from pathlib import Path, PurePosixPath
@@ -17,9 +16,9 @@ from pathlib import Path, PurePosixPath
 from common.progress.reporter import ProgressReporter, replace_file
 from common.scenario import RESULTS_DIRECTORY, Outcome, Result
 from kernel.isolated_user import HOUR, IsolatedUser
-from kernel.kernel_scenario import ROOT, find_schema, read_schema
+from kernel.kernel_validator import WORK_DIRECTORY, CampaignError, KernelValidator, save_schema
+from kernel.schema_file import CODE, SchemaFile
 
-WORK_DIRECTORY = Path("/tmp/aklr-kernel")
 # Written by install_tools.sh.
 REVIEW_GUIDES = Path("/opt/aklr-kernel/review_guides")
 MODEL = "claude-opus-5-5"
@@ -40,19 +39,15 @@ WHY_THE_LOOP_ENDED = {
 }
 
 
-class CampaignError(RuntimeError):
-    """A step failed, so the target has no result."""
-
-
 class KernelCampaign:
     def __init__(self, target, devices, model_url):
         self.target = target
         self.devices = devices
         self.progress = ProgressReporter()
         self.logs = RESULTS_DIRECTORY / "logs" / target.id
-        self.schema_file = find_schema(target.schema)
-        self.schema = read_schema(self.schema_file, target.points)
-        directory = WORK_DIRECTORY / target.id
+        self.schema_file = SchemaFile.find(target.schema)
+        self.schema = self.schema_file.task(target.points, target.backend)
+        self.validator = KernelValidator(target, devices)
         gpus = {"HIP_VISIBLE_DEVICES": ",".join(map(str, devices)), "GPU_ARCHS": "gfx950"}
         model = {
             "ANTHROPIC_BASE_URL": model_url,
@@ -61,8 +56,8 @@ class KernelCampaign:
             "ANTHROPIC_SMALL_FAST_MODEL": MODEL,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": MODEL,
         }
-        self.agent = IsolatedUser(f"kernel-agent-{devices[0]}", directory / "agent", {**gpus, **model})
-        self.validator = IsolatedUser(f"kernel-validator-{devices[0]}", directory / "validator", gpus)
+        directory = WORK_DIRECTORY / target.id / "agent"
+        self.agent = IsolatedUser(f"kernel-agent-{devices[0]}", directory, {**gpus, **model})
         self.task = self.agent.directory / "run"
         self.workspace = self.task / "workspace"
         self.experiments = self.workspace / "forge_experiments"
@@ -116,12 +111,17 @@ class KernelCampaign:
     # The skill's step 1.
 
     def _prepare(self):
-        # Outside the clone, because its name no longer fits its content when the target has only some of the Points.
-        schema = self.agent.directory / "schema" / self.schema_file.relative_to(ROOT)
+        # Outside the clone, because its name no longer fits its content without the kernel or some of the Points.
+        schema = self.agent.directory / "schema" / self.schema_file.path
         self.agent.write(schema, json.dumps(self.schema))
         options = ["--schema-file", schema, "--run-dir", self.task, "--kernel-backend", self.target.backend]
         if self.target.starting_kernel:
             options += ["--starting-kernel", self.agent.clone / self.target.starting_kernel]
+        elif self.schema_file.has_kernel:
+            served_kernel = self.agent.directory / "served_kernel"
+            for source in self.schema_file.kernel["sources"]:
+                self.agent.write(served_kernel / source["path"], source["content"])
+            options += ["--starting-kernel", served_kernel]
         self._step("checking the model", ["claude", "-p", "reply ok", "--model", MODEL], hours=0.1)
         self._step("preparing", ["python", "harness/scripts/forge_task", "prepare", *options])
 
@@ -237,7 +237,7 @@ class KernelCampaign:
         )
         published = re.search(r"^published: (\S+)$", output, re.MULTILINE)
         path = published[1] if published else ""
-        expected_directory = self.schema_file.relative_to(ROOT).parents[2]
+        expected_directory = self.schema_file.path.parents[2]
         is_expected = PurePosixPath(path).is_relative_to(expected_directory) and ".." not in path
         if code or not is_expected or not DELIVERED_FILE.fullmatch(path):
             raise CampaignError(f"forge_task publish ended with {code}: {output[-300:]}")
@@ -249,41 +249,23 @@ class KernelCampaign:
     # The independent check.
 
     def _validate(self, kernel, ending):
-        self.progress.stage(self.target.id, "validating")
         path, text = kernel
-        validator = self.validator
-        validator.prepare()
-        base = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
-        validator.write(validator.clone / path, text)
-        report_directory = validator.directory / "report"
-        validate = ["python", "-m", "aklr", "validate", "--base", base, "--out", report_directory, path]
-        log = self.logs / "validating.log"
-        try:
-            for command in (["git", "add", path], ["git", "commit", "-qm", "candidate"]):
-                if validator.run(command, hours=0.05, log=log)[0]:
-                    raise CampaignError("the candidate could not be committed")
-            is_exported = (
-                validator.run(["python", "-m", "aklr", "export", "check"], hours=0.25, log=log)[0] == 0
-            )
-            is_valid = validator.run(validate, hours=2, log=log)[0] == 0
-            report = validator.read(report_directory / "report.json")
-            measured = validator.read(report_directory / "schemas" / path)
-        finally:
-            validator.stop_everything()
-        if not report:
-            raise CampaignError("aklr validate wrote no report")
-        points = read_points(json.loads(report), path)
-        is_accurate = bool(points) and all(point["accuracy"] == "passed" for point in points)
-        if not (is_exported and is_valid and is_accurate):
-            return self._result(Outcome.SUCCESS, f"{ending}, but AKLR rejected the kernel", False, points)
-        if not measured:
+        verdict = self.validator.compare(path, text, self.schema_file)
+        if not verdict.is_judged:
+            raise CampaignError(f"the kernel could not be validated: {verdict.rejection}")
+        points = verdict.points
+        rejection = verdict.rejection
+        if not rejection and any(point["accuracy"] != "passed" for point in points):
+            rejection = "it is not accurate on every Point"
+        if rejection:
+            reason = f"{ending}, but AKLR rejected the kernel: {rejection}"
+            return self._result(Outcome.SUCCESS, reason, False, points)
+        if not verdict.measured:
             raise CampaignError("aklr validate wrote no measured schema")
         # A PR delivers the kernel without its measurements, which only CI may write. Dispatch serves no kernel
         # without them, so a run of the model reads the measured schemas through AKLR_MEASURED_DIR.
-        for directory, content in (("kernels", text), ("measured", measured)):
-            saved = RESULTS_DIRECTORY / directory / path
-            saved.parent.mkdir(parents=True, exist_ok=True)
-            saved.write_text(content)
+        save_schema("kernels", path, text)
+        save_schema("measured", path, verdict.measured)
         return self._result(Outcome.SUCCESS, ending, self._meets_goal(points, ending), points)
 
     def _meets_goal(self, points, ending):
@@ -297,7 +279,9 @@ class KernelCampaign:
         """What a saved state depends on. After a change of any of these the campaign starts over."""
         inputs = [
             json.dumps(self.schema).encode(),
-            (ROOT / "stack.json").read_bytes(),
+            # Only then, so that the states saved before a schema could have a kernel still match.
+            *([json.dumps(self.schema_file.kernel).encode()] if self.schema_file.has_kernel else []),
+            (CODE / "stack.json").read_bytes(),
             self.target.backend.encode(),
             (self.target.starting_kernel or "").encode(),
         ]
@@ -368,13 +352,3 @@ def describe_rounds(rounds):
     kept = [entry for entry in rounds if entry["kept"] and entry["mean_case_speedup"]]
     best = f"best {kept[-1]['mean_case_speedup']:.3f}x" if kept else "none kept"
     return f"optimizing, {len(rounds)} rounds done, {best}"
-
-
-def read_points(report, path):
-    """Each Point's axes, accuracy and speedup over the baseline in the report of `aklr validate`."""
-    bench = next((entry for entry in report["validators"] if entry["name"] == "bench"), {})
-    evaluations = (bench.get("evaluations") or {}).get(path) or {}
-    return [
-        {key: evaluation.get(key) for key in ("axes", "accuracy", "speedup")}
-        for evaluation in evaluations.values()
-    ]

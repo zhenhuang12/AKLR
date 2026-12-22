@@ -31,7 +31,8 @@ COMMON_INPUTS = {"issue", "targets", "deliver", "request", "reason", "continues"
 
 
 def test_every_scenario_has_a_row_a_playbook_and_a_worker_that_wakes_shepherd():
-    assert SCENARIOS and [row[3] for row in ROWS] == WORKERS
+    # A playbook may use more Workers than the one its row names.
+    assert SCENARIOS and {row[3] for row in ROWS} <= set(WORKERS)
     for _, asks, not_this, _, playbook in ROWS:
         assert asks and not_this
         assert (ROOT / playbook).parent == SHEPHERD / "playbooks" and (ROOT / playbook).is_file()
@@ -42,20 +43,35 @@ def test_every_scenario_has_a_row_a_playbook_and_a_worker_that_wakes_shepherd():
 @pytest.mark.parametrize("name", WORKERS)
 def test_a_worker_takes_the_common_inputs_and_uses_the_common_steps(name):
     worker = yaml.safe_load((SHEPHERD / f"workflows/{name}.yml").read_text())
-    assert worker["run-name"].endswith(
-        "#${{ inputs.issue || '0' }} (${{ inputs.request || format('run-{0}', github.run_id) }})"
-    )
-    assert COMMON_INPUTS <= set(worker[True]["workflow_dispatch"]["inputs"])
+    inputs = set(worker[True]["workflow_dispatch"]["inputs"])
+    title = "#${{ inputs.issue || '0' }} (${{ inputs.request || format('run-{0}', github.run_id) }})"
+    if "step" in inputs:
+        title += "${{ inputs.step == 'true' && ' step' || '' }}"
+        assert worker["jobs"]["plan"]["concurrency"] == {
+            "group": "shepherd-plan-${{ inputs.request || github.run_id }}",
+            "queue": "max",
+        }
+    assert worker["run-name"].endswith(title)
+    assert COMMON_INPUTS <= inputs
     assert {"plan", "worker", "finish"} <= set(worker["jobs"])
     # runs/command.py finds the job by its key, which is its name on GitHub unless it has another.
     assert "name" not in worker["jobs"]["finish"]
-    used = {step.get("uses") for job in worker["jobs"].values() for step in job["steps"]}
+    used = {step.get("uses") for job in worker["jobs"].values() for step in job.get("steps", [])}
     assert {
         f"./harness/automations/shepherd/actions/{action}" for action in ("plan", "run", "finish")
     } <= used
     assert "!endsWith(github.actor, '[bot]')" in worker["jobs"].get("deliver", {}).get(
         "if", "!endsWith(github.actor, '[bot]')"
     )
+
+
+@pytest.mark.parametrize("name", WORKERS)
+def test_a_step_in_a_container_needs_no_bash_of_its_shell(name):
+    # GitHub runs it with sh there, unless the step names a shell.
+    worker = yaml.safe_load((SHEPHERD / f"workflows/{name}.yml").read_text())
+    for job in worker["jobs"].values():
+        for step in job.get("steps", []) if "container" in job else []:
+            assert step.get("run", "bash ").startswith("bash "), step
 
 
 def test_the_common_code_names_no_scenario():
@@ -175,6 +191,8 @@ TRUSTED = {
         ({}, True),
         ({"continues": ""}, False),
         ({"deliver": "true"}, False),
+        ({"deliver": None}, True),
+        ({"issue": None}, False),
         ({"issue": "43"}, False),
         ({"request": "comment-8"}, False),
         ({"targets": "{}"}, False),
@@ -192,3 +210,65 @@ def test_shepherd_may_dispatch_only_for_the_trusted_request(tmp_path, changes, a
     output.write_text(json.dumps({"items": [{"type": "dispatch_workflow", "inputs": {**inputs, **changes}}]}))
     code, _ = bash(GUARD, tmp_path, GH_AW_AGENT_OUTPUT=str(output), **TRUSTED)
     assert (code == 0) == allowed
+
+
+def test_a_request_without_an_issue_may_leave_the_issue_out(tmp_path):
+    inputs = {"request": "comment-7", "continues": "10", "targets": "[]"}
+    output = tmp_path / "output.json"
+    output.write_text(json.dumps({"items": [{"type": "dispatch_workflow", "inputs": inputs}]}))
+    code, _ = bash(GUARD, tmp_path, GH_AW_AGENT_OUTPUT=str(output), **{**TRUSTED, "TRUSTED_ISSUE": ""})
+    assert code == 0
+
+
+@pytest.mark.parametrize(
+    "dispatches, given, allowed",
+    [
+        ([], '[{"id": "a"}]', True),
+        ([{"targets": '[{"id": "a"}]'}], '[{"id": "a"}]', True),
+        ([{"targets": '[{"id": "a"}]'}], '[{"id": "b"}]', False),
+        ([{}, {}], "", False),
+        ([{"step": "true"}, {}], "", False),
+        ([{"step": "true"}, {"step": "true"}], "", True),
+        ([{"step": "true"}, {"step": "true", "issue": "43"}], "", False),
+        (
+            [{"step": "true", "targets": '[{"id": "a"}]'}, {"step": "true", "targets": '[{"id": "b"}]'}],
+            '[{"id": "a"}, {"id": "b"}]',
+            True,
+        ),
+        ([{"step": "true", "targets": '[{"id": "a"}]'}] * 2, '[{"id": "a"}]', False),
+    ],
+)
+def test_only_steps_are_dispatched_together_and_they_share_the_given_targets(
+    tmp_path, dispatches, given, allowed
+):
+    inputs = {"deliver": "false", "issue": "42", "request": "comment-7", "continues": "10", "targets": "[]"}
+    items = [{"type": "dispatch_workflow", "inputs": {**inputs, **changes}} for changes in dispatches]
+    output = tmp_path / "output.json"
+    output.write_text(json.dumps({"items": items}))
+    code, _ = bash(GUARD, tmp_path, GH_AW_AGENT_OUTPUT=str(output), **{**TRUSTED, "GIVEN_TARGETS": given})
+    assert (code == 0) == allowed
+
+
+@pytest.mark.parametrize("name", ["inference-campaign", "plugin-campaign"])
+def test_code_that_an_agent_wrote_runs_without_secrets_and_with_a_token_that_only_reads(name):
+    text = (SHEPHERD / f"workflows/{name}.yml").read_text()
+    worker = yaml.safe_load(text)["jobs"]["worker"]
+    assert worker["permissions"] == {"contents": "read"} and "environment" not in worker
+    assert "secrets." not in text and "github.token" not in json.dumps(worker)
+
+
+@pytest.mark.parametrize(
+    "agent, worker, job, file",
+    [
+        ("diagnose-inference", "inference-campaign", "finish", "diagnosed/diagnosis/hotspots.json"),
+        ("add-aklr-plugin", "plugin-campaign", "worker", "plugin/plugin.patch"),
+    ],
+)
+def test_a_file_that_an_agent_uploads_is_downloaded_to_where_it_is_read(agent, worker, job, file):
+    source = (SHEPHERD / f"workflows/{agent}.md").read_text()
+    allowed = yaml.safe_load(source.split("---")[1])["safe-outputs"]["upload-artifact"]["allowed-paths"]
+    steps = yaml.safe_load((SHEPHERD / f"workflows/{worker}.yml").read_text())["jobs"][job]["steps"]
+    folder = allowed[0].removesuffix("/**")
+    (download,) = (step["with"] for step in steps if step.get("with", {}).get("name") == folder)
+    # The artifact keeps the path of the file in the agent's workspace.
+    assert Path(download.get("path", "."), folder, Path(file).name) == Path(file)

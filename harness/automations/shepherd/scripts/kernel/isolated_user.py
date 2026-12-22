@@ -5,7 +5,7 @@ import re
 import shutil
 import subprocess
 
-from kernel.kernel_scenario import ROOT
+from kernel.schema_file import CODE
 
 HOUR = 3600
 # Variables of the job that the agent and the kernels must not see.
@@ -40,17 +40,20 @@ class IsolatedUser:
         return self.directory / "aklr"
 
     def prepare(self):
-        """Give the user an empty directory with a clone of its own at the job's commit."""
+        """Give the user an empty directory with a clone of its own of the code under work."""
         shutil.rmtree(self.directory, ignore_errors=True)
         (self.directory / "home/tmp").mkdir(parents=True)
-        subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(ROOT), str(self.clone)], check=True)
-        for key, value in (
-            ("user.name", "AKLR shepherd"),
-            ("user.email", "shepherd@users.noreply.github.com"),
-        ):
-            subprocess.run(["git", "-C", str(self.clone), "config", key, value], check=True)
+        self.clone.mkdir()
         subprocess.run(["chown", "-R", f"{self.name}:", str(self.directory)], check=True)
         self.directory.chmod(0o700)
+        for command in (
+            ["git", "clone", "-q", "--no-hardlinks", CODE, "."],
+            ["git", "config", "user.name", "AKLR shepherd"],
+            ["git", "config", "user.email", "shepherd@users.noreply.github.com"],
+        ):
+            code, _ = self.run(command)
+            if code:
+                raise OSError(f"{self.name} could not clone the code: git ended with {code}")
 
     def start(self, command, **options):
         """Start the command in the clone as this user."""

@@ -31,7 +31,9 @@ def refresh_dashboard(repository, issue):
 
 def describe_run(run):
     url = f"https://github.com/{run.repository.name}/actions/runs/{run.id}"
-    lines = [f"**[Run {run.id}]({url})**, attempt {run.attempt}: {describe_status(run)}"]
+    # The name by which a person pauses, resumes or cancels all of the request's runs.
+    request = f" of `{run.request}`" if run.is_step else ""
+    lines = [f"**[Run {run.id}]({url})**{request}, attempt {run.attempt}: {describe_status(run)}"]
     rows = [
         {
             "Target": as_code(target),

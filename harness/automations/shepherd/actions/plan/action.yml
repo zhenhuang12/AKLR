@@ -2,7 +2,9 @@ name: Shepherd plan
 description: >-
   Start a Worker run before any resource is taken: refuse a repeated or stopped request, then check and save the plan
   and collect the checkpoints of earlier runs on the same issue. A refused run is marked, so that it counts as no
-  delegation; end the job when `refused` is true. Needs a checkout and actions, contents, issues and pull-requests read.
+  delegation; end the job when `refused` is true. A Worker with the input `step` runs its plan job in the concurrency
+  group `shepherd-plan-<request>` with `queue: max`, so that each run sees the targets of those admitted before. Needs a
+  checkout and actions, contents, issues and pull-requests read.
 inputs:
   scenario:
     description: The scenario's script, whose plan command writes plan.json
@@ -33,9 +35,12 @@ runs:
         ISSUE: ${{ fromJSON(inputs.inputs).issue }}
         REQUEST: ${{ fromJSON(inputs.inputs).request || format('run-{0}', github.run_id) }}
         CONTINUES: ${{ fromJSON(inputs.inputs).continues }}
+        STEP: ${{ fromJSON(inputs.inputs).step }}
+        TARGETS: ${{ fromJSON(inputs.inputs).targets }}
         PYTHONPATH: harness/automations/shepherd/scripts
       run: |
-        python3 -m common.runs.delegation admit --by worker --issue "$ISSUE" --request "$REQUEST" --continues "$CONTINUES"
+        python3 -m common.runs.delegation admit --by worker --issue "$ISSUE" --request "$REQUEST" \
+          --continues "$CONTINUES" --step "$STEP" --targets "$TARGETS"
     - if: steps.admit.outputs.refused == 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
       with:
