@@ -29,7 +29,7 @@ class Sandbox:
 
     def __init__(self, directory, env):
         self.directory = directory
-        home = directory / "home"
+        self.home = home = directory / "home"
         inherited = {key: value for key, value in os.environ.items() if not PRIVATE_VARIABLES.fullmatch(key)}
         self.env = {
             **inherited,
@@ -57,21 +57,27 @@ class Sandbox:
         if self.run(["true"])[0]:
             raise OSError("the sandbox does not work on this machine, so nothing is run")
 
-    def start(self, command, **options):
-        """Start the command in the clone. Killing the process ends all that the command started."""
+    def start(self, command, can_change_code=True, **options):
+        """Start the command in the clone. Killing the process ends all that the command started.
+
+        One that cannot change the code writes only below `home`.
+        """
         namespaces = ["unshare", "--user", "--map-current-user", "--pid", "--fork", "--kill-child"]
         # -I, because PYTHONPATH leads to files of the agent, and the launcher is not confined yet.
-        launcher = [sys.executable, "-I", LAUNCHER, ":".join(map(str, READABLE)), self.directory]
+        readable, writable = (
+            (READABLE, self.directory) if can_change_code else ([*READABLE, self.clone], self.home)
+        )
+        launcher = [sys.executable, "-I", LAUNCHER, ":".join(map(str, readable)), writable]
         command = [*map(str, [*namespaces, *launcher, *command])]
         return subprocess.Popen(command, cwd=self.clone, env=self.env, **options)
 
-    def run(self, command, hours=1.0, log=None):
+    def run(self, command, hours=1.0, log=None, can_change_code=True):
         """Run the command to its end. Returns its exit code, and its output when no log is given."""
         with open(log or os.devnull, "a") as log_file:
             output = (
                 {"stdout": log_file, "stderr": log_file} if log else {"stdout": subprocess.PIPE, "text": True}
             )
-            process = self.start(command, **output)
+            process = self.start(command, can_change_code, **output)
             try:
                 stdout, _ = process.communicate(timeout=hours * HOUR)
             except subprocess.TimeoutExpired:

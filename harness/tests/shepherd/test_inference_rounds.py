@@ -501,6 +501,11 @@ def test_kernels_that_are_only_worse_together_keep_the_ones_that_fit():
     assert decisions(round) == [(["a", "b"], False), (["a"], True), (["b"], False)]
 
 
+def test_small_losses_do_not_add_up_to_a_refused_one():
+    round = run_round([-0.05, -0.004, -0.004, 0.004, 0.004], "a", "b")
+    assert decisions(round) == [(["a", "b"], False), (["a"], False), (["b"], True)]
+
+
 def test_a_worse_kernel_does_not_hide_behind_a_better_one():
     # 0.007 is within the noise, so the pair is measured again before each kernel is measured alone.
     round = run_round([0.007, 0.007, 0.06, -0.05], "a", "b")

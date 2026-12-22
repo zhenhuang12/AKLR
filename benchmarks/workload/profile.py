@@ -34,6 +34,8 @@ from workload.session import Session
 
 # The steps of each window. A prefill step runs without a CUDA graph, so its trace is far larger.
 WINDOWS = {"prefill": 4, "decode": 16}
+# SGLang's name of a step of the phase. With speculative decoding a decode verifies.
+STEPS = {"prefill": {"EXTEND"}, "decode": {"DECODE", "VERIFY"}}
 # The first window opens this many waves of requests into the point, when prefills and decodes have drifted apart.
 WAVES_BEFORE_WINDOW = 4
 LOAD_TIMEOUT_S = 300
@@ -207,9 +209,11 @@ def run(session: Session, tracelens: Path | None) -> str:
     }
     write_json(out / "manifest.json", manifest)
     problems = [f"{trace['file']} has no GPU kernel" for trace in manifest["traces"] if not trace["kernels"]]
-    problems += [f"{trace['file']} has no step" for trace in manifest["traces"] if not trace["steps"]]
-    prefills = [trace for trace in manifest["traces"] if trace["phase"] == "prefill"]
-    problems += [f"{trace['file']} has no prefill" for trace in prefills if "EXTEND" not in trace["steps"]]
+    problems += [
+        f"{trace['file']} has no {trace['phase']} step"
+        for trace in manifest["traces"]
+        if not STEPS[trace["phase"]] & set(trace["steps"])
+    ]
     if not manifest["graph_captures"]:
         problems.append("no trace of the CUDA graphs' capture")
     if not is_load_held:

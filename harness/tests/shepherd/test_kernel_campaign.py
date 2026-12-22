@@ -98,7 +98,7 @@ KERNEL = json.dumps({"name": "gemm", "workloads": WORKLOADS, "kernel": {"sources
 class OpenSandbox(Sandbox):
     """Confines nothing, as the stand-ins note their commands outside of it. test_kernel_sandbox.py tests the real one."""
 
-    def start(self, command, **options):
+    def start(self, command, can_change_code=True, **options):
         return subprocess.Popen([*map(str, command)], cwd=self.clone, env=self.env, **options)
 
 
@@ -317,28 +317,25 @@ def test_an_unfinished_line_of_the_rounds_is_skipped(campaign):
     assert started._rounds() == [{"kept": True}]
 
 
-def test_the_starting_kernel_is_handed_to_prepare(campaign, monkeypatch):
-    steps = {}
-    started = campaign(starting_kernel="harness/start")
+@pytest.mark.parametrize("path", ["harness/start", "harness/start/kernel.py"])
+def test_the_starting_kernel_is_handed_to_prepare(campaign, path):
+    started = campaign(starting_kernel=path)
     started.agent.prepare()
-    monkeypatch.setattr(started, "_step", lambda stage, command, **_: steps.update({stage: command}))
-    started._prepare()
-    assert steps["preparing"][-2:] == ["--starting-kernel", started.agent.clone / "harness/start"]
+    with pytest.raises(CampaignError, match="no starting kernel"):
+        started._copy_start()
+    started.agent.write(started.agent.clone / "harness/start/kernel.py", "start")
+    assert started._write_task(started._copy_start())[-2:] == ["--starting-kernel", started.starting_kernel]
+    assert (started.starting_kernel / "kernel.py").read_text() == "start"
 
 
-def test_a_schema_without_a_kernel_starts_from_the_kernel_of_another_file(campaign, monkeypatch):
+def test_a_schema_without_a_kernel_starts_from_the_kernel_of_another_file(campaign):
     other = campaign.schema.parent.with_name("small") / "2c.json"
     other.parent.mkdir()
     other.write_text(json.dumps(SERVED))
-    path = "aklr/plugins/aiter/gemm/impls/flydsl/small/2c.json"
-    steps = {}
-    started = campaign(starting_kernel=path)
+    started = campaign(starting_kernel="aklr/plugins/aiter/gemm/impls/flydsl/small/2c.json")
     started.agent.prepare()
-    monkeypatch.setattr(started, "_step", lambda stage, command, **_: steps.update({stage: command}))
-    started._prepare()
-    start = started.agent.directory / "starting_kernel"
-    assert steps["preparing"][-2:] == ["--starting-kernel", start]
-    assert sorted(file.name for file in start.iterdir()) == ["kernel.py", "tiles.py"]
+    assert started._write_task(started._copy_start())[-2:] == ["--starting-kernel", started.starting_kernel]
+    assert sorted(file.name for file in started.starting_kernel.iterdir()) == ["kernel.py", "tiles.py"]
 
 
 def test_a_kernel_file_that_changes_the_schema_is_refused(campaign, tmp_path):

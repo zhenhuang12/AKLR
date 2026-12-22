@@ -30,6 +30,8 @@ REVIEW_REPORTS = ("ablation.md", "finalize.md")
 # How long a loop may take to end its last round after its time limit.
 LOOP_GRACE_HOURS = 1
 ADAPT_HOURS = 3
+# What forge_task says of a starting kernel that is wrong on a Point.
+START_REFUSED = "does not pass the starting kernel"
 # A kernel often has the sizes or options of the schema it was written for in its code.
 ADAPT_START = """\
 Change the starting kernel in {starting_kernel} until this command, run from here, accepts it:
@@ -70,6 +72,7 @@ class KernelCampaign:
         self.agent = Sandbox(WORK_DIRECTORY / target.id / "agent", {**gpus, **model})
         self.task = self.agent.directory / "run"
         self.workspace = self.task / "workspace"
+        self.starting_kernel = self.agent.directory / "starting_kernel"
         self.experiments = self.workspace / "forge_experiments"
         self.state_file = Path("checkpoints") / f"{target.id}.state.tar.gz"
 
@@ -93,7 +96,7 @@ class KernelCampaign:
                     f"{self.target.id}: the target, its schema or the stack changed; starting over",
                     flush=True,
                 )
-            self._prepare()
+            self._prepare(hours_used)
         has_ended = can_resume and is_same_request and state["target"] == asdict(self.target)
         ending = (state["ending"] if has_ended else None) or self._optimize(hours_used)
         if not self._rounds(kept=True):
@@ -115,35 +118,55 @@ class KernelCampaign:
 
     # The skill's step 1.
 
-    def _prepare(self):
+    def _prepare(self, hours_used):
+        self._step("checking the model", ["claude", "-p", "reply ok", "--model", MODEL], hours=0.1)
+        start = self._copy_start()
+        prepare = self._write_task(start)
+        if not self._step("preparing", prepare, is_required=False):
+            if START_REFUSED not in (self.logs / "preparing.log").read_text():
+                raise CampaignError("preparing failed")
+            start = self._adapt_start(prepare)
+            # A fresh clone, because the agent could have changed what decides.
+            self.agent.prepare()
+            self._step("preparing", self._write_task(start))
+        self._save_state(hours_used)
+
+    def _copy_start(self):
+        """The files of the kernel to start from, by name. None of them where forge_task needs none."""
+        start = SchemaFile.find_start(self.target)
+        if start is None:
+            path = self.agent.clone / self.target.starting_kernel
+            is_file = path.suffix == ".py"
+            files = self._read_kernel(path.parent, path.name) if is_file else self._read_kernel(path)
+            if not files:
+                raise CampaignError(f"there is no starting kernel at {self.target.starting_kernel}")
+            return files
+        return {source["path"]: source["content"] for source in start.kernel["sources"]}
+
+    def _read_kernel(self, directory, name="*.py"):
+        _, names = self.agent.run(["find", directory, "-maxdepth", 1, "-name", name, "-printf", "%f\n"])
+        return {name: self.agent.read(directory / name) for name in names.splitlines()}
+
+    def _write_task(self, start):
+        """Write the schema and the starting kernel. Returns the command that prepares the task from them."""
         # Outside the clone, because its name no longer fits its content without the kernel or some of the Points.
         schema = self.agent.directory / "schema" / self.schema_file.path
         self.agent.write(schema, schema_text(self.schema))
         options = ["--schema-file", schema, "--run-dir", self.task, "--kernel-backend", self.target.backend]
-        start = SchemaFile.find_start(self.target)
-        if start is None:
-            options += ["--starting-kernel", self.agent.clone / self.target.starting_kernel]
-        elif start.has_kernel:
-            starting_kernel = self.agent.directory / "starting_kernel"
-            for source in start.kernel["sources"]:
-                self.agent.write(starting_kernel / source["path"], source["content"])
-            options += ["--starting-kernel", starting_kernel]
-        self._step("checking the model", ["claude", "-p", "reply ok", "--model", MODEL], hours=0.1)
-        prepare = ["python", "harness/scripts/forge_task", "prepare", *options]
-        has_start = "--starting-kernel" in options
-        if self._step("preparing", prepare, is_required=not has_start):
-            return
-        self._adapt_start(options[-1], prepare)
-        self._step("preparing", prepare)
+        for name, text in start.items():
+            self.agent.write(self.starting_kernel / name, text)
+        if start:
+            options += ["--starting-kernel", self.starting_kernel]
+        return ["python", "harness/scripts/forge_task", "prepare", *options]
 
-    def _adapt_start(self, starting_kernel, prepare):
-        """Have the agent change the starting kernel until AKLR accepts it on the target's Points."""
+    def _adapt_start(self, prepare):
+        """Have the agent change the starting kernel until AKLR accepts it on the target's Points. Returns its files."""
         prompt = ADAPT_START.format(
-            starting_kernel=starting_kernel, task=self.task, prepare=shlex.join(map(str, prepare))
+            starting_kernel=self.starting_kernel, task=self.task, prepare=shlex.join(map(str, prepare))
         )
         agent = ["claude", "-p", prompt, "--model", MODEL, "--dangerously-skip-permissions"]
         self._step("adapting the starting kernel", agent, hours=ADAPT_HOURS)
-        self.agent.run(["rm", "-rf", self.task])
+        return self._read_kernel(self.starting_kernel)
 
     # Steps 2 to 4.
 
