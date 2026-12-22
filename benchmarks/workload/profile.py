@@ -5,8 +5,9 @@ The capture meets what TraceLens reads from an SGLang trace (its docs/how-to/gen
 shapes, stacks and detailed step annotations of every rank, unmerged, and for the kernels a CUDA graph replays, which
 run no Python, the traces of the graphs' own capture. SGLang 1.0.0 has all of these without a patch.
 
-Each phase has traces of its own with the same number of steps, because one short window can hold a single phase only.
-How much of the workload's time a phase takes follows from the measurement without the profiler.
+Each phase has a window of its own, because one short window can hold a single phase only. How much of the workload's time
+a phase takes follows from the measurement without the profiler. SGLang's own `profile_by_stage` is not used: a prefill
+that ends before its number of steps overwrites the trace of the decode.
 """
 
 from __future__ import annotations
@@ -31,15 +32,15 @@ from utils.server import start_server, stop
 from workload.definition import Refused
 from workload.session import Session
 
-DEFAULT_STEPS = 16
-MAX_STEPS = 64
-# SGLang's names of the phases, which end the names of their files.
-PHASES = {"EXTEND": "prefill", "DECODE": "decode"}
-# The window opens this many waves of requests into the point, when prefills and decodes have drifted apart.
+# The steps of each window. A prefill step runs without a CUDA graph, so its trace is far larger.
+WINDOWS = {"prefill": 4, "decode": 16}
+# The first window opens this many waves of requests into the point, when prefills and decodes have drifted apart.
 WAVES_BEFORE_WINDOW = 4
 LOAD_TIMEOUT_S = 300
 EXPORT_TIMEOUT_S = 1800
 POLL_S = 0.5
+# Short beside a phase.
+PHASE_POLL_S = 0.05
 CLIENT_STARTED = "Starting main benchmark run..."
 PROFILER_ARGUMENTS = ("--enable-profile-cuda-graph",)
 # SGLang's profiler endpoints take only the key its server was started with. This one is good for this process alone.
@@ -67,18 +68,24 @@ def _request(server: Server, path: str, body: dict | None = None, timeout: float
     return json.loads(text) if text.startswith("{") else text
 
 
-def _wait(condition: Callable[[], bool], server: Server, timeout: float, what: str) -> None:
+def _wait(
+    condition: Callable[[], bool], server: Server, timeout: float, what: str, poll: float = POLL_S
+) -> None:
     deadline = time.monotonic() + timeout
     while not condition():
         if server.process.poll() is not None:
             raise RuntimeError(f"the server exited with code {server.process.returncode}, waiting for {what}")
         if time.monotonic() >= deadline:
             raise RuntimeError(f"no {what} after {timeout:.0f} s")
-        time.sleep(POLL_S)
+        time.sleep(poll)
 
 
-def _running(server: Server) -> int:
-    return sum(load["num_running_reqs"] for load in _request(server, "/v1/loads")["loads"])
+def _is_in(phase: str, server: Server, conc: int) -> bool:
+    """SGLang prefills what waits before it goes on decoding."""
+    loads = _request(server, "/v1/loads")["loads"]
+    if any(load["num_waiting_reqs"] for load in loads):
+        return phase == "prefill"
+    return phase == "decode" and sum(load["num_running_reqs"] for load in loads) == conc
 
 
 @contextmanager
@@ -92,12 +99,12 @@ def _load(argv: list[str], inferencex: Path, log: Path):
         stop(process)
 
 
-def _trace_file(traces: Path, profile_id: str, rank: int, phase: str) -> Path | None:
-    """SGLang names it <profile id>-TP-<rank>[-DP-..][-EP-..]-<phase>.trace.json.gz."""
-    return next(iter(sorted(traces.glob(f"{profile_id}-TP-{rank}-*{phase}.trace.json.gz"))), None)
+def _trace_file(traces: Path, phase: str, rank: int) -> Path | None:
+    """SGLang names a rank's trace <profile id>-TP-<rank>[-DP-..][-EP-..].trace.json.gz."""
+    return next(iter(sorted(traces.glob(f"{phase}-TP-{rank}[.-]*trace.json.gz"))), None)
 
 
-def _read_trace(file: Path, out: Path, rank: int, phase: str) -> dict:
+def _read_trace(file: Path, out: Path, phase: str, rank: int) -> dict:
     """What a rank's trace holds; reading it whole also proves that it was written whole."""
     steps, kernels = Counter(), 0
     with gzip.open(file, "rt", errors="replace") as lines:
@@ -108,7 +115,7 @@ def _read_trace(file: Path, out: Path, rank: int, phase: str) -> dict:
     return {
         **_file_entry(file, out),
         "rank": rank,
-        "phase": PHASES[phase],
+        "phase": phase,
         "steps": dict(steps),
         "kernels": kernels,
     }
@@ -118,7 +125,36 @@ def _file_entry(file: Path, out: Path) -> dict:
     return {"file": str(file.relative_to(out)), "bytes": file.stat().st_size}
 
 
-def run(session: Session, steps: int, tracelens: Path | None) -> str:
+def _capture(phase: str, server: Server, conc: int, ranks: range, capture: dict) -> dict:
+    """Capture the steps of a phase, and return once the traces of all ranks are complete."""
+    _wait(
+        lambda: _is_in(phase, server, conc),
+        server,
+        LOAD_TIMEOUT_S,
+        f"{phase} at concurrency {conc}",
+        PHASE_POLL_S,
+    )
+    window = {"phase": phase, "steps": WINDOWS[phase], "started_at": utc_now()}
+    print(f"[{utc_now()}] capturing {WINDOWS[phase]} steps of {phase} at concurrency {conc}", flush=True)
+    request = {**capture, "profile_id": phase, "num_steps": WINDOWS[phase]}
+    _request(server, "/start_profile", request, timeout=EXPORT_TIMEOUT_S)
+    traces = Path(capture["output_dir"])
+    _wait(
+        lambda: all(_trace_file(traces, phase, rank) for rank in ranks),
+        server,
+        EXPORT_TIMEOUT_S,
+        f"{phase} trace of every rank",
+    )
+    # The profile has ended by itself after its steps, so SGLang answers this with an error, once its scheduler is done
+    # with the export: the answer says that the files are complete.
+    try:
+        _request(server, "/stop_profile", {}, timeout=EXPORT_TIMEOUT_S)
+    except urllib.error.HTTPError:
+        pass
+    return {**window, "exported_at": utc_now()}
+
+
+def run(session: Session, tracelens: Path | None) -> str:
     (version,), plan, host, out = session.versions, session.plan, session.host, session.out
     (workload,) = plan["workloads"]
     (conc,) = workload["concurrency"]
@@ -131,9 +167,6 @@ def run(session: Session, steps: int, tracelens: Path | None) -> str:
         env |= {"TRACELENS_SHAPE_DISCOVERY": "1", "PYTHONPATH": str(tracelens / SHAPE_TOOL)}
     capture = {
         "output_dir": str(traces),
-        "profile_id": version.label,
-        "num_steps": steps,
-        "profile_by_stage": True,
         "activities": ["CPU", "GPU"],
         "with_stack": True,
         "record_shapes": True,
@@ -156,29 +189,18 @@ def run(session: Session, steps: int, tracelens: Path | None) -> str:
                 lambda: CLIENT_STARTED in log.read_text(), server, timeout, "start of the client's requests"
             )
             time.sleep(timing["dry_run_s"] / waves * WAVES_BEFORE_WINDOW)
-            _wait(lambda: _running(server) == conc, server, LOAD_TIMEOUT_S, f"load at concurrency {conc}")
-            window = {"steps": steps, "requests_in_flight": conc, "started_at": utc_now()}
-            print(f"[{utc_now()}] capturing {steps} steps of each phase at concurrency {conc}", flush=True)
-            _request(server, "/start_profile", capture, timeout=EXPORT_TIMEOUT_S)
-            parts = [(rank, phase) for rank in range(plan["recipe"]["gpus"]) for phase in PHASES]
-            _wait(
-                lambda: all(_trace_file(traces, version.label, *part) for part in parts),
-                server,
-                EXPORT_TIMEOUT_S,
-                "trace of every rank and phase",
-            )
-            # The profile has ended by itself after its steps, so SGLang answers this with an error, once its
-            # scheduler is done with the export: the answer says that the files are complete.
-            try:
-                _request(server, "/stop_profile", {}, timeout=EXPORT_TIMEOUT_S)
-            except urllib.error.HTTPError:
-                pass
-            window["exported_at"] = utc_now()
+            ranks = range(plan["recipe"]["gpus"])
+            windows = [_capture(phase, server, conc, ranks, capture) for phase in WINDOWS]
             is_load_held = load.poll() is None
     manifest = {
         "workload": session.results["workload"],
-        "window": window,
-        "traces": [_read_trace(_trace_file(traces, version.label, *part), out, *part) for part in parts],
+        "requests_in_flight": conc,
+        "windows": windows,
+        "traces": [
+            _read_trace(_trace_file(traces, phase, rank), out, phase, rank)
+            for phase in WINDOWS
+            for rank in ranks
+        ],
         "graph_captures": [
             _file_entry(file, out) for file in sorted((traces / "graph_capture_profile").glob("*.json.gz"))
         ],
@@ -186,9 +208,11 @@ def run(session: Session, steps: int, tracelens: Path | None) -> str:
     write_json(out / "manifest.json", manifest)
     problems = [f"{trace['file']} has no GPU kernel" for trace in manifest["traces"] if not trace["kernels"]]
     problems += [f"{trace['file']} has no step" for trace in manifest["traces"] if not trace["steps"]]
+    prefills = [trace for trace in manifest["traces"] if trace["phase"] == "prefill"]
+    problems += [f"{trace['file']} has no prefill" for trace in prefills if "EXTEND" not in trace["steps"]]
     if not manifest["graph_captures"]:
         problems.append("no trace of the CUDA graphs' capture")
     if not is_load_held:
-        problems.append("the client ended before the window did")
+        problems.append("the client ended before the windows did")
     session.results["error"] = "; ".join(problems) or None
     return "failed" if problems else "captured"
