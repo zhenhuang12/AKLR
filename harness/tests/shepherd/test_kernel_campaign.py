@@ -19,25 +19,27 @@ from kernel.sandbox import Sandbox
 
 # Stands in for `python`. Behaviour comes from the files in $FAKE, and every command is noted there.
 FAKE_PYTHON = r"""#!{python}
-import json, os, subprocess, sys
+import json, os, shutil, subprocess, sys
 from pathlib import Path
 fake, arguments = Path(os.environ["FAKE"]), sys.argv[1:]
 with open(fake / "commands", "a") as log:
     log.write(" ".join(Path(argument).name for argument in arguments[:4]) + "\n")
-if "prepare" in arguments and (fake / "refuses_start").exists():
-    sys.exit("AKLR does not pass the starting kernel on every workload")
-elif "prepare" in arguments:
+if "prepare" in arguments:
     run = Path(arguments[arguments.index("--run-dir") + 1])
     schema = Path(arguments[arguments.index("--schema-file") + 1])
     (fake / "prepared").write_text(str(schema) + "\n" + schema.read_text())
     (run / "workspace/forge_experiments/kernelforge").mkdir(parents=True)
     (run / "workspace/kernel.py").write_text("best")
+    if "--starting-kernel" in arguments:
+        shutil.copytree(arguments[arguments.index("--starting-kernel") + 1], run / "workspace", dirs_exist_ok=True)
     identity = ["-c", "user.name=a", "-c", "user.email=a@b"]
-    for command in (["init", "-q"], ["add", "kernel.py"], ["commit", "-qm", "best"]):
+    for command in (["init", "-q"], ["add", "."], ["commit", "-qm", "best"]):
         subprocess.run(["git", "-C", run / "workspace", *identity, *command], check=True)
     for name in ("forge_loop.sh", "forge_loop_resume.sh"):
         (run / name).write_text('#!/bin/sh\nexec python loop ' + name + ' ' + str(run / "workspace") + '\n')
         (run / name).chmod(0o755)
+    if (fake / "refuses_start").exists():
+        sys.exit("AKLR does not pass the starting kernel on every workload")
 elif arguments[0] == "loop":
     workspace = Path(arguments[2])
     experiments = workspace / "forge_experiments"
@@ -50,8 +52,8 @@ elif arguments[0] == "loop":
             rounds.write(json.dumps({{"commit": "HEAD", "kept": bool(speedup), "mean_case_speedup": speedup or None}}) + "\n")
             cases = [{{"speedup": speedup}}]
             (experiments / "dashboard.json").write_text(json.dumps({{"cases": cases}}))
-    if session.get("is_racy"):
-        (fake / "is_racy").touch()
+    if "brings_in" in session:
+        (fake / session["brings_in"]).touch()
     if session.get("is_cut_off"):
         (workspace / "kernel.py").write_text("unfinished")
     if session.get("waits_for_stop"):
@@ -59,13 +61,16 @@ elif arguments[0] == "loop":
         while not (workspace / ".stop").exists():
             time.sleep(0.01)
     (experiments / "run_state.json").write_text(json.dumps({{"termination_reason": session["ends"]}}))
-elif "forge-finalize" in arguments and Path(arguments[arguments.index("--workspace") + 1], "kernel.py").read_text() != "best":
+elif "forge-finalize" in arguments and Path(arguments[arguments.index("--workspace") + 1], "kernel.py").read_text() == "unfinished":
     sys.exit("the workspace has uncommitted changes")
 elif "forge-finalize" in arguments and "forge-finalize" not in (fake / "failing").read_text():
     Path(arguments[arguments.index("--workspace") + 1], "forge_experiments/finalize.md").write_text("reviewed")
 elif "--stress" in arguments and (fake / "is_racy").exists():
     sys.exit("stress: FAIL")
+elif "--stress" in arguments and (fake / "is_broken").exists():
+    sys.exit("no GPU")
 elif "publish" in arguments:
+    (fake / "published_from").write_text(arguments[-1])
     path = Path((fake / "path").read_text())
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text((fake / "published").read_text())
@@ -121,8 +126,8 @@ def campaign(monkeypatch, tmp_path):
     (fake / "python").chmod(0o755)
     (fake / "claude").write_text(
         '#!/bin/sh\necho "claude $*" | head -1 >> "$FAKE/commands"\n'
-        'case "$*" in *"starting kernel"*) rm -f "$FAKE/refuses_start" "$FAKE/is_racy" ;; esac\n'
-        'case "$*" in *"The kernel in"*) rm -f "$FAKE/is_racy"; echo repaired > "$PWD/../run/workspace/kernel.py" ;; esac\n'
+        'case "$*" in *"Change the kernel"*) cp ../starting_kernel/kernel.py "$FAKE/given" && echo repaired > ../starting_kernel/kernel.py\n'
+        '[ -e "$FAKE/is_beyond_repair" ] || rm -f "$FAKE/refuses_start" "$FAKE/is_racy" ;; esac\n'
     )
     (fake / "claude").chmod(0o755)
     monkeypatch.setenv("PATH", str(fake), prepend=":")
@@ -207,9 +212,11 @@ def test_a_loop_without_directions_left_delivers_the_validated_kernel(campaign, 
         "claude -p reply ok",
         "prepare",
         "driver.py --stress",
+        "prepare",
         "loop",
         "forge-ablate",
         "forge-finalize",
+        "prepare",
         "driver.py --stress",
         "forge-distill",
         "publish",
@@ -266,7 +273,7 @@ def test_a_retry_after_the_loop_repeats_only_the_later_steps(campaign):
     with pytest.raises(CampaignError, match="reviewing"):
         campaign(session, failing="forge-finalize").run()
     assert campaign().run().status == "success"
-    assert "prepare" not in campaign.commands() and "loop forge_loop" not in campaign.commands()
+    assert campaign.commands().count("prepare") == 1 and "loop forge_loop" not in campaign.commands()
 
 
 def test_a_later_run_resumes_the_saved_state_unless_the_schema_changed(campaign, monkeypatch, tmp_path):
@@ -277,12 +284,12 @@ def test_a_later_run_resumes_the_saved_state_unless_the_schema_changed(campaign,
     monkeypatch.setenv("GITHUB_RUN_ID", "8")
     session = {"rounds": [1.4], "ends": "directions_exhausted"}
     assert campaign(session).run().status == "success"
-    assert "prepare" not in campaign.commands() and "loop forge_loop_resume.sh" in campaign.commands()
+    assert campaign.commands().count("prepare") == 1 and "loop forge_loop_resume.sh" in campaign.commands()
 
     shutil.rmtree(tmp_path / "results")
     (tmp_path / "repo/stack.json").write_text('{"aiter": "new"}')
     assert campaign(session).run().status == "success"
-    assert "prepare" in campaign.commands()
+    assert "loop forge_loop.sh" in campaign.commands()
 
 
 def test_a_campaign_saved_before_schemas_could_have_a_kernel_is_still_resumed(campaign):
@@ -300,7 +307,7 @@ def test_a_later_run_of_the_same_request_gets_no_new_time_limit(campaign, monkey
     for fields in ({}, {"speedup": 1.1}, {"points": [{"m": 1}]}, {"backend": "triton"}):
         result = campaign(**fields).run()
         assert result.details["reason"].startswith("the time limit was reached")
-        assert "loop" not in campaign.commands() and "prepare" not in campaign.commands()
+        assert "loop" not in campaign.commands()
 
 
 def test_a_loop_that_outlasts_its_time_limit_is_ended(campaign, monkeypatch):
@@ -325,14 +332,13 @@ def test_an_unfinished_line_of_the_rounds_is_skipped(campaign):
 
 
 @pytest.mark.parametrize("path", ["harness/start", "harness/start/kernel.py"])
-def test_the_starting_kernel_is_handed_to_prepare(campaign, path):
+def test_the_starting_kernel_is_read_from_the_code_under_work(campaign, path):
     started = campaign(starting_kernel=path)
     started.agent.prepare()
     with pytest.raises(CampaignError, match="no starting kernel"):
         started._copy_start()
     started.agent.write(started.agent.clone / "harness/start/kernel.py", "start")
-    assert started._write_task(started._copy_start())[-2:] == ["--starting-kernel", started.starting_kernel]
-    assert (started.starting_kernel / "kernel.py").read_text() == "start"
+    assert started._copy_start() == {"kernel.py": "start"}
 
 
 def test_a_schema_without_a_kernel_starts_from_the_kernel_of_another_file(campaign):
@@ -340,9 +346,7 @@ def test_a_schema_without_a_kernel_starts_from_the_kernel_of_another_file(campai
     other.parent.mkdir()
     other.write_text(json.dumps(SERVED))
     started = campaign(starting_kernel="aklr/plugins/aiter/gemm/impls/flydsl/small/2c.json")
-    started.agent.prepare()
-    assert started._write_task(started._copy_start())[-2:] == ["--starting-kernel", started.starting_kernel]
-    assert sorted(file.name for file in started.starting_kernel.iterdir()) == ["kernel.py", "tiles.py"]
+    assert sorted(started._copy_start()) == ["kernel.py", "tiles.py"]
 
 
 def test_a_kernel_file_that_changes_the_schema_is_refused(campaign, tmp_path):
@@ -376,32 +380,45 @@ def test_a_path_outside_the_schemas_folder_is_not_published(campaign):
         campaign(session, path="aklr/plugins/aiter/other/impls/flydsl/gemm/1b.json").run()
 
 
-def test_a_starting_kernel_of_other_sizes_is_adapted_first(campaign):
-    campaign.schema.write_text(json.dumps(SERVED))
-    started = campaign({"rounds": [], "ends": "directions_exhausted"})
-    (Path(started.agent.env["FAKE"]) / "refuses_start").touch()
-    assert started.run().outcome == "stopped"
-    prepare = "forge_task prepare --schema-file 0a.json\n"
-    before, after = campaign.commands().split(prepare)[1:]
-    assert "claude -p" in before and "loop" in after
-
-
-def test_a_starting_kernel_with_a_race_is_repaired_before_the_loop(campaign):
+@pytest.mark.parametrize("problem", ["refuses_start", "is_racy"])
+def test_a_wrong_starting_kernel_is_repaired_before_the_loop(campaign, problem):
     started = campaign({"rounds": [1.3], "ends": "directions_exhausted"})
-    (Path(started.agent.env["FAKE"]) / "is_racy").touch()
+    fake = Path(started.agent.env["FAKE"])
+    (fake / problem).touch()
     assert started.run().status == "success"
-    before, after = campaign.commands().split("claude -p Change the starting kernel", 1)
-    assert "driver.py --stress" in before and "loop" not in before
+    before, after = campaign.commands().split("claude -p Change the kernel", 1)
+    assert "prepare" in before and "loop" not in before
     assert after.index("prepare") < after.index("driver.py --stress") < after.index("loop")
+    # The one that forge_task wrote, as this target names none.
+    assert (fake / "given").read_text() == "best"
+    assert (started.workspace / "kernel.py").read_text() == "repaired\n"
 
 
-def test_a_race_that_the_loop_brought_in_is_repaired_before_the_validation(campaign):
-    started = campaign({"rounds": [1.3], "ends": "directions_exhausted", "is_racy": True})
+@pytest.mark.parametrize("problem", ["refuses_start", "is_racy"])
+def test_a_kernel_that_the_loop_made_wrong_is_repaired_and_delivered_as_it_was_checked(campaign, problem):
+    started = campaign({"rounds": [1.3], "ends": "directions_exhausted", "brings_in": problem})
     assert started.run().status == "success"
-    after = campaign.commands().split("claude -p The kernel in", 1)[1]
-    assert after.index("driver.py --stress") < after.index("publish")
-    kernel = subprocess.run(["git", "-C", started.workspace, "show", "HEAD:kernel.py"], capture_output=True)
-    assert kernel.stdout == b"repaired\n"
+    after = campaign.commands().split("claude -p Change the kernel", 1)[1]
+    assert after.index("prepare") < after.index("driver.py --stress") < after.index("publish")
+    task = Path((Path(started.agent.env["FAKE"]) / "published_from").read_text())
+    assert (task / "workspace/kernel.py").read_text() == "repaired\n"
+    # The agent can change what decides in its own directory.
+    assert not task.is_relative_to(started.agent.directory)
+
+
+def test_a_kernel_beyond_repair_is_not_delivered(campaign, tmp_path):
+    started = campaign({"rounds": [1.3], "ends": "directions_exhausted", "brings_in": "is_racy"})
+    (Path(started.agent.env["FAKE"]) / "is_beyond_repair").touch()
+    with pytest.raises(CampaignError, match="still wrong"):
+        started.run()
+    assert not (tmp_path / "results/kernels").exists()
+
+
+def test_a_check_that_could_not_run_starts_no_repair(campaign):
+    started = campaign({"rounds": [1.3], "ends": "directions_exhausted", "brings_in": "is_broken"})
+    with pytest.raises(CampaignError, match="stress testing failed"):
+        started.run()
+    assert "Change the kernel" not in campaign.commands()
 
 
 def test_a_schema_with_a_kernel_starts_from_that_kernel(campaign):
@@ -445,7 +462,7 @@ def test_a_changed_served_kernel_starts_the_work_over(campaign):
     changed["kernel"]["sources"][1]["content"] = "tiles = 2"
     campaign.schema.write_text(json.dumps(changed))
     campaign(session).run()
-    assert "prepare" in campaign.commands()
+    assert "loop forge_loop.sh" in campaign.commands()
 
 
 def finding(code, path=None):

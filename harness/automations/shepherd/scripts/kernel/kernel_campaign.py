@@ -1,8 +1,8 @@
 """Optimize one schema's kernel with the commands of harness/skills/forge-loop-campaign, then validate it.
 
 The agent and the code it writes run in the target's own sandbox, where they can read neither the model's key nor
-another target. The kernel is validated afterwards in a second one, see kernel_validator.py.
-The loop's records are files the agent could change: they only steer the campaign, and that validation decides.
+another target. What it leaves there it could have changed: that only steers the campaign. A kernel is checked in a second
+sandbox before and after the loop, delivered from there, and validated in a third one, see kernel_validator.py.
 """
 
 import hashlib
@@ -29,41 +29,27 @@ MIN_LOOP_HOURS = 0.5
 REVIEW_REPORTS = ("ablation.md", "finalize.md")
 # How long a loop may take to end its last round after its time limit.
 LOOP_GRACE_HOURS = 1
-ADAPT_HOURS = 3
-# What forge_task says of a starting kernel that is wrong on a Point.
-START_REFUSED = "does not pass the starting kernel"
-STRESS_FAILED = """\
-A call that `stress:` says differs from the call alone is a race: often a wait that does not cover a load, a fold that
-polls other workgroups, or scratch memory that two calls share. Find it by changing one wait or one option at a time.
-harness/skills/kernel-optimization-book/gemm/datapath.md § 4 and gemm/wait_free_fold.md have those that kernels here had.
-"""
-# A kernel often has the sizes or options of the schema it was written for in its code.
-ADAPT_START = (
-    """\
-Change the starting kernel in {starting_kernel} until these commands, run from here, both accept it:
+REPAIR_HOURS = 3
+# What forge_task says of a kernel that is wrong on a Point, and its driver of one that is wrong under stress.
+WRONG_ON_A_POINT = "does not pass the starting kernel"
+WRONG_UNDER_STRESS = "stress: FAIL"
+# Of a starting kernel, which often has the sizes or options of the schema it was written for in its code, and of what the
+# loop made of it.
+REPAIR_KERNEL = """\
+Change the kernel in {kernel} until these commands, run from here, both accept it:
 
 {prepare}
 {stress}
 
-The last lines of the first name the Points that failed. Delete {task} before each try. The kernel was written for other
-sizes or options of the same op: keep its structure, and change only what the present schema needs. It has to be correct
-on every Point, not fast. Do not change the schema, AKLR or forge_task. The book on kernels is
-harness/skills/kernel-optimization-book/SKILL.md.
+The last lines of the first name the Points that failed. Delete {task} before each try. The kernel may have been written
+for other sizes or options of the same op: keep its structure, and change only what the present schema needs. It has to be
+correct on every Point first, and then as fast as it was. Do not change the schema, AKLR or forge_task. The book on
+kernels is harness/skills/kernel-optimization-book/SKILL.md.
 
+A call that `stress:` says differs from the call alone is a race: often a wait that does not cover a load, a fold that
+polls other workgroups, or scratch memory that two calls share. Find it by changing one wait or one option at a time.
+harness/skills/kernel-optimization-book/gemm/datapath.md § 4 and gemm/wait_free_fold.md have those that kernels here had.
 """
-    + STRESS_FAILED
-)
-REPAIR_KERNEL = (
-    """\
-The kernel in {workspace} fails this command, run from here:
-
-{stress}
-
-Change the kernel until it passes, and keep it as fast as you can. Change nothing else, and do not commit.
-
-"""
-    + STRESS_FAILED
-)
 AGENT_OPTIONS = ("--model", MODEL, "--agent-timeout-sec", 2700)
 DELIVERED_FILE = re.compile(r"aklr/plugins/[\w/.-]+/impls/\w+/\w+/[0-9a-f]+\.json")
 WHY_THE_LOOP_ENDED = {
@@ -91,9 +77,9 @@ class KernelCampaign:
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": MODEL,
         }
         self.agent = Sandbox(WORK_DIRECTORY / target.id / "agent", {**gpus, **model})
+        self.checker = Sandbox(WORK_DIRECTORY / target.id / "checker", gpus)
         self.task = self.agent.directory / "run"
         self.workspace = self.task / "workspace"
-        self.starting_kernel = self.agent.directory / "starting_kernel"
         self.experiments = self.workspace / "forge_experiments"
         self.state_file = Path("checkpoints") / f"{target.id}.state.tar.gz"
 
@@ -129,40 +115,26 @@ class KernelCampaign:
         details = {"devices": self.devices, "reason": reason, "points": list(points)}
         return Result(target=self.target, outcome=outcome, goal_met=goal_met, details=details)
 
-    def _step(self, stage, command, hours=1.0, is_required=True):
-        """Run one command of the campaign in the agent's sandbox, logged under its stage."""
+    def _step(self, stage, command, hours=1.0, is_required=True, sandbox=None):
+        """Run one command of the campaign, in the agent's sandbox unless another is given, logged under its stage."""
         self.progress.stage(self.target.id, stage)
-        code, _ = self.agent.run(command, hours, log=self.logs / f"{stage.replace(' ', '_')}.log")
+        code, _ = (sandbox or self.agent).run(command, hours, log=self._log(stage))
         if code and is_required:
             raise CampaignError(f"{stage} ended with {code}")
         return code == 0
+
+    def _log(self, stage):
+        return self.logs / f"{stage.replace(' ', '_')}.log"
 
     # The skill's step 1.
 
     def _prepare(self, hours_used):
         self._step("checking the model", ["claude", "-p", "reply ok", "--model", MODEL], hours=0.1)
-        prepare = self._write_task(self._copy_start())
-        if self._step("preparing", prepare, is_required=False):
-            is_accepted = self._stress(is_required=False)
-        elif START_REFUSED in (self.logs / "preparing.log").read_text():
-            is_accepted = False
-        else:
-            raise CampaignError("preparing failed")
-        if not is_accepted:
-            start = self._adapt_start(prepare)
-            # A fresh clone, because the agent could have changed what decides.
-            self.agent.prepare()
-            self._step("preparing", self._write_task(start))
-            self._stress()
+        start = self._make_correct(self._copy_start())
+        # A fresh clone, because the agent could have changed it.
+        self.agent.prepare()
+        self._step("preparing", self._write_task(self.agent, start, self.task))
         self._save_state(hours_used)
-
-    @property
-    def _stress_command(self):
-        return ["python", self.workspace / "driver.py", "--stress"]
-
-    def _stress(self, is_required=True):
-        """Whether the kernel gives the same result with few compute units and beside a second call of its own."""
-        return self._step("stress testing", self._stress_command, hours=0.5, is_required=is_required)
 
     def _copy_start(self):
         """The files of the kernel to start from, by name. None of them where forge_task needs none."""
@@ -170,42 +142,98 @@ class KernelCampaign:
         if start is None:
             path = self.agent.clone / self.target.starting_kernel
             is_file = path.suffix == ".py"
-            files = self._read_kernel(path.parent, path.name) if is_file else self._read_kernel(path)
+            files = (
+                self._read_kernel(self.agent, path.parent, path.name)
+                if is_file
+                else self._read_kernel(self.agent, path)
+            )
             if not files:
                 raise CampaignError(f"there is no starting kernel at {self.target.starting_kernel}")
             return files
         return {source["path"]: source["content"] for source in start.kernel["sources"]}
 
-    def _read_kernel(self, directory, name="*.py"):
-        _, names = self.agent.run(["find", directory, "-maxdepth", 1, "-name", name, "-printf", "%f\n"])
-        return {name: self.agent.read(directory / name) for name in names.splitlines()}
+    def _read_kernel(self, sandbox, directory, name="*.py"):
+        """The files of the kernel in the directory, by name. A task's workspace has forge_task's driver beside them."""
+        find = [
+            "find",
+            directory,
+            "-maxdepth",
+            1,
+            "-name",
+            name,
+            "!",
+            "-name",
+            "driver.py",
+            "-printf",
+            "%f\n",
+        ]
+        _, names = sandbox.run(find)
+        return {name: sandbox.read(directory / name) for name in names.splitlines()}
 
-    def _write_task(self, start):
-        """Write the schema and the starting kernel. Returns the command that prepares the task from them."""
+    def _write_task(self, sandbox, kernel, task):
+        """Write the schema and the kernel. Returns the command that prepares the task from them and checks the kernel."""
         # Outside the clone, because its name no longer fits its content without the kernel or some of the Points.
-        schema = self.agent.directory / "schema" / self.schema_file.path
-        self.agent.write(schema, schema_text(self.schema))
-        options = ["--schema-file", schema, "--run-dir", self.task, "--kernel-backend", self.target.backend]
-        for name, text in start.items():
-            self.agent.write(self.starting_kernel / name, text)
-        if start:
-            options += ["--starting-kernel", self.starting_kernel]
+        schema = sandbox.directory / "schema" / self.schema_file.path
+        sandbox.write(schema, schema_text(self.schema))
+        options = ["--schema-file", schema, "--run-dir", task, "--kernel-backend", self.target.backend]
+        directory = sandbox.directory / "starting_kernel"
+        sandbox.run(["rm", "-rf", directory])
+        for name, text in kernel.items():
+            sandbox.write(directory / name, text)
+        if kernel:
+            options += ["--starting-kernel", directory]
         return ["python", "harness/scripts/forge_task", "prepare", *options]
 
-    def _adapt_start(self, prepare):
-        """Have the agent change the starting kernel until AKLR accepts it on the target's Points. Returns its files."""
-        prompt = ADAPT_START.format(
-            starting_kernel=self.starting_kernel,
-            task=self.task,
-            prepare=shlex.join(map(str, prepare)),
-            stress=shlex.join(map(str, self._stress_command)),
-        )
-        self._ask_agent("adapting the starting kernel", prompt)
-        return self._read_kernel(self.starting_kernel)
+    # The check of a kernel, before the loop and after it.
 
-    def _ask_agent(self, stage, prompt):
+    def _make_correct(self, kernel):
+        """The kernel, which the agent first repairs where it is wrong. The checker then holds the task it passed."""
+        if self._is_correct(kernel):
+            return kernel
+        # forge_task wrote the kernel itself where it was given none.
+        kernel = self._repair(kernel or self._read_kernel(self.checker, self.checked_task / "workspace"))
+        if not self._is_correct(kernel):
+            raise CampaignError("the kernel is still wrong after the agent's repair")
+        return kernel
+
+    def _is_correct(self, kernel):
+        """Whether the kernel is right on every Point, also with few compute units and beside a second call of its own.
+
+        `aklr validate` runs one call with the GPU to itself, so it would pass a race.
+        """
+        self.checker.prepare()
+        prepare = self._write_task(self.checker, kernel, self.checked_task)
+        return self._passes("checking the kernel", prepare, WRONG_ON_A_POINT) and self._passes(
+            "stress testing", stress_command(self.checked_task), WRONG_UNDER_STRESS
+        )
+
+    @property
+    def checked_task(self):
+        return self.checker.directory / "run"
+
+    def _passes(self, stage, command, refusal):
+        """Whether the checker's command succeeds. Raises CampaignError when it fails without the words of a refusal."""
+        log = self._log(stage)
+        length = log.stat().st_size if log.exists() else 0
+        if self._step(stage, command, is_required=False, sandbox=self.checker):
+            return True
+        if refusal.encode() in log.read_bytes()[length:]:
+            return False
+        raise CampaignError(f"{stage} failed")
+
+    def _repair(self, kernel):
+        task = self.agent.directory / "repair"
+        prepare = self._write_task(self.agent, kernel, task)
+        directory = self.agent.directory / "starting_kernel"
+        prompt = REPAIR_KERNEL.format(
+            kernel=directory,
+            task=task,
+            prepare=shlex.join(map(str, prepare)),
+            stress=shlex.join(map(str, stress_command(task))),
+        )
         agent = ["claude", "-p", prompt, "--model", MODEL, "--dangerously-skip-permissions"]
-        self._step(stage, agent, hours=ADAPT_HOURS)
+        self._step("repairing the kernel", agent, hours=REPAIR_HOURS)
+        return self._read_kernel(self.agent, directory)
 
     # Steps 2 to 4.
 
@@ -277,7 +305,7 @@ class KernelCampaign:
     # Steps 5 and 6.
 
     def _finalize(self):
-        """Review the kept change, stress it and return the kernel's file as (path, text)."""
+        """Review the kept change, check the kernel and return its file as (path, text)."""
         forge = ["python", "-m", "kernelforge.cli"]
         workspace = ["--workspace", self.workspace]
         # A loop that was cut off leaves an unfinished round, which the review refuses.
@@ -297,14 +325,8 @@ class KernelCampaign:
         self._step("reviewing", finalize, hours=2.5)
         for name in REVIEW_REPORTS:
             (self.logs / name).write_text(self.agent.read(self.experiments / name))
-        if not self._stress(is_required=False):
-            # A round of the loop brought the race in. The validation measures what is left of the speedup.
-            stress = shlex.join(map(str, self._stress_command))
-            self._ask_agent("repairing", REPAIR_KERNEL.format(workspace=self.workspace, stress=stress))
-            self._stress()
-            identity = ["-c", "user.name=AKLR shepherd", "-c", "user.email=shepherd@users.noreply.github.com"]
-            commit = ["git", "-C", self.workspace, *identity, "commit", "-qam", "repair a race"]
-            self._step("committing the repair", commit, hours=0.05)
+        # A round of the loop can have brought a race in. The validation measures what is left of the speedup.
+        self._make_correct(self._read_kernel(self.agent, self.workspace))
         if is_flydsl:
             self._distill(forge, workspace)
         return self._publish()
@@ -323,16 +345,15 @@ class KernelCampaign:
 
     def _publish(self):
         self.progress.stage(self.target.id, "publishing")
-        code, output = self.agent.run(
-            ["python", "harness/scripts/forge_task", "publish", self.task], hours=0.25
-        )
+        publish = ["python", "harness/scripts/forge_task", "publish", self.checked_task]
+        code, output = self.checker.run(publish, hours=0.25)
         published = re.search(r"^published: (\S+)$", output, re.MULTILINE)
         path = published[1] if published else ""
         expected_directory = self.schema_file.path.parents[2]
         is_expected = PurePosixPath(path).is_relative_to(expected_directory) and ".." not in path
         if code or not is_expected or not DELIVERED_FILE.fullmatch(path):
             raise CampaignError(f"forge_task publish ended with {code}: {output[-300:]}")
-        text = self.agent.read(self.agent.clone / path)
+        text = self.checker.read(self.checker.clone / path)
         if without_kernel(parse_json(text) or {}) != without_kernel(self.schema):
             raise CampaignError(f"{path} changes the schema beside its kernel")
         return path, text
@@ -420,6 +441,10 @@ class KernelCampaign:
             process = self.agent.start(["tar", "-xzf", "-", "-C", self.agent.directory], stdin=file)
             if process.wait():
                 raise CampaignError("the saved state could not be restored")
+
+
+def stress_command(task):
+    return ["python", task / "workspace/driver.py", "--stress"]
 
 
 def parse_json(text):
