@@ -31,11 +31,13 @@ sys.exit({{"success": 0, "failure": 1, "interrupted": 75, "stopped": 76}}[target
 """
 
 
-def plan_env(monkeypatch, tmp_path, targets, issue="12", deliver="false"):
+def plan_env(monkeypatch, tmp_path, targets, issue="12", deliver="false", request="comment-77", context=""):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("ISSUE", issue)
     monkeypatch.setenv("TARGETS", targets if isinstance(targets, str) else json.dumps(targets))
     monkeypatch.setenv("DELIVER", deliver)
+    monkeypatch.setenv("REQUEST", request)
+    monkeypatch.setenv("AW_CONTEXT", context)
     monkeypatch.setenv("GITHUB_SHA", HEAD)
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
 
@@ -48,6 +50,7 @@ def run_env(monkeypatch, tmp_path, group_targets, attempt, expected_concurrent):
     monkeypatch.setattr(kernel_worker, "TARGET_COMMAND", [sys.executable, str(fake_worker)])
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("GROUP_TARGETS", json.dumps(group_targets))
+    monkeypatch.setenv("REQUEST", "comment-77")
     monkeypatch.setenv("GITHUB_RUN_ID", "456")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", str(attempt))
     for name in ("ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"):
@@ -72,7 +75,7 @@ def test_plan_splits_targets_in_order_into_eight_device_groups(monkeypatch, tmp_
         {"id": "moe", "ranks": 4, "outcome": "stopped"},
         {"id": "norm"},
     ]
-    plan_env(monkeypatch, tmp_path, targets, deliver="true")
+    plan_env(monkeypatch, tmp_path, targets, deliver="true", context='{"run_id": "455", "repo": "o/r"}')
 
     assert kernel_worker.main(["plan"]) == 0
 
@@ -85,11 +88,13 @@ def test_plan_splits_targets_in_order_into_eight_device_groups(monkeypatch, tmp_
         {"id": "norm", "ranks": 1, "outcome": "success", "devices": [4]},
     ]
     output = (tmp_path / "output").read_text()
-    assert output.startswith("matrix=") and output.endswith("\n")
-    assert json.loads(output.removeprefix("matrix=")) == {
+    assert output.startswith("request=comment-77\nmatrix=") and output.endswith("\n")
+    assert json.loads(output.removeprefix("request=comment-77\nmatrix=")) == {
         "include": [{"group": 0, "targets": group_0}, {"group": 1, "targets": group_1}]
     }
     assert json.loads((tmp_path / "plan.json").read_text()) == {
+        "request": "comment-77",
+        "planned_by": "455",
         "issue": "12",
         "targets": [dict(target, group=0) for target in group_0]
         + [dict(target, group=1) for target in group_1],
@@ -133,6 +138,26 @@ def test_plan_rejects_inputs_outside_the_interface(monkeypatch, tmp_path, target
     assert not (tmp_path / "output").exists()
 
 
+@pytest.mark.parametrize(
+    "changes, error",
+    [
+        ({"request": ""}, "REQUEST"),
+        ({"request": "77"}, "REQUEST"),
+        ({"request": "comment-77\nmatrix={}"}, "REQUEST"),
+        ({"context": "not json"}, "AW_CONTEXT"),
+        ({"context": "[]"}, "AW_CONTEXT"),
+        ({"context": '{"repo": "o/r"}'}, "AW_CONTEXT"),
+    ],
+)
+def test_plan_rejects_a_request_or_caller_it_cannot_identify(monkeypatch, tmp_path, changes, error):
+    plan_env(monkeypatch, tmp_path, [{"id": "gemm"}], **changes)
+
+    with pytest.raises(ValueError, match=error):
+        kernel_worker.main(["plan"])
+
+    assert not (tmp_path / "output").exists()
+
+
 def test_plan_rejects_a_head_that_is_not_a_commit_sha(monkeypatch, tmp_path):
     plan_env(monkeypatch, tmp_path, [{"id": "gemm"}])
     monkeypatch.setenv("GITHUB_SHA", "main")
@@ -171,6 +196,7 @@ def test_run_starts_every_target_at_once_on_its_devices_and_fails_after_all_fini
             "id": "gemm-a",
             "ranks": 2,
             "outcome": "success",
+            "request": "comment-77",
             "run_id": "456",
             "attempt": 1,
             "devices": [0, 1],
@@ -179,6 +205,7 @@ def test_run_starts_every_target_at_once_on_its_devices_and_fails_after_all_fini
             "id": "gemm-b",
             "ranks": 1,
             "outcome": "failure",
+            "request": "comment-77",
             "run_id": "456",
             "attempt": 1,
             "devices": [2],
@@ -187,6 +214,7 @@ def test_run_starts_every_target_at_once_on_its_devices_and_fails_after_all_fini
             "id": "moe",
             "ranks": 1,
             "outcome": "interrupted",
+            "request": "comment-77",
             "run_id": "456",
             "attempt": 1,
             "devices": [3],
@@ -195,6 +223,7 @@ def test_run_starts_every_target_at_once_on_its_devices_and_fails_after_all_fini
             "id": "norm",
             "ranks": 1,
             "outcome": "stopped",
+            "request": "comment-77",
             "run_id": "456",
             "attempt": 1,
             "devices": [4],
@@ -315,7 +344,9 @@ def test_a_rerun_skips_targets_an_earlier_attempt_finished_and_leaves_their_resu
     for target in group_targets:
         outcome = target["outcome"]
         write_artifact_result(
-            tmp_path, "kernel-456-1-0", dict(target, run_id="456", attempt=1, outcome=outcome)
+            tmp_path,
+            "kernel-456-1-0",
+            dict(target, request="comment-77", run_id="456", attempt=1, outcome=outcome),
         )
 
     assert kernel_worker.main(["run"]) == 1
@@ -326,6 +357,7 @@ def test_a_rerun_skips_targets_an_earlier_attempt_finished_and_leaves_their_resu
             "id": "gemm-b",
             "ranks": 1,
             "outcome": "failure",
+            "request": "comment-77",
             "run_id": "456",
             "attempt": 3,
             "devices": [2],
@@ -334,6 +366,7 @@ def test_a_rerun_skips_targets_an_earlier_attempt_finished_and_leaves_their_resu
             "id": "moe",
             "ranks": 1,
             "outcome": "interrupted",
+            "request": "comment-77",
             "run_id": "456",
             "attempt": 3,
             "devices": [3],
@@ -350,7 +383,7 @@ def test_a_rerun_runs_again_targets_whose_earlier_results_do_not_match_this_run(
         {"id": "topk", "ranks": 1, "outcome": "success", "devices": [5]},
     ]
     started = run_env(monkeypatch, tmp_path, group_targets, attempt=2, expected_concurrent=5)
-    finished = {"outcome": "success", "run_id": "456", "attempt": 1}
+    finished = {"outcome": "success", "request": "comment-77", "run_id": "456", "attempt": 1}
     write_artifact_result(tmp_path, "kernel-999-1-0", {**group_targets[0], **finished, "run_id": "999"})
     write_artifact_result(tmp_path, "kernel-456-1-0", {**group_targets[1], **finished, "devices": [1, 3]})
     write_artifact_result(tmp_path, "kernel-456-1-0", {**group_targets[2], **finished}, text="not json")

@@ -2,7 +2,7 @@
 
 `summary` reads the downloaded `plan-<run_id>-<attempt>/plan.json` and
 `kernel-<run_id>-<attempt>-<group>/<id>.json` artifacts, checks that every result belongs to this
-run, an attempt no later than the current one, and its planned group and devices, and takes each
+run and its request, an attempt no later than the current one, and its planned group and devices, and takes each
 target's result from the latest attempt that uploaded one. It writes report.md and the step summary
 and appends issue, deliver, complete and status to GITHUB_OUTPUT. Evidence that does not check out
 gives status=rejected and exit code 1.
@@ -15,11 +15,18 @@ import re
 import sys
 from pathlib import Path
 
-from kernel_worker import FINISHED_OUTCOMES, GROUP_TARGET_KEYS, OUTCOMES, check_devices, checked_targets
+from kernel_worker import (
+    FINISHED_OUTCOMES,
+    GROUP_TARGET_KEYS,
+    OUTCOMES,
+    check_devices,
+    checked_request,
+    checked_targets,
+)
 
-PLAN_FIELDS = {"issue", "targets", "deliver", "head"}
+PLAN_FIELDS = {"request", "planned_by", "issue", "targets", "deliver", "head"}
 TARGET_FIELDS = GROUP_TARGET_KEYS | {"group"}
-RESULT_FIELDS = {"id", "ranks", "outcome", "run_id", "attempt", "devices"}
+RESULT_FIELDS = {"id", "ranks", "outcome", "request", "run_id", "attempt", "devices"}
 NEXT_STEP = {
     "success": "done",
     "stopped": "stopped on purpose, not retried",
@@ -29,6 +36,7 @@ NEXT_STEP = {
 }
 MISSING = {"outcome": "missing", "attempt": "-"}
 TITLE = "# Kernel campaign report (simulation)"
+PLANNED_BY = re.compile(r"|[1-9][0-9]*")
 ISSUE = re.compile(r"|[1-9][0-9]{0,9}")
 PLAN = re.compile(r"plan-([1-9][0-9]*)-([1-9][0-9]*)")
 KERNEL = re.compile(r"kernel-([1-9][0-9]*)-([1-9][0-9]*)-(0|[1-9][0-9]*)")
@@ -88,9 +96,14 @@ def check_plan(plan, head):
         isinstance(plan["issue"], str) and ISSUE.fullmatch(plan["issue"]),
         "plan issue is not empty or a number",
     )
+    require(
+        isinstance(plan["planned_by"], str) and PLANNED_BY.fullmatch(plan["planned_by"]),
+        "plan planned_by is not empty or a run id",
+    )
     require(type(plan["deliver"]) is bool, "plan deliver is not a boolean")
     require(plan["head"] == head, f"plan head is not this run's commit {head}")
     try:
+        checked_request(plan["request"])
         targets = checked_targets(plan["targets"], TARGET_FIELDS, {})
         check_devices(targets)
     except ValueError as error:
@@ -115,6 +128,7 @@ def latest_results(kernels, plan, run_id):
             expected = {
                 "id": target["id"],
                 "ranks": target["ranks"],
+                "request": plan["request"],
                 "run_id": run_id,
                 "attempt": attempt,
                 "devices": target["devices"],
@@ -144,6 +158,8 @@ def render(plan, rows, run_id, run_attempt, status, complete, deliver):
         "Simulation only: a test worker stood in for each kernel job on a real GPU runner. "
         "No kernel was validated.",
         "",
+        f"- Request: {plan['request']}",
+        f"- Planned by run: {plan['planned_by'] or 'none, dispatched directly'}",
         f"- Head: `{plan['head']}`",
         f"- Run: {run_id}, attempt {run_attempt}",
         f"- Issue: {issue}",

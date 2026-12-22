@@ -7,7 +7,7 @@ name: kernel-campaign
 # wakes the shepherd when the run completes.
 
 run-name: >-
-  ${{ inputs.targets && format('Kernel campaign #{0}', inputs.issue || '0') || format('campaign #{0} {1}', inputs.issue, fromJSON(inputs.payload).targets[0]) }}
+  ${{ inputs.targets && format('Kernel campaign #{0} ({1})', inputs.issue || '0', inputs.request || format('run-{0}', github.run_id)) || format('campaign #{0} {1}', inputs.issue, fromJSON(inputs.payload).targets[0]) }}
 
 on:
   workflow_dispatch:
@@ -38,6 +38,12 @@ on:
         description: Authorize a draft PR containing the simulation report on full success
         type: string
         default: 'false'
+      request:
+        description: The request this campaign serves, comment-<id> or run-<id> (empty for a request of its own)
+        type: string
+      aw_context:
+        description: The calling run, filled in by gh-aw when the Orchestrator dispatches
+        type: string
 
 permissions: {}
 
@@ -145,9 +151,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
       issues: read
     outputs:
+      request: ${{ steps.plan.outputs.request }}
       matrix: ${{ steps.plan.outputs.matrix }}
       image: ${{ steps.plan.outputs.image }}
     steps:
@@ -159,6 +167,8 @@ jobs:
           ISSUE: ${{ inputs.issue }}
           TARGETS: ${{ inputs.targets }}
           DELIVER: ${{ inputs.deliver }}
+          REQUEST: ${{ inputs.request || format('run-{0}', github.run_id) }}
+          AW_CONTEXT: ${{ inputs.aw_context }}
         run: |
           python3 "$SCRIPTS/kernel_worker.py" plan
           image=$(jq -er '.aiter_image | select(test("^[a-zA-Z0-9./_:-]+@sha256:[0-9a-f]{64}$"))' stack.json)
@@ -172,6 +182,9 @@ jobs:
               const {data} = await github.rest.issues.get({...context.repo, issue_number: Number(plan.issue)})
               if (data.state !== 'open') core.setFailed('Request closed')
             }
+            const {campaignsOf} = require('./harness/automations/shepherd/scripts/kernel-campaigns.cjs')
+            const earlier = (await campaignsOf(plan.request, {github, context})).find(run => run.id < context.runId)
+            if (earlier) core.setFailed(`Request ${plan.request} already has campaign ${earlier.html_url}`)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: plan-${{ github.run_id }}-${{ github.run_attempt }}
@@ -203,6 +216,7 @@ jobs:
       - name: Run the test Worker on disjoint devices
         env:
           GROUP_TARGETS: ${{ toJSON(matrix.targets) }}
+          REQUEST: ${{ needs.plan.outputs.request }}
         run: python3 "$SCRIPTS/kernel_worker.py" run
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -213,12 +227,14 @@ jobs:
 
   report:
     needs: [plan, worker]
-    if: "!cancelled() && needs.plan.result == 'success'"
+    # A paused or cancelled run reports too: what finished before it stopped is kept.
+    if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
+      issue: ${{ steps.summary.outputs.issue }}
       deliver: ${{ steps.summary.outputs.deliver }}
       artifact: report-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -238,6 +254,30 @@ jobs:
           if-no-files-found: error
       - if: steps.summary.outputs.complete != 'true'
         run: exit 1
+
+  # Artifacts expire and the dashboard shows a week; the thread keeps each campaign's conclusion.
+  record:
+    needs: report
+    if: always() && needs.report.outputs.issue != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ needs.report.outputs.artifact }}
+          path: evidence
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          ISSUE: ${{ needs.report.outputs.issue }}
+        with:
+          script: await require('./harness/automations/shepherd/scripts/kernel-record.cjs')({github, context})
 
   deliver:
     needs: [report, worker]

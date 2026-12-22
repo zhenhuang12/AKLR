@@ -9,6 +9,7 @@ from pathlib import Path
 NODE_DEVICES = 8
 MAX_TARGETS = 64
 TARGET_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+REQUEST = re.compile(r"(?:comment|run)-[1-9][0-9]{0,18}")
 OUTCOMES = ("success", "failure", "interrupted", "stopped")
 PLAN_TARGET_KEYS = {"id", "ranks", "outcome"}
 PLAN_TARGET_DEFAULTS = {"ranks": 1, "outcome": "success"}
@@ -56,6 +57,23 @@ def checked_targets(targets, keys, defaults):
     return checked
 
 
+def checked_request(request):
+    if not isinstance(request, str) or not REQUEST.fullmatch(request):
+        raise ValueError(f"REQUEST must be comment-<id> or run-<id>: {request!r}")
+    return request
+
+
+def planning_run():
+    """The Orchestrator run in the context gh-aw passes; empty when a person dispatched the campaign."""
+    if not os.environ["AW_CONTEXT"]:
+        return ""
+    context = load_json_env("AW_CONTEXT")
+    run_id = context.get("run_id") if isinstance(context, dict) else None
+    if not isinstance(run_id, str) or not re.fullmatch(r"[1-9][0-9]*", run_id):
+        raise ValueError(f"AW_CONTEXT must name the calling run: {context!r}")
+    return run_id
+
+
 def split_into_groups(targets):
     groups = [[]]
     used_devices = 0
@@ -77,16 +95,26 @@ def plan():
     deliver = os.environ["DELIVER"]
     if deliver not in ("true", "false"):
         raise ValueError(f"DELIVER must be 'true' or 'false': {deliver!r}")
+    request = checked_request(os.environ["REQUEST"])
+    planned_by = planning_run()
     head = os.environ["GITHUB_SHA"]
     if not re.fullmatch(r"[0-9a-f]{40}", head):
         raise ValueError(f"GITHUB_SHA must be a full commit SHA: {head!r}")
 
     groups = split_into_groups(targets)
     plan_targets = [dict(target, group=index) for index, group in enumerate(groups) for target in group]
-    checked_plan = {"issue": issue, "targets": plan_targets, "deliver": deliver == "true", "head": head}
+    checked_plan = {
+        "request": request,
+        "planned_by": planned_by,
+        "issue": issue,
+        "targets": plan_targets,
+        "deliver": deliver == "true",
+        "head": head,
+    }
     Path("plan.json").write_text(json.dumps(checked_plan, indent=2) + "\n")
     matrix = {"include": [{"group": index, "targets": group} for index, group in enumerate(groups)]}
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        output.write(f"request={request}\n")
         output.write(f"matrix={json.dumps(matrix, separators=(',', ':'))}\n")
     return 0
 
@@ -112,7 +140,7 @@ def check_devices(targets):
             used_devices.add((group, device))
 
 
-def finished_in_earlier_attempt(target, run_id, attempt):
+def finished_in_earlier_attempt(target, request, run_id, attempt):
     for path in sorted(Path("artifacts").glob(f"kernel-{run_id}-*-*/{target['id']}.json")):
         artifact = re.fullmatch(rf"kernel-{run_id}-([1-9][0-9]*)-[0-9]+", path.parent.name)
         if not artifact or int(artifact[1]) >= attempt:
@@ -123,7 +151,10 @@ def finished_in_earlier_attempt(target, run_id, attempt):
             continue
         if not isinstance(result, dict) or result.get("outcome") not in FINISHED_OUTCOMES:
             continue
-        if result == dict(target, outcome=result["outcome"], run_id=run_id, attempt=int(artifact[1])):
+        expected = dict(
+            target, outcome=result["outcome"], request=request, run_id=run_id, attempt=int(artifact[1])
+        )
+        if result == expected:
             return True
     return False
 
@@ -131,6 +162,7 @@ def finished_in_earlier_attempt(target, run_id, attempt):
 def run():
     targets = checked_targets(load_json_env("GROUP_TARGETS"), GROUP_TARGET_KEYS, {})
     check_devices(targets)
+    request = checked_request(os.environ["REQUEST"])
     run_id = os.environ["GITHUB_RUN_ID"]
     if not re.fullmatch(r"[1-9][0-9]*", run_id):
         raise ValueError(f"GITHUB_RUN_ID must be a run id: {run_id!r}")
@@ -147,7 +179,7 @@ def run():
     for name in ("CUDA_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"):
         if name in os.environ:
             raise ValueError(f"{name} would conflict with the HIP_VISIBLE_DEVICES each target is given")
-    finished = [target for target in targets if finished_in_earlier_attempt(target, run_id, attempt)]
+    finished = [target for target in targets if finished_in_earlier_attempt(target, request, run_id, attempt)]
     for target in finished:
         print(
             f"{target['id']}: finished in an earlier attempt, its result stays in that attempt's artifact",
@@ -167,7 +199,7 @@ def run():
     outcomes = []
     for target, process in zip(targets, processes):
         outcome = EXIT_OUTCOMES.get(process.wait(), "failure")
-        result = dict(target, outcome=outcome, run_id=run_id, attempt=attempt)
+        result = dict(target, outcome=outcome, request=request, run_id=run_id, attempt=attempt)
         (results / f"{target['id']}.json").write_text(json.dumps(result, indent=2) + "\n")
         print(f"{target['id']}: {outcome}", flush=True)
         outcomes.append(outcome)

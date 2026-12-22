@@ -2,6 +2,8 @@
 // workflow runs in. Run it only from the trusted main checkout.
 // An accepted command carries a +1 reaction from github-actions[bot]; those reactions are the
 // trusted command history that tells a paused run from a cancelled one.
+const {parseTitle} = require('./kernel-campaigns.cjs');
+
 const CAMPAIGN_WORKFLOW = '.github/workflows/kernel-campaign.yml';
 const BOT = 'github-actions[bot]';
 const COMMAND = /^\/kernel (pause|resume|cancel|retry) ([1-9][0-9]{0,15})$/;
@@ -64,7 +66,7 @@ module.exports = async ({github, context, core}) => {
   if (!run || workflow.path !== CAMPAIGN_WORKFLOW || run.workflow_id !== workflow.id ||
       run.event !== 'workflow_dispatch' || run.head_branch !== 'main' ||
       run.repository?.full_name !== repository || run.head_repository?.full_name !== repository ||
-      run.display_title !== `Kernel campaign #${issue.number}`) {
+      parseTitle(run.display_title)?.issue !== issue.number) {
     return finish('rejected', `run ${runId} is not a main-branch kernel campaign for this issue.`, named);
   }
 

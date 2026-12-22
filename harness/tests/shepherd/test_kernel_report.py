@@ -7,6 +7,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "automations/shepherd/scripts/kernel_report.py"
 RUN_ID = "1234"
+REQUEST = "comment-77"
 HEAD = "a" * 40
 
 
@@ -21,7 +22,14 @@ def write_json(path, value):
 
 
 def write_plan(artifacts, targets, issue="7", deliver=False, attempt=1, head=HEAD):
-    plan = {"issue": issue, "targets": targets, "deliver": deliver, "head": head}
+    plan = {
+        "request": REQUEST,
+        "planned_by": "1200",
+        "issue": issue,
+        "targets": targets,
+        "deliver": deliver,
+        "head": head,
+    }
     write_json(artifacts / f"plan-{RUN_ID}-{attempt}/plan.json", plan)
 
 
@@ -30,6 +38,7 @@ def write_result(artifacts, uploaded_attempt, planned, outcome="success", **chan
         "id": planned["id"],
         "ranks": planned["ranks"],
         "outcome": outcome,
+        "request": REQUEST,
         "run_id": RUN_ID,
         "attempt": uploaded_attempt,
         "devices": planned["devices"],
@@ -79,6 +88,8 @@ def test_all_successful_authorized_plan_is_delivered(tmp_path):
         "Simulation only: a test worker stood in for each kernel job on a real GPU runner. "
         "No kernel was validated.\n"
         "\n"
+        "- Request: comment-77\n"
+        "- Planned by run: 1200\n"
         f"- Head: `{HEAD}`\n"
         f"- Run: {RUN_ID}, attempt 1\n"
         "- Issue: #7\n"
@@ -194,6 +205,9 @@ REJECTED = {
     ),
     "result for an unplanned target": lambda artifacts: write_result(artifacts, 1, target("extra", group=1)),
     "result from another run id": lambda artifacts: write_result(artifacts, 1, NORM, run_id="999"),
+    "result for another request": lambda artifacts: write_result(artifacts, 1, NORM, request="comment-78"),
+    "plan without a valid request": lambda artifacts: change_plan(artifacts, request="77"),
+    "plan from an unidentified run": lambda artifacts: change_plan(artifacts, planned_by="main"),
     "run id as a number": lambda artifacts: write_result(artifacts, 1, NORM, run_id=int(RUN_ID)),
     "attempt as a string": lambda artifacts: write_result(artifacts, 1, NORM, attempt="1"),
     "result on other devices": lambda artifacts: write_result(artifacts, 1, NORM, devices=[1]),

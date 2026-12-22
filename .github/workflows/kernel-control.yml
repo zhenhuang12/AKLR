@@ -28,8 +28,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: harness/automations/shepherd/scripts/kernel-control.cjs
-          sparse-checkout-cone-mode: false
+          sparse-checkout: harness/automations/shepherd/scripts
       - name: Apply the command
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
