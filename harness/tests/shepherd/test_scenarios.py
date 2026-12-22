@@ -57,21 +57,27 @@ def test_a_worker_takes_the_common_inputs_and_uses_the_common_steps(name):
     # runs/command.py finds the job by its key, which is its name on GitHub unless it has another.
     assert "name" not in worker["jobs"]["finish"]
     used = {step.get("uses") for job in worker["jobs"].values() for step in job.get("steps", [])}
-    assert {
-        f"./harness/automations/shepherd/actions/{action}" for action in ("plan", "run", "finish")
-    } <= used
+    assert {f"./harness/automations/shepherd/actions/{action}" for action in ("plan", "finish")} <= used
+    *_, files, script, results = [
+        step for step in worker["jobs"]["worker"]["steps"] if step.get("with", {}).get("name") != "traces"
+    ]
+    assert files["with"] == {"name": "worker-files"}
+    assert "common/progress/publisher.cjs" in script["with"]["script"]
+    assert {"COMMAND", "GROUP", "MINUTES"} <= set(script["env"])
+    assert results["if"] == "always()" and results["with"]["path"] == "results/"
     assert "!endsWith(github.actor, '[bot]')" in worker["jobs"].get("deliver", {}).get(
         "if", "!endsWith(github.actor, '[bot]')"
     )
 
 
 @pytest.mark.parametrize("name", WORKERS)
-def test_a_step_in_a_container_needs_no_bash_of_its_shell(name):
-    # GitHub runs it with sh there, unless the step names a shell.
+def test_a_step_in_a_container_needs_neither_bash_nor_a_local_action(name):
+    # GitHub runs it with sh there, unless the step names a shell. The runner's host has no checkout to find an action in.
     worker = yaml.safe_load((SHEPHERD / f"workflows/{name}.yml").read_text())
     for job in worker["jobs"].values():
         for step in job.get("steps", []) if "container" in job else []:
             assert step.get("run", "bash ").startswith("bash "), step
+            assert not step.get("uses", "").startswith("./"), step
 
 
 def test_the_common_code_names_no_scenario():

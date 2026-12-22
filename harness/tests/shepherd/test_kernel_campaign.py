@@ -24,7 +24,9 @@ from pathlib import Path
 fake, arguments = Path(os.environ["FAKE"]), sys.argv[1:]
 with open(fake / "commands", "a") as log:
     log.write(" ".join(Path(argument).name for argument in arguments[:4]) + "\n")
-if "prepare" in arguments:
+if "prepare" in arguments and (fake / "refuses_start").exists():
+    sys.exit("AKLR does not pass the starting kernel on every workload")
+elif "prepare" in arguments:
     run = Path(arguments[arguments.index("--run-dir") + 1])
     schema = Path(arguments[arguments.index("--schema-file") + 1])
     (fake / "prepared").write_text(str(schema) + "\n" + schema.read_text())
@@ -113,7 +115,10 @@ def campaign(monkeypatch, tmp_path):
     fake.mkdir()
     (fake / "python").write_text(FAKE_PYTHON.format(python=sys.executable))
     (fake / "python").chmod(0o755)
-    (fake / "claude").write_text('#!/bin/sh\necho "claude $*" >> "$FAKE/commands"\n')
+    (fake / "claude").write_text(
+        '#!/bin/sh\necho "claude $*" | head -1 >> "$FAKE/commands"\n'
+        'case "$*" in *"starting kernel"*) rm -f "$FAKE/refuses_start" ;; esac\n'
+    )
     (fake / "claude").chmod(0o755)
     monkeypatch.setenv("PATH", str(fake), prepend=":")
     monkeypatch.setenv("FAKE", str(fake))
@@ -365,6 +370,16 @@ def test_a_path_outside_the_schemas_folder_is_not_published(campaign):
     session = {"rounds": [1.3], "ends": "directions_exhausted"}
     with pytest.raises(CampaignError, match="publish"):
         campaign(session, path="aklr/plugins/aiter/other/impls/flydsl/gemm/1b.json").run()
+
+
+def test_a_starting_kernel_of_other_sizes_is_adapted_first(campaign):
+    campaign.schema.write_text(json.dumps(SERVED))
+    started = campaign({"rounds": [], "ends": "directions_exhausted"})
+    (Path(started.agent.env["FAKE"]) / "refuses_start").touch()
+    assert started.run().outcome == "stopped"
+    prepare = "forge_task prepare --schema-file 0a.json\n"
+    before, after = campaign.commands().split(prepare)[1:]
+    assert "claude -p" in before and "loop" in after
 
 
 def test_a_schema_with_a_kernel_starts_from_that_kernel(campaign):

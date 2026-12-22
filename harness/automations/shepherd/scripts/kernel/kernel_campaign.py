@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import time
 from dataclasses import asdict
 from pathlib import Path, PurePosixPath
@@ -28,6 +29,18 @@ MIN_LOOP_HOURS = 0.5
 REVIEW_REPORTS = ("ablation.md", "finalize.md")
 # How long a loop may take to end its last round after its time limit.
 LOOP_GRACE_HOURS = 1
+ADAPT_HOURS = 3
+# A kernel often has the sizes or options of the schema it was written for in its code.
+ADAPT_START = """\
+Change the starting kernel in {starting_kernel} until this command, run from here, accepts it:
+
+{prepare}
+
+Its last lines name the Points that failed. Delete {task} before each try. The kernel was written for other sizes or
+options of the same op: keep its structure, and change only what the present schema needs. It has to be correct on every
+Point, not fast. Do not change the schema, AKLR or forge_task. The book on kernels is
+harness/skills/kernel-optimization-book/SKILL.md.
+"""
 AGENT_OPTIONS = ("--model", MODEL, "--agent-timeout-sec", 2700)
 DELIVERED_FILE = re.compile(r"aklr/plugins/[\w/.-]+/impls/\w+/\w+/[0-9a-f]+\.json")
 WHY_THE_LOOP_ENDED = {
@@ -116,7 +129,21 @@ class KernelCampaign:
                 self.agent.write(starting_kernel / source["path"], source["content"])
             options += ["--starting-kernel", starting_kernel]
         self._step("checking the model", ["claude", "-p", "reply ok", "--model", MODEL], hours=0.1)
-        self._step("preparing", ["python", "harness/scripts/forge_task", "prepare", *options])
+        prepare = ["python", "harness/scripts/forge_task", "prepare", *options]
+        has_start = "--starting-kernel" in options
+        if self._step("preparing", prepare, is_required=not has_start):
+            return
+        self._adapt_start(options[-1], prepare)
+        self._step("preparing", prepare)
+
+    def _adapt_start(self, starting_kernel, prepare):
+        """Have the agent change the starting kernel until AKLR accepts it on the target's Points."""
+        prompt = ADAPT_START.format(
+            starting_kernel=starting_kernel, task=self.task, prepare=shlex.join(map(str, prepare))
+        )
+        agent = ["claude", "-p", prompt, "--model", MODEL, "--dangerously-skip-permissions"]
+        self._step("adapting the starting kernel", agent, hours=ADAPT_HOURS)
+        self.agent.run(["rm", "-rf", self.task])
 
     # Steps 2 to 4.
 
