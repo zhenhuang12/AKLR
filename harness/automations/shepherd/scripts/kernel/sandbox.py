@@ -12,8 +12,9 @@ from kernel.schema_file import CODE, ROOT
 HOUR = 3600
 # Written by install_tools.sh.
 TOOLS = Path("/tmp/aklr-kernel-tools")
-# Not /run and /var, which hold a pod's credentials, and of the checkout not the results.
-SYSTEM = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/proc", "/sys")
+# Not /run and /var, which hold a pod's credentials, and of the checkout not the results. The image has the sources of
+# SGLang in /sgl-workspace.
+SYSTEM = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/proc", "/sys", "/sgl-workspace")
 READABLE = [*SYSTEM, TOOLS, ROOT / "aklr", ROOT / "harness"]
 LAUNCHER = Path(__file__).with_name("landlock.py")
 # Variables of the job that the agent and the kernels must not see.

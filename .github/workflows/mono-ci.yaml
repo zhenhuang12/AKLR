@@ -16,7 +16,8 @@ jobs:
       SHEPHERD_REQUEST: run-${{ github.run_id }}
       GROUP_TARGETS: >-
         [{"id":"a","measure":["aklr/plugins/sglang/speculative/dspark/impls/hip/dspark_simulated_step/5b14a7497b18d043.json",
-        "aklr/plugins/sglang/speculative/dspark/impls/hip/dspark_relay_gather/4238a740f9cb5991.json"],"hours":1}]
+        "aklr/plugins/sglang/speculative/dspark/impls/hip/dspark_relay_gather/4238a740f9cb5991.json"],"hours":1},
+        {"id":"b","measure":["aklr/plugins/aiter/provider/gemm/impls/flydsl/gemm_n7168_k768/f4fe9270bb510ecd.json"],"hours":1}]
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
@@ -39,11 +40,16 @@ jobs:
         run: bash "$SCRIPTS/install_tools.sh"
       - name: Claude Code in the sandbox
         if: always() && steps.install.outcome == 'success'
-        run: python3 probe/check_sandbox.py claude gpu
+        run: python3 probe/check_sandbox.py claude baselines
       - name: Measure two kernels
         if: always() && steps.install.outcome == 'success'
         env: {SHEPHERD_RESULTS: results}
         run: |
-          code=0; python3 "$SCRIPTS/kernel_worker.py" || code=$?
-          for log in results/logs/a/*; do echo "== $log"; tail -c 6000 "$log"; done
-          find results -type f; cat results/a.json; exit $code
+          rm -rf results; code=0; python3 "$SCRIPTS/kernel_worker.py" || code=$?
+          for log in results/logs/*/*; do echo "== $log"; tail -c 6000 "$log"; done
+          find results -type f; jq -c '[.target.id,.outcome,.details.reason,.details.rejections,.details.devices]' results/*.json; exit $code
+      - name: A campaign without a model
+        if: always() && steps.install.outcome == 'success'
+        timeout-minutes: 40
+        env: {SHEPHERD_RESULTS: results, SHEPHERD_EARLIER_CHECKPOINTS: earlier/checkpoints}
+        run: python3 probe/check_sandbox.py campaign

@@ -73,10 +73,50 @@ def gpu(box):
 
 def claude(box):
     """Claude Code with a stand-in for the model that asks for one Bash command and one Write."""
-    seen = []
     target = box.clone / "by_claude"
+    url, seen = start_model(target)
+    box.env |= {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": "none"}
+    code, out = sh(box, "claude --version; timeout 120 claude -p 'go' --model claude-opus-5-5 --dangerously-skip-permissions < /dev/null", 0.05)
+    check("claude ends", code == 0, out)
+    for result in seen:
+        check("a tool of claude", not result.get("is_error"), json.dumps(result["content"]))
+    check("claude's files", box.read(box.clone / "from_bash") == "42\n" and box.read(target) == "hello")
+
+def baselines(box):
+    code, out = sh(box, "python -c 'import sglang, aiter, kernelforge, aklr; print(sglang.__file__, aiter.__file__, kernelforge.__file__, aklr.__file__)'")
+    check("imports", code == 0, out)
+
+def campaign(_):
+    """prepare, the stress test, a short loop whose model only says "done", and saving and restoring the state."""
+    from kernel import kernel_campaign
+    from kernel.kernel_scenario import KernelTarget
+    kernel_campaign.LOOP_GRACE_HOURS = 0.02
+    url, _ = start_model(None)
+    schema = "aklr/plugins/aiter/provider/gemm/impls/flydsl/gemm_n7168_k768/f4fe9270bb510ecd.json"
+    c = kernel_campaign.KernelCampaign(KernelTarget(id="loop", schema=schema, hours=1), [2], url)
+    c.logs.mkdir(parents=True, exist_ok=True)
+    c.agent.prepare()
+    def attempt(name, action):
+        try:
+            action(); check(name, True)
+        except Exception as error:
+            check(name, False, error)
+    attempt("prepare", c._prepare)
+    attempt("driver.py --stress", lambda: c._step("stress testing", ["python", c.workspace / "driver.py", "--stress"], hours=0.3))
+    attempt("forge-loop", lambda: c._run_loop(0.12, 0))
+    check("the loop started", bool(c.agent.read(c.experiments / "run.json")), f"{len(c._rounds())} rounds, {c._loop_ending()}")
+    attempt("save the state", lambda: c._save_state(0.1))
+    c.agent.prepare()
+    attempt("restore the state", lambda: c._restore(c._find_saved_state()[0]))
+    check("the restored task", bool(c.agent.read(c.experiments / "run.json")))
+    for log in sorted(c.logs.iterdir()):
+        print(f"== {log.name}\n{log.read_text()[-5000:]}", flush=True)
+
+def start_model(target):
+    """target: the file to ask for, or None for a model that calls no tool."""
+    seen = []
     calls = [("Bash", {"command": "echo $((6*7)) > from_bash; cat from_bash; echo TMPDIR=$TMPDIR", "description": "x"}),
-             ("Write", {"file_path": str(target), "content": "hello"})]
+             ("Write", {"file_path": str(target), "content": "hello"})] if target else []
     class Model(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -107,12 +147,7 @@ def claude(box):
         def log_message(self, *a): pass
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    box.env |= {"ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}", "ANTHROPIC_API_KEY": "none"}
-    code, out = sh(box, "claude --version; timeout 120 claude -p 'go' --model claude-opus-5-5 --dangerously-skip-permissions < /dev/null", 0.05)
-    check("claude ends", code == 0, out)
-    for result in seen:
-        check("a tool of claude", not result.get("is_error"), json.dumps(result["content"]))
-    check("claude's files", box.read(box.clone / "from_bash") == "42\n" and box.read(target) == "hello")
+    return f"http://127.0.0.1:{server.server_port}", seen
 
 box = Sandbox(WORK / "agent", json.loads(os.environ.get("BOX_ENV", "{}")))
 box.prepare()
