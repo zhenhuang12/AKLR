@@ -17,7 +17,7 @@ from common.progress.reporter import ProgressReporter, replace_file
 from common.scenario import RESULTS_DIRECTORY, Outcome, Result
 from kernel.kernel_validator import WORK_DIRECTORY, CampaignError, KernelValidator, save_schema
 from kernel.sandbox import HOUR, TOOLS, Sandbox
-from kernel.schema_file import CODE, SchemaFile
+from kernel.schema_file import CODE, SchemaFile, schema_text
 
 MODEL = "claude-opus-5-5"
 POLL_SECONDS = 30
@@ -105,7 +105,7 @@ class KernelCampaign:
     def _prepare(self):
         # Outside the clone, because its name no longer fits its content without the kernel or some of the Points.
         schema = self.agent.directory / "schema" / self.schema_file.path
-        self.agent.write(schema, json.dumps(self.schema))
+        self.agent.write(schema, schema_text(self.schema))
         options = ["--schema-file", schema, "--run-dir", self.task, "--kernel-backend", self.target.backend]
         start = SchemaFile.find_start(self.target)
         if start is None:
