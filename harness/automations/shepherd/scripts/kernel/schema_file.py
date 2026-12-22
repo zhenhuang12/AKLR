@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / "harness/scripts"))
 from forge_task import schema as forge_schema
 
 # The checkout to optimize. ROOT holds the automation, always of main. This one may hold what an agent wrote, so its
-# files are only read here, and only the isolated users run them.
+# files are only read here, and run only in a sandbox.
 CODE = Path(os.environ.get("CODE_UNDER_WORK", ROOT)).resolve()
 # What forge_task calls in a kernel.
 ENTRY_POINT = "kernel.py::run"

@@ -1,29 +1,49 @@
+## probe/step-isolation
 name: AKLR-mono-ci
-run-name: aklr-gpu-mi355x step isolation check
+run-name: aklr-gpu-mi355x sandbox check
 on:
   workflow_dispatch:
 permissions: {contents: read}
 jobs:
   check:
     runs-on: aklr-gpu-mi355x
-    timeout-minutes: 90
+    timeout-minutes: 120
     container:
       image: lmsysorg/sglang:v1.0.0-rocm10-mi35x@sha256:d7a39c6a632637e2a058ee96125deda3bc2972596bb2639cc0d101f68f3b366e
+    env:
+      SCRIPTS: harness/automations/shepherd/scripts/kernel
+      CODE_UNDER_WORK: code-under-work
+      SHEPHERD_REQUEST: run-${{ github.run_id }}
+      GROUP_TARGETS: >-
+        [{"id":"a","measure":["aklr/plugins/sglang/speculative/dspark/impls/hip/dspark_simulated_step/5b14a7497b18d043.json",
+        "aklr/plugins/sglang/speculative/dspark/impls/hip/dspark_relay_gather/4238a740f9cb5991.json"],"hours":1}]
     steps:
       - uses: actions/checkout@v4
-        with: {persist-credentials: false, sparse-checkout: docs}
-      - name: What a step may do
-        env:
-          CANARY: not-a-secret
+        with: {persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, path: code-under-work}
+      - name: Image
         run: |
-          set +e
-          id; grep -E 'CapEff|CapBnd|NoNewPrivs|Seccomp' /proc/self/status
-          cat /proc/sys/kernel/unprivileged_userns_clone /proc/sys/user/max_user_namespaces /proc/sys/kernel/apparmor_restrict_unprivileged_userns /proc/self/attr/current
-          echo "== unshare"; unshare -U -r id
-          echo "== pid and mount namespaces"; unshare -U -r -m -p -f --mount-proc ps -ef
-          echo "== without a new /proc"; unshare -U -r -m -p -f sh -c 'mount -t tmpfs tmpfs /mnt && echo tmpfs ok; mount --bind /tmp /mnt && echo bind ok; mount -t tmpfs tmpfs /proc && echo hid /proc'
-          echo "== kept uid"; unshare -U --map-user=65534 --map-group=65534 -m -p -f sh -c 'id; ls -l /dev/kfd /dev/dri | head; test -r /dev/kfd -a -w /dev/kfd && echo kfd ok'
-          echo "== GPU inside"; unshare -U -r -m -p -f python3 -c 'import torch; print(torch.cuda.device_count(), (torch.ones(8, device="cuda") * 2).sum().item())'
-          echo "== canary visible to a sibling"; (sleep 20) & grep -lz CANARY /proc/[0-9]*/environ 2>/dev/null | head
-          which bwrap sudo setpriv docker podman; uname -r; ls -ld /opt /usr/local/bin /github /__w "$HOME"
-          exit 0
+          grep PRETTY /etc/os-release; unshare --version; python3 --version; command -v python3 g++ g++-13 clang++ cmake ninja claude || true
+          dpkg -l zlib1g-dev 2>/dev/null | tail -1
+          python3 -c 'import sys, torch, triton; print(sys.prefix, torch.__file__, triton.__file__)'
+          python3 -c 'import sglang, aiter; print(sglang.__file__, aiter.__file__)' || true
+          ls -ld / /opt /usr/local /sgl-workspace /tmp; ls /
+      - name: Sandbox
+        if: always()
+        env: {CANARY: not-a-secret}
+        run: python3 probe/check_sandbox.py basic canary detached gpu
+      - name: Install the campaign's tools
+        if: always()
+        id: install
+        run: bash "$SCRIPTS/install_tools.sh"
+      - name: Claude Code in the sandbox
+        if: always() && steps.install.outcome == 'success'
+        run: python3 probe/check_sandbox.py claude gpu
+      - name: Measure two kernels
+        if: always() && steps.install.outcome == 'success'
+        env: {SHEPHERD_RESULTS: results}
+        run: |
+          code=0; python3 "$SCRIPTS/kernel_worker.py" || code=$?
+          for log in results/logs/a/*; do echo "== $log"; tail -c 6000 "$log"; done
+          find results -type f; cat results/a.json; exit $code

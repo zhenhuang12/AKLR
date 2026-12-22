@@ -1,4 +1,4 @@
-"""Has `aklr validate` measure and judge kernels, as a user of its own in a fresh clone that no agent touched."""
+"""Has `aklr validate` measure and judge kernels, in a sandbox of its own with a fresh clone that no agent could touch."""
 
 import json
 from dataclasses import dataclass, replace
@@ -6,7 +6,7 @@ from pathlib import Path
 
 from common.progress.reporter import ProgressReporter
 from common.scenario import RESULTS_DIRECTORY
-from kernel.isolated_user import IsolatedUser
+from kernel.sandbox import Sandbox
 
 WORK_DIRECTORY = Path("/tmp/aklr-kernel")
 
@@ -34,17 +34,16 @@ class KernelValidator:
     def __init__(self, target, devices):
         self.target = target
         gpus = {"HIP_VISIBLE_DEVICES": ",".join(map(str, devices)), "GPU_ARCHS": "gfx950"}
-        directory = WORK_DIRECTORY / target.id / "validator"
-        self.user = IsolatedUser(f"kernel-validator-{devices[0]}", directory, gpus)
+        self.sandbox = Sandbox(WORK_DIRECTORY / target.id / "validator", gpus)
 
     def measure(self, paths, hours):
         """The verdict on each of the committed kernel files."""
-        self.user.prepare()
+        self.sandbox.prepare()
         return self._validate("measuring", paths, hours=hours)
 
     def compare(self, path, text, schema_file):
         """The verdict on a new kernel, which has to beat the one of its schema file where AKLR serves that."""
-        self.user.prepare()
+        self.sandbox.prepare()
         if schema_file.has_kernel and not schema_file.is_measured:
             # `aklr validate` compares only with kernels whose measurements are in the base.
             served = str(schema_file.path)
@@ -59,16 +58,16 @@ class KernelValidator:
 
     def _validate(self, stage, paths, *options, hours=2):
         ProgressReporter().stage(self.target.id, stage)
-        directory = self.user.directory / stage.replace(" ", "_")
+        directory = self.sandbox.directory / stage.replace(" ", "_")
         self._run(stage, ["python", "-m", "aklr", "validate", "--out", directory, *options, *paths], hours)
-        report = self.user.read(directory / "report.json")
+        report = self.sandbox.read(directory / "report.json")
         if not report:
             raise CampaignError(f"{stage}: aklr validate wrote no report")
         report = json.loads(report)
-        return [read_verdict(report, path, self.user.read(directory / "schemas" / path)) for path in paths]
+        return [read_verdict(report, path, self.sandbox.read(directory / "schemas" / path)) for path in paths]
 
     def _commit(self, path, text):
-        self.user.write(self.user.clone / path, text)
+        self.sandbox.write(self.sandbox.clone / path, text)
         for command in (["git", "add", path], ["git", "commit", "-qm", "for the validation"]):
             if not self._run("validating", command, hours=0.05):
                 raise CampaignError(f"{path} could not be committed for the validation")
@@ -77,10 +76,7 @@ class KernelValidator:
         """Run the command, logged under its stage. Returns whether it succeeded."""
         log = RESULTS_DIRECTORY / "logs" / self.target.id / f"{stage.replace(' ', '_')}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            return self.user.run(command, hours, log=log)[0] == 0
-        finally:
-            self.user.stop_everything()
+        return self.sandbox.run(command, hours, log=log)[0] == 0
 
 
 def read_verdict(report, path, measured):
