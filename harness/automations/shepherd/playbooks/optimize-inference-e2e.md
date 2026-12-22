@@ -63,8 +63,8 @@ Every dispatch but the final acceptance is a step: set `step` to `"true"`.
    done
    ```
 
-   When there are any, dispatch `kernel_campaign` with one target `{"id": "baseline", "measure": [...]}`, without
-   `branch` because it does not exist yet, and wait for it.
+   When there are any, dispatch `kernel_campaign` with one target `{"id": "baseline", "measure": [...], "ranks": 8}`,
+   without `branch` because it does not exist yet, and wait for it.
 2. **First round.** Dispatch `inference_campaign`. It measures the baseline and its noise, and diagnoses it. A kernel
    that its results say `differs from the measured kernel` was changed on `main` meanwhile: AKLR does not serve it in the
    baseline. Name it in your report.

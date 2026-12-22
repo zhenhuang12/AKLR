@@ -24,10 +24,21 @@ SIMULATED_OUTCOMES = (*(outcome.value for outcome in Outcome), "unmet")
 def check_files(target):
     """Raise ValueError when the target's files in the code under work cannot start a campaign or a measurement."""
     for path in target.measure or ():
-        if not SchemaFile(path).has_kernel:
+        file = SchemaFile(path)
+        if not file.has_kernel:
             raise ValueError(f"target {target.id}: {path} has no kernel to measure")
+        check_ranks(target, file)
     if target.schema:
-        check_schema(target, SchemaFile.find(target.schema))
+        file = SchemaFile.find(target.schema)
+        check_ranks(target, file)
+        check_schema(target, file)
+
+
+def check_ranks(target, file):
+    if target.ranks < file.ranks:
+        raise ValueError(
+            f"target {target.id}: {file.path} runs on {file.ranks} GPUs, ranks is {target.ranks}"
+        )
 
 
 def check_schema(target, file):

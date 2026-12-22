@@ -43,7 +43,9 @@ Escalate conflicting tradeoffs and changes to the authorized scope.
   be its language. A HIP kernel cannot be one.
 - `backend`: `flydsl` (default), `triton`, `gluon` or `tlx`. To start from a schema's own kernel under `impls/triton/`,
   also one written in Gluon, give `triton` or `tlx`.
-- `ranks`: an integer from 1 to 8, the GPUs the schema's kernel runs on. Default 1. A node has 8.
+- `ranks`: an integer from 1 to 8, the GPUs the schema's kernel runs on. Default 1. A node has 8. Where the op's
+  `contract.py` has `ranks="<attr>"`, e.g. `tp_size`, it is that attribute's value in the schema. For `measure` give the
+  largest of its files.
 - `hours`: the loop's time limit, from 1 to 12, over all runs of the request. Default 12. Each hour of a
   target costs about $10 to $17 of model use. For `measure` it limits the validation in each run, which uses no model.
 - `speedup`: the factor of Reach, or omitted for Maximize.
