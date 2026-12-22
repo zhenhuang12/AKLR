@@ -1,0 +1,146 @@
+name: kernel-campaign
+# common/runs/worker_run.py reads the issue and the request from this title.
+run-name: "Kernel campaign #${{ inputs.issue || '0' }} (${{ inputs.request || format('run-{0}', github.run_id) }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue or PR for progress (empty for run summary only)
+        type: string
+      targets:
+        description: 'Test Worker, JSON array e.g. [{"id":"a","ranks":2},{"id":"b","outcome":"interrupted"}]'
+        type: string
+        required: true
+      deliver:
+        description: Authorize a draft PR containing the simulation report on full success
+        type: string
+        default: 'false'
+      request:
+        description: Where the request is written, comment-<id> or run-<id> (Shepherd fills it in)
+        type: string
+      reason:
+        description: Why this run was delegated, kept in the report
+        type: string
+      continues:
+        description: The run of the same request this one continues (empty for the first)
+        type: string
+      aw_context:
+        description: The calling run, filled in by gh-aw when Shepherd dispatches
+        type: string
+
+permissions: {}
+env:
+  SCRIPTS: harness/automations/shepherd/scripts/kernel
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      refused: ${{ steps.plan.outputs.refused }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: plan
+        uses: ./harness/automations/shepherd/actions/plan
+        with:
+          scenario: harness/automations/shepherd/scripts/kernel/kernel_scenario.py
+          inputs: ${{ toJSON(inputs) }}
+      - if: steps.plan.outputs.refused == 'true'
+        run: exit 1
+      - id: image
+        run: |
+          image=$(jq -er '.aiter_image | select(test("^[a-zA-Z0-9./_:-]+@sha256:[0-9a-f]{64}$"))' stack.json)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+  worker:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: aklr-gpu-mi355x
+    container:
+      image: ${{ needs.plan.outputs.image }}
+    timeout-minutes: 60
+    env:
+      GROUP_TARGETS: ${{ toJSON(matrix.targets) }}
+    permissions:
+      # For the publisher to have the dashboard redrawn. actions/run does not hand the token to the script.
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run the test Worker on disjoint devices
+        uses: ./harness/automations/shepherd/actions/run
+        with:
+          run: python3 "$SCRIPTS/kernel_worker.py" run
+          group: ${{ matrix.group }}
+          issue: ${{ inputs.issue }}
+          minutes: 50
+
+  finish:
+    needs: [plan, worker]
+    # A paused or cancelled run reports too, with what finished before it stopped, and so does one whose plan failed.
+    if: always() && github.ref == 'refs/heads/main' && needs.plan.outputs.refused != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+    outputs:
+      achieved: ${{ steps.finish.outputs.achieved }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: finish
+        uses: ./harness/automations/shepherd/actions/finish
+        with:
+          scenario: harness/automations/shepherd/scripts/kernel/kernel_scenario.py
+          issue: ${{ inputs.issue }}
+
+  # Only a person may authorize delivery.
+  deliver:
+    needs: finish
+    if: needs.finish.outputs.achieved == 'true' && inputs.deliver == 'true' && !endsWith(github.actor, '[bot]')
+    concurrency: kernel-report-${{ github.run_id }}
+    environment:
+      name: shepherd
+      deployment: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: report
+          path: evidence
+      - id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
+        with:
+          client-id: ${{ vars.SHEPHERD_APP_ID }}
+          private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: await require('./harness/automations/shepherd/scripts/kernel/kernel-draft.cjs')({github, context, core})

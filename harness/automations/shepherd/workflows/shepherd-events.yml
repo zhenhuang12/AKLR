@@ -1,0 +1,119 @@
+name: shepherd-events
+
+# The entry of dynamic requests. It hands a request to Shepherd on main, applies people's run controls without a model,
+# wakes Shepherd when a Worker run ends and has the dashboard redrawn when a run changes. gh-aw's own command triggers
+# cannot do this: the centralized router runs a pull request's command on that branch, and an inline one starts Shepherd
+# for every comment, which fails its ledger.
+on:
+  issues:
+    types: [opened, labeled]
+  issue_comment:
+    types: [created]
+  workflow_run:
+    # The Worker workflow of every scenario.
+    workflows: [kernel-campaign]
+    types: [requested, in_progress, completed]
+    branches: [main]
+  # Only a safety net: whenever a Worker run ends, runs whose own event was lost are looked for too.
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  PYTHONPATH: harness/automations/shepherd/scripts
+
+jobs:
+  request:
+    # An issue opened with the label as well gets a labeled event of its own, which is the one that counts.
+    if: >-
+      github.event.sender.type == 'User' &&
+      ((github.event.action == 'labeled' && startsWith(github.event.label.name, 'shepherd:')) ||
+       (github.event.action == 'opened' && startsWith(github.event.issue.body, '/shepherd ') &&
+        !contains(toJSON(github.event.issue.labels.*.name), '"shepherd:')) ||
+       (github.event.action == 'created' && startsWith(github.event.comment.body, '/shepherd ') &&
+        !startsWith(github.event.comment.body, '/shepherd pause') &&
+        !startsWith(github.event.comment.body, '/shepherd resume') &&
+        !startsWith(github.event.comment.body, '/shepherd cancel') &&
+        !startsWith(github.event.comment.body, '/shepherd retry')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # From aw_context, gh-aw checks the permission of the person who asked and refuses a fork's pull request.
+      - run: |
+          jq '{
+            issue: (.issue.number | tostring),
+            scenario: ((.label.name // "") | ltrimstr("shepherd:")),
+            request: (if .comment then "comment-\(.comment.id)" else "run-\(env.GITHUB_RUN_ID)" end),
+            aw_context: ({
+              actor: .sender.login,
+              command_name: "shepherd",
+              trigger_label: (.label.name // ""),
+              item_type: (if .issue.pull_request then "pull_request" else "issue" end),
+              item_number: (.issue.number | tostring),
+              comment_id: ((.comment.id // "") | tostring)
+            } | tojson)
+          }' "$GITHUB_EVENT_PATH" | gh workflow run shepherd.lock.yml --repo "$GITHUB_REPOSITORY" --ref main --json
+
+  control:
+    if: >-
+      github.event_name == 'issue_comment' && github.event.sender.type == 'User' &&
+      (startsWith(github.event.comment.body, '/shepherd pause') ||
+       startsWith(github.event.comment.body, '/shepherd resume') ||
+       startsWith(github.event.comment.body, '/shepherd cancel') ||
+       startsWith(github.event.comment.body, '/shepherd retry'))
+    # A group of its own, so that a control never waits for Shepherd to finish planning.
+    concurrency:
+      group: shepherd-control-${{ github.event.issue.number }}
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: harness/automations/shepherd
+      - run: python3 -m common.runs.command
+
+  wake:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event.action == 'completed' || contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name))
+    # A waiting run may be replaced: each one looks at every recent Worker run.
+    concurrency: shepherd-wake
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: harness/automations/shepherd
+      - run: python3 -m common.runs.delegation wake
+
+  dashboard:
+    if: github.event_name == 'workflow_run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # The title is "<name> #<issue, or 0> (<request>)".
+      - env:
+          TITLE: ${{ github.event.workflow_run.display_title }}
+        run: |
+          [[ $TITLE =~ \#([1-9][0-9]*)\ \( ]] || exit 0
+          gh workflow run shepherd-dashboard.yml --repo "$GITHUB_REPOSITORY" --ref main -f issue="${BASH_REMATCH[1]}"

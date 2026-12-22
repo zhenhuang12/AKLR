@@ -116,4 +116,4 @@ repos:
         entry: scripts/lint/check_shepherd_workflows.sh
         language: system
         pass_filenames: false
-        files: ^(harness/automations/shepherd/(compile_workflows\.sh|workflows/.*)|\.github/(aw/.*|workflows/((shepherd|diagnose-stops|maintain-pull-requests|fortnightly-release|fortnightly-stack-upgrade|weekly-book-update)\.(md|lock\.yml)|kernel-campaign\.yml|shared/.*))|\.gitattributes)$
+        files: ^(harness/automations/shepherd/(compile_workflows\.sh|workflows/.*|playbooks/.*)|\.github/(aw|workflows)/.*|\.gitattributes)$

@@ -1,0 +1,38 @@
+name: shepherd-dashboard
+run-name: "Shepherd dashboard of #${{ inputs.issue }}"
+
+# Redraws a thread's dashboard, without a model. A Worker's publisher dispatches it after it saved new progress, and
+# shepherd-events.yml when a Worker run is requested, starts or ends.
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: The issue or pull request
+        type: string
+        required: true
+
+permissions: {}
+
+# A waiting refresh may be replaced: each one draws all of the thread's runs.
+concurrency: shepherd-dashboard-${{ inputs.issue }}
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: harness/automations/shepherd
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue }}
+          PYTHONPATH: harness/automations/shepherd/scripts
+        run: python3 -m common.progress.dashboard --issue "$ISSUE"
