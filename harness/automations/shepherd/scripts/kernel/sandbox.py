@@ -22,7 +22,9 @@ PRIVATE_VARIABLES = re.compile(r"(GITHUB|RUNNER|ACTIONS|INPUT|SHEPHERD|MODEL)_.*
 
 
 class Sandbox:
-    """A directory with a clone of the code under work, and commands that can change nothing outside of it.
+    """A directory with a clone of the code under work, and commands that can change nothing outside of it but /dev.
+
+    That includes /dev/shm, which the targets of one node share: a private one needs a mount, which a pod may refuse.
 
     Each command has a PID namespace of its own, so what it detached ends with it.
     """

@@ -74,7 +74,8 @@ Every dispatch but the final acceptance is a step: set `step` to `"true"`.
    work only on hotspots that need none of them.
 3. **Look up every hotspot.** The diagnosis does not know AKLR. For each hotspot with `confidence` `confirmed` and a
    `max_gain` above the noise, find out whether AKLR has an interface for its call site, shapes and dtypes: step 1 of
-   `harness/skills/add-aklr-plugin/SKILL.md` says how, without its run of the workload. A `hypothesis` starts no work.
+   `harness/skills/add-aklr-plugin/SKILL.md` says how, without its run of the workload. A `hypothesis` starts no work, because its
+   time may not be there. `why` is a lead for the kernel's author, and may be open.
    Where there is an interface, look for the Points of the hotspot in the op's files under `impls/` and in `schemas` of the
    first round.
 4. **Dispatch all of them at once**, in one answer, one run for each hotspot:

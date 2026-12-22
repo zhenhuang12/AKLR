@@ -32,17 +32,38 @@ LOOP_GRACE_HOURS = 1
 ADAPT_HOURS = 3
 # What forge_task says of a starting kernel that is wrong on a Point.
 START_REFUSED = "does not pass the starting kernel"
+STRESS_FAILED = """\
+A call that `stress:` says differs from the call alone is a race: often a wait that does not cover a load, a fold that
+polls other workgroups, or scratch memory that two calls share. Find it by changing one wait or one option at a time.
+harness/skills/kernel-optimization-book/gemm/datapath.md § 4 and gemm/wait_free_fold.md have those that kernels here had.
+"""
 # A kernel often has the sizes or options of the schema it was written for in its code.
-ADAPT_START = """\
-Change the starting kernel in {starting_kernel} until this command, run from here, accepts it:
+ADAPT_START = (
+    """\
+Change the starting kernel in {starting_kernel} until these commands, run from here, both accept it:
 
 {prepare}
+{stress}
 
-Its last lines name the Points that failed. Delete {task} before each try. The kernel was written for other sizes or
-options of the same op: keep its structure, and change only what the present schema needs. It has to be correct on every
-Point, not fast. Do not change the schema, AKLR or forge_task. The book on kernels is
+The last lines of the first name the Points that failed. Delete {task} before each try. The kernel was written for other
+sizes or options of the same op: keep its structure, and change only what the present schema needs. It has to be correct
+on every Point, not fast. Do not change the schema, AKLR or forge_task. The book on kernels is
 harness/skills/kernel-optimization-book/SKILL.md.
+
 """
+    + STRESS_FAILED
+)
+REPAIR_KERNEL = (
+    """\
+The kernel in {workspace} fails this command, run from here:
+
+{stress}
+
+Change the kernel until it passes, and keep it as fast as you can. Change nothing else, and do not commit.
+
+"""
+    + STRESS_FAILED
+)
 AGENT_OPTIONS = ("--model", MODEL, "--agent-timeout-sec", 2700)
 DELIVERED_FILE = re.compile(r"aklr/plugins/[\w/.-]+/impls/\w+/\w+/[0-9a-f]+\.json")
 WHY_THE_LOOP_ENDED = {
@@ -120,16 +141,28 @@ class KernelCampaign:
 
     def _prepare(self, hours_used):
         self._step("checking the model", ["claude", "-p", "reply ok", "--model", MODEL], hours=0.1)
-        start = self._copy_start()
-        prepare = self._write_task(start)
-        if not self._step("preparing", prepare, is_required=False):
-            if START_REFUSED not in (self.logs / "preparing.log").read_text():
-                raise CampaignError("preparing failed")
+        prepare = self._write_task(self._copy_start())
+        if self._step("preparing", prepare, is_required=False):
+            is_accepted = self._stress(is_required=False)
+        elif START_REFUSED in (self.logs / "preparing.log").read_text():
+            is_accepted = False
+        else:
+            raise CampaignError("preparing failed")
+        if not is_accepted:
             start = self._adapt_start(prepare)
             # A fresh clone, because the agent could have changed what decides.
             self.agent.prepare()
             self._step("preparing", self._write_task(start))
+            self._stress()
         self._save_state(hours_used)
+
+    @property
+    def _stress_command(self):
+        return ["python", self.workspace / "driver.py", "--stress"]
+
+    def _stress(self, is_required=True):
+        """Whether the kernel gives the same result with few compute units and beside a second call of its own."""
+        return self._step("stress testing", self._stress_command, hours=0.5, is_required=is_required)
 
     def _copy_start(self):
         """The files of the kernel to start from, by name. None of them where forge_task needs none."""
@@ -162,11 +195,17 @@ class KernelCampaign:
     def _adapt_start(self, prepare):
         """Have the agent change the starting kernel until AKLR accepts it on the target's Points. Returns its files."""
         prompt = ADAPT_START.format(
-            starting_kernel=self.starting_kernel, task=self.task, prepare=shlex.join(map(str, prepare))
+            starting_kernel=self.starting_kernel,
+            task=self.task,
+            prepare=shlex.join(map(str, prepare)),
+            stress=shlex.join(map(str, self._stress_command)),
         )
-        agent = ["claude", "-p", prompt, "--model", MODEL, "--dangerously-skip-permissions"]
-        self._step("adapting the starting kernel", agent, hours=ADAPT_HOURS)
+        self._ask_agent("adapting the starting kernel", prompt)
         return self._read_kernel(self.starting_kernel)
+
+    def _ask_agent(self, stage, prompt):
+        agent = ["claude", "-p", prompt, "--model", MODEL, "--dangerously-skip-permissions"]
+        self._step(stage, agent, hours=ADAPT_HOURS)
 
     # Steps 2 to 4.
 
@@ -258,7 +297,14 @@ class KernelCampaign:
         self._step("reviewing", finalize, hours=2.5)
         for name in REVIEW_REPORTS:
             (self.logs / name).write_text(self.agent.read(self.experiments / name))
-        self._step("stress testing", ["python", self.workspace / "driver.py", "--stress"], hours=0.5)
+        if not self._stress(is_required=False):
+            # A round of the loop brought the race in. The validation measures what is left of the speedup.
+            stress = shlex.join(map(str, self._stress_command))
+            self._ask_agent("repairing", REPAIR_KERNEL.format(workspace=self.workspace, stress=stress))
+            self._stress()
+            identity = ["-c", "user.name=AKLR shepherd", "-c", "user.email=shepherd@users.noreply.github.com"]
+            commit = ["git", "-C", self.workspace, *identity, "commit", "-qam", "repair a race"]
+            self._step("committing the repair", commit, hours=0.05)
         if is_flydsl:
             self._distill(forge, workspace)
         return self._publish()
