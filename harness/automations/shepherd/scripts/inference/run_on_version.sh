@@ -12,6 +12,9 @@ git worktree add --quiet --detach version "$commit"
 if [[ -f prepared/install.env ]]; then
   # shellcheck source=/dev/null
   . prepared/install.env
+  # In the image's /tmp, AITER's directory for its merged tables is root's.
+  TMPDIR=$(mktemp -d)
+  export TMPDIR
   # AITER copies the kernels that the image has built to the home directory when that has none, and fails on those that
   # only root can read. It builds the ones that are missing here again.
   package=$(python3 -c 'import importlib.util; print(*importlib.util.find_spec("aiter").submodule_search_locations)')
