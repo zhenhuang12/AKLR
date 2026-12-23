@@ -12,6 +12,7 @@ __all__ = [
     "DraftInjectReference",
     "HcBoundaryReference",
     "HcSinkhornReference",
+    "RmsnormSinkhornReference",
     "VerifyMetadataReference",
     "WoAMxfp8Reference",
 ]
@@ -74,16 +75,58 @@ class WoAMxfp8Reference(OpReference):
         rounds upward and is clamped to [1, 254], the codes are the values over that power of two,
         clamped to +-448 and rounded to e4m3."""
         y = torch.einsum("tgd,grd->tgr", o.float(), wo_a.float()).to(torch.bfloat16).float()
-        rows = y.shape[0]
-        grouped = y.reshape(rows, -1, 32)
-        maximum = grouped.abs().amax(-1).clamp_min(1e-10)
-        raw = (maximum * (1.0 / 448.0)).contiguous().view(torch.int32)
-        exponent = ((raw >> 23) & 0xFF) + ((raw & 0x7FFFFF) != 0).to(torch.int32)
-        exponent = exponent.clamp(1, 254)
-        scale = (exponent << 23).contiguous().view(torch.float32)
-        values = (grouped / scale.unsqueeze(-1)).clamp(-448.0, 448.0)
-        quantized = values.to(torch.float8_e4m3fn).reshape(rows, -1)
+        quantized, exponent = _mxfp8(y)
         return {"quantized": quantized, "scales": exponent.to(torch.uint8)}
+
+
+def _mxfp8(y):
+    """y [rows, cols] float32 quantized per 32 columns to fp8 e4m3: the scale multiply rounds to float32, its
+    exponent rounds upward and is clamped to [1, 254], the codes are the values over that power of two, clamped to
+    +-448 and rounded to e4m3. Returns the codes [rows, cols] and the exponents [rows, cols // 32], int32."""
+    rows = y.shape[0]
+    grouped = y.reshape(rows, -1, 32)
+    maximum = grouped.abs().amax(-1).clamp_min(1e-10)
+    raw = (maximum * (1.0 / 448.0)).contiguous().view(torch.int32)
+    exponent = ((raw >> 23) & 0xFF) + ((raw & 0x7FFFFF) != 0).to(torch.int32)
+    exponent = exponent.clamp(1, 254)
+    scale = (exponent << 23).contiguous().view(torch.float32)
+    values = (grouped / scale.unsqueeze(-1)).clamp(-448.0, 448.0)
+    return values.to(torch.float8_e4m3fn).reshape(rows, -1), exponent
+
+
+class RmsnormSinkhornReference(OpReference):
+    """The RMSNorm of x with the mHC coefficients of the pending boundary; ``quant`` names the norm's fp8 output:
+    ``"none"``, ``"fp8_grid"`` (bf16 on the per-32 fp8 e4m3 grid) or ``"mxfp8"`` (its codes and ue8m0 scales)."""
+
+    def __init__(self, quant: str):
+        self.quant = quant
+
+    def reference(
+        self, *, x, weight, eps=1e-6, part_mix, part_sq, hc_scale, hc_base, rms_eps=1e-6, hc_eps=1e-6, k,
+        sinkhorn_iters=20, **_,
+    ):  # fmt: skip
+        """The norm in float32, rounded to bf16, the fp8 rounding of that bf16 norm; the coefficients as
+        HcSinkhornReference's."""
+        out = dict(
+            HcSinkhornReference().reference(
+                part_mix=part_mix, part_sq=part_sq, hc_scale=hc_scale, hc_base=hc_base, rms_eps=rms_eps,
+                hc_eps=hc_eps, k=k, sinkhorn_iters=sinkhorn_iters,
+            )
+        )  # fmt: skip
+        xf = x.float()
+        rstd = torch.rsqrt(xf.square().mean(-1, keepdim=True) + eps)
+        norm = (xf * rstd * weight.float()).to(torch.bfloat16)
+        out["norm"] = norm
+        if self.quant == "none":
+            return out
+        codes, exponent = _mxfp8(norm.float())
+        if self.quant == "mxfp8":
+            out["quantized"], out["scales"] = codes, exponent.to(torch.uint8)
+        else:
+            scale = (exponent << 23).view(torch.float32)
+            grid = codes.float().reshape(*exponent.shape, 32) * scale.unsqueeze(-1)
+            out["quantized"] = grid.reshape_as(norm).to(torch.bfloat16)
+        return out
 
 
 # --- DSpark step metadata -------------------------------------------------------------------------------------
