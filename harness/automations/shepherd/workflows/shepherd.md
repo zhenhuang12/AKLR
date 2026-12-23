@@ -232,8 +232,9 @@ follow the results. The open targets are all but those whose `goal_met` is true.
 objective from the original request, never from a result. Follow the playbook's rules for recovery and do exactly one of these:
 
 - **Continue**: when a changed plan or another try can reach the objective and a continuation is left, dispatch the Worker with `continues` set to
-  the run to resume and only open targets that no run is working on, or with the next steps. Never add a target the request
-  does not cover.
+  the run to resume and only open targets that no run is working on, or with the next steps. `continues` is that run in
+  every dispatch, also in one for a target of another run that ended: a different run there has the whole answer refused.
+  Never add a target the request does not cover.
 - **Wait**: when a request of several steps needs the end of a run that is still working, call `noop`. Its end wakes you.
 - **Finish**: when a step ended and nothing is left to do, report the result of the request as its playbook says.
 - **Ask**: when continuing needs a person's decision or no continuation is left, say with `add_comment` what is done, what is open and which
