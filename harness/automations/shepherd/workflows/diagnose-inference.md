@@ -43,6 +43,8 @@ permissions:
 
 # Not AKLR: the diagnosis finds where the time goes, whatever can shorten it.
 checkout:
+  # Without this gh-aw saves .agents before the agent runs, and .agents/skills links to files its checkout leaves out.
+  pull-request: false
   sparse-checkout: |
     harness/skills/diagnose-inference
     harness/automations/shepherd/scripts/inference

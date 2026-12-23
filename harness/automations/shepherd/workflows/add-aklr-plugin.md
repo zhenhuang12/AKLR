@@ -37,6 +37,8 @@ permissions:
   contents: read
 
 checkout:
+  # Without this gh-aw saves .agents before the agent runs, and .agents/skills links to files its checkout leaves out.
+  pull-request: false
   ref: ${{ inputs.version }}
 
 engine:
