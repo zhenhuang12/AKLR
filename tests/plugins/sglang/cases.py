@@ -2582,4 +2582,13 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={"tp_size": 1},
         layout_variant_name="row_major",
     ),
+    # SGLang's bulk TP all-reduce (GroupCoordinator._all_reduce_in_place over torch.distributed) shrunk, a one-rank
+    # group (the generic tests draw one rank's inputs)
+    PointSpec(
+        contract_id="tp_all_reduce_bulk@1.0",
+        axes={"n_tokens": 4, "hidden_size": 320},
+        dtypes={"inp": "bfloat16", "out": "bfloat16"},
+        attrs={"tp_size": 1},
+        layout_variant_name="row_major",
+    ),
 )

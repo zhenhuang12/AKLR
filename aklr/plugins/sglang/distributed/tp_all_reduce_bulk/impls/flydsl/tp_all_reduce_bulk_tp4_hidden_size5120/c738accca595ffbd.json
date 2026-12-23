@@ -1,0 +1,78 @@
+{
+  "schema_version": 5,
+  "name": "tp_all_reduce_bulk_tp4_hidden_size5120",
+  "contract_id": "tp_all_reduce_bulk@1.0",
+  "description": "Every rank r of the tensor-parallel group calls the op once, with its own inp of the same shape and dtype. out = the sum over the ranks of inp, each element summed in float32 and rounded to the dtype of inp once, bitwise the same on every rank. inp is not changed.",
+  "op_type": "tp_all_reduce_bulk",
+  "axes": {
+    "n_tokens": {
+      "type": "var",
+      "description": "Rows of the call, the same on every rank."
+    },
+    "hidden_size": {
+      "type": "const",
+      "value": 5120,
+      "description": "Width of a row."
+    }
+  },
+  "attrs": {
+    "tp_size": 4
+  },
+  "inputs": {
+    "inp": {
+      "shape": [
+        "n_tokens",
+        "hidden_size"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "This rank's partial sum."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "n_tokens",
+        "hidden_size"
+      ],
+      "dtype": "bfloat16",
+      "description": "The sum over the ranks, bitwise the same on every rank."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_tokens": 8192
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 16384
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "flydsl",
+    "targets": [
+      {
+        "arch": "gfx950",
+        "hardware": "MI355X"
+      }
+    ],
+    "entry_point": "kernel.py::run",
+    "sources": []
+  }
+}
