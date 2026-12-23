@@ -9,6 +9,7 @@ __all__ = [
     "DraftInjectBaseline",
     "HcBoundaryBaseline",
     "HcSinkhornBaseline",
+    "RmsnormSinkhornBaseline",
     "VerifyMetadataBaseline",
     "WoAMxfp8Baseline",
 ]
@@ -72,6 +73,46 @@ class HcSinkhornBaseline(OpBaseline):
             sinkhorn_iters=sinkhorn_iters,
             hc_eps=hc_eps,
         )
+        return out
+
+
+class RmsnormSinkhornBaseline(OpBaseline):
+    """``quant`` as RmsnormSinkhornReference's."""
+
+    def __init__(self, quant: str):
+        self.quant = quant
+
+    def baseline(
+        self, *, x, weight, eps=1e-6, part_mix, part_sq, hc_scale, hc_base, rms_eps=1e-6, hc_eps=1e-6, k,
+        sinkhorn_iters=20, **_,
+    ):  # fmt: skip
+        """What sglang 0.5.23 and 1.0.0 run on gfx950 before attention and the MoE (deepseek_v4_gfx95_dense's
+        input_norm_fake_quant and post_attention_norm): rmsnorm_with_sinkhorn on the boundary's pending
+        HcCoefficients, the norm's rows and the coefficients' rows in one launch."""
+        from sglang.kernels.ops.layernorm.mhc_boundary_hip import HcCoefficients, rmsnorm_with_sinkhorn
+
+        n_slices, _, mix = part_mix.shape
+        coefficients = HcCoefficients(
+            part_mix,
+            part_sq,
+            hc_scale,
+            hc_base,
+            k=k,
+            rms_eps=rms_eps,
+            mix=mix,
+            hc_mult=4,
+            num_slices=n_slices,
+            sinkhorn_iters=sinkhorn_iters,
+            hc_eps=hc_eps,
+        )
+        quant, norm = rmsnorm_with_sinkhorn(
+            x, weight, eps, coefficients, emit_fp8=self.quant == "mxfp8", fake_quant=self.quant != "none"
+        )
+        out = {"norm": norm, "pre": coefficients._pre, "post": coefficients._post, "comb": coefficients._comb}
+        if self.quant == "mxfp8":
+            out["quantized"], out["scales"] = quant.q, quant.scale
+        elif self.quant == "fp8_grid":
+            out["quantized"] = quant.x
         return out
 
 
