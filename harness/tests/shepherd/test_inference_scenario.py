@@ -13,7 +13,7 @@ from common.scenario import Outcome, Result
 from inference import hotspots, inference_scenario, workload_cli
 from inference.inference_scenario import InferenceScenario, InferenceTarget
 from inference.version import SETTINGS, VERSION, StepFailed, Version
-from inference.workload_cli import NotServed, VersionFailed, WorkloadCli, WorkloadError
+from inference.workload_cli import NotMeasured, NotServed, VersionFailed, WorkloadCli, WorkloadError
 
 FIELDS = {"id": "e2e", "workload": "m/mi355x/sglang/8k1k", "concurrency": 48}
 
@@ -175,13 +175,14 @@ def test_the_estimate_takes_the_best_kernel_and_the_newest_share_of_each_hotspot
 @pytest.fixture
 def cli(monkeypatch, tmp_path):
     """The wrapper with a fake `python3 -m workload` that leaves `answer` and records its commands."""
-    fake = types.SimpleNamespace(answer={}, code=0, commands=[])
+    fake = types.SimpleNamespace(answer={}, served={"A": {"fallbacks": []}}, code=0, commands=[])
 
     def run(command, **_):
         fake.commands.append(command)
         out = Path(command[command.index("--out") + 1])
         out.mkdir(parents=True)
         (out / "results.json").write_text(json.dumps(fake.answer))
+        (out / "served.json").write_text(json.dumps(fake.served))
         return subprocess.CompletedProcess(command, fake.code)
 
     monkeypatch.setattr(workload_cli.subprocess, "run", run)
@@ -252,6 +253,18 @@ def exported(cli, tmp_path, monkeypatch):
 
     monkeypatch.setattr(workload_cli, "run_in_version", run_in_version)
     return steps
+
+
+def test_a_kernel_without_measurements_makes_the_calls_invalid(cli):
+    def answer_with(*reasons):
+        calls = [{"contract": f"op{index}@1.0", "reason": reason} for index, reason in enumerate(reasons)]
+        cli.served = {"A": {"fallbacks": calls}}
+
+    answer_with("no_workload", "not_qualified")
+    cli.cli.export_calls(Version("0"), "calls")
+    answer_with("no_workload", "not_measured", "not_measured")
+    with pytest.raises(NotMeasured, match="op1@1.0, op2@1.0"):
+        cli.cli.export_calls(Version("0"), "calls")
 
 
 def add_op(directory):

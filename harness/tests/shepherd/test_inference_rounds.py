@@ -18,7 +18,7 @@ from inference import inference_worker, prepare
 from inference.inference_scenario import InferenceScenario
 from inference.inference_worker import Round
 from inference.version import Candidate, Version
-from inference.workload_cli import NotServed, VersionFailed, WorkloadError
+from inference.workload_cli import NotMeasured, NotServed, VersionFailed, WorkloadError
 
 REQUEST = "comment-7"
 BRANCH = "shepherd/inference-comment-7"
@@ -346,6 +346,21 @@ def test_the_first_round_adds_the_schemas_that_the_workload_lacks(request_):
     second = request_.run(simulate={"a": 0.05})
     assert decided(second) == [(["a"], True)] and len(exports) == 1
     assert path in request_.files()
+
+
+def test_no_baseline_is_measured_while_a_kernel_lacks_measurements(request_):
+    def export_schemas(self, version, language):
+        raise NotMeasured(["moe@1.0"])
+
+    def measure(*_, **__):
+        raise AssertionError("measured")
+
+    request_.monkeypatch.setattr(inference_worker.SimulatedWorkload, "export_schemas", export_schemas)
+    request_.monkeypatch.setattr(inference_worker.SimulatedWorkload, "measure", measure)
+    request_.prepare(simulate={})
+    assert inference_worker.main() == 1
+    result = json.loads(Path("results/e2e.json").read_text())
+    assert result["details"]["reason"] == "kernels without measurements: moe@1.0"
 
 
 def test_a_failed_export_keeps_the_baseline(request_):

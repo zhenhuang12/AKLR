@@ -14,7 +14,7 @@ from inference.decision import METRICS, Comparison, compound, next_step
 from inference.inference_scenario import InferenceScenario, percent
 from inference.simulation import SimulatedWorkload
 from inference.version import PREPARED, Candidate, Version, save_patch
-from inference.workload_cli import TRACES, NotServed, VersionFailed, WorkloadCli, WorkloadError
+from inference.workload_cli import TRACES, NotMeasured, NotServed, VersionFailed, WorkloadCli, WorkloadError
 
 # How often the baseline is measured to learn the noise, and both versions for final acceptance.
 NOISE_REPEATS = 3
@@ -81,21 +81,27 @@ class Round:
         )
 
     def _measure_baseline(self, candidates):
-        """The first round completes the measurements of the committed kernels and the schemas, and changes no kernel."""
+        """The first round completes the measurements of the committed kernels and the schemas, and changes no kernel.
+
+        The baseline has every committed kernel that qualifies, so none may lack its measurements.
+        """
         self.current = self.current.with_kernels(candidates)
+        exported = self._export_schemas()
         self._report("measuring the baseline and its noise")
         measured = self.workload.measure(self.current, repeats=NOISE_REPEATS)
         self.noise = {metric: measured[metric]["noise"] for metric in METRICS}
         baseline = {metric: measured[metric]["value"] for metric in METRICS}
-        return {"baseline": baseline, **self._export_schemas()}
+        return {"baseline": baseline, **exported}
 
     def _export_schemas(self):
         """Add the schemas that a kernel for the workload can be written for, where no file has the Points."""
-        self._report("exporting the Points without a schema")
+        self._report("checking what AKLR serves and exporting the Points without a schema")
         try:
             schemas = self.workload.export_schemas(self.current, EXPORT_LANGUAGE)
+        except NotMeasured:
+            raise
         except Exception as error:
-            # Whatever failed, the measured baseline is still good.
+            # Whatever else failed, the baseline can be measured.
             print(f"No schemas were added: {describe(error)}", flush=True)
             return {"schemas": {}, "export_failure": describe(error)}
         self.current = self.current.with_schemas(schemas)

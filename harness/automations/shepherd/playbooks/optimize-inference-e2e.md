@@ -65,7 +65,9 @@ Every dispatch but the final acceptance is a step: set `step` to `"true"`.
 
    When there are any, dispatch `kernel_campaign` with one target `{"id": "baseline", "measure": [...], "ranks": 8}`,
    without `branch` because it does not exist yet, and wait for it.
-2. **First round.** Dispatch `inference_campaign`. It measures the baseline and its noise, and diagnoses it. A kernel
+2. **First round.** Dispatch `inference_campaign`. It measures the baseline and its noise, and diagnoses it. The baseline
+   has every kernel of `main` that qualifies: the run fails with `kernels without measurements` when the workload calls one
+   that has none. Then have `kernel_campaign` measure the files of those ops, and dispatch the round again. A kernel
    that its results say `differs from the measured kernel` was changed on `main` meanwhile: AKLR does not serve it in the
    baseline. Name it in your report.
 
