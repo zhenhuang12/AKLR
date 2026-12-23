@@ -80,15 +80,17 @@ Every dispatch but the final acceptance is a step: set `step` to `"true"`.
    time may not be there. `why` is a lead for the kernel's author, and may be open.
    Where there is an interface, look for the Points of the hotspot in the op's files under `impls/` and in `schemas` of the
    first round.
-4. **Dispatch all of them at once**, in one answer, one run for each hotspot:
+4. **Dispatch all of them at once**, in one answer, one run for each hotspot, but for the plugin steps that have to follow
+   one another, as below:
    - **A file with a kernel has its Points**: `kernel_campaign` with that file as `schema`.
    - **Only a schema without a kernel has them**: `kernel_campaign` with the path of that schema and
      - `points`: of its Points only those that the shapes in the diagnosis show the measured load to use, copied exactly. The
        export has every batch size that the engine captured.
      - `starting_kernel`, where the kernel playbook asks for one: usually the file of the op's existing kernel for another
        size, with that kernel's language as `backend`.
-   - **AKLR has no interface**: `plugin_campaign`, as below. When it met its goal, its report names the schemas for
-     `kernel_campaign`, which are then of the second case.
+   - **AKLR has no interface**: `plugin_campaign`, as below. As soon as it met its goal, dispatch `kernel_campaign` for the
+     schemas that its report names, which are of the second case. Do not wait for a round to measure the interface: both go on
+     at the same time.
 
    The targets of `kernel_campaign` are defined in `harness/automations/shepherd/playbooks/optimize-and-deliver-kernels.md`,
    section "The plan". Give `branch` as `shepherd/inference-<request>`. A schema that is split by its Points goes out as one
@@ -120,6 +122,12 @@ from `hotspots.json`, unchanged) and `language` (`flydsl` by default, `triton` o
 schemas only when the workload calls it. When it did not, read its report before you try once more, and never start kernel work
 on it.
 
+Plugin steps that would change the same op run one after another, because the second to commit would conflict. They are those
+of hotspots whose calls go through the same function or class of the engine, as `call_site` shows, or that would extend the
+same op of AKLR: the all-reduces of prefill and decode both belong to `GroupCoordinator.all_reduce`. Dispatch the one with
+the largest `max_gain` first, and the next when it has ended, so that it extends what the first committed. Name those that
+wait in your ledger entry. All others run at the same time.
+
 A plugin run that failed although its result met the goal could not commit: its change conflicts with another one on the
 branch. Dispatch the plugin step again, which starts from the newest version. `/shepherd retry` would conflict again.
 
@@ -127,8 +135,8 @@ The next round first measures the interfaces that were added since the last one,
 the version worse, the round takes all of them off the branch and drops their kernels: the row `new interfaces` of its
 results says by how much. An interface has to be free until a kernel is served, so the route does too much before it
 decides. Dispatch the plugin step again with the measured cost in `reason`, one interface at a time when there were
-several, and start kernel work on it only after a round kept it. Do not wait for kernel runs of the dropped interface. After
-a second drop leave the hotspot and report it.
+several. Only for an interface that a round has dropped, start kernel work after a round kept its new version. Do not wait
+for kernel runs of the dropped interface. After a second drop leave the hotspot and report it.
 
 ## The end
 
