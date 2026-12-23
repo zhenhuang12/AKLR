@@ -12,6 +12,11 @@ git worktree add --quiet --detach version "$commit"
 if [[ -f prepared/install.env ]]; then
   # shellcheck source=/dev/null
   . prepared/install.env
+  # AITER copies the kernels that the image has built to the home directory when that has none, and fails on those that
+  # only root can read. It builds the ones that are missing here again.
+  aiter=$(python3 -c 'import importlib.util; print(*importlib.util.find_spec("aiter").submodule_search_locations)')
+  mkdir -p ~/.aiter
+  cp -r "$aiter/jit" ~/.aiter/ 2> /dev/null || echo "Some of AITER's built kernels are not readable"
   (cd version && scripts/install_aklr.sh /tmp/aklr-cache "$FRAMEWORK" "$AITER")
   # For an interface's hook tests.
   python3 -m pip install --quiet pytest
