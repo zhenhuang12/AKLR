@@ -103,7 +103,6 @@ class Session:
             )
             print(f"version {version.label} loads AKLR from {record['loaded']['aklr']}", flush=True)
         self.save()
-        cache_weights(self.plan, self.host)
 
     def _server_env(self, version: Version, extra: dict[str, str]) -> dict[str, str]:
         """The version's environment and ``extra``, whose PYTHONPATH entries all come before the image's."""
@@ -127,6 +126,8 @@ class Session:
         out.mkdir(parents=True, exist_ok=True)
         command = [*self.launches[version.label]["command"], *extra_arguments]
         env = self._server_env(version, extra_env or {})
+        # SGLang's Engram table drops the weights from the page cache, so the server before this one may have too.
+        cache_weights(self.plan, self.host)
         server = start(command, env, self.host, out / "server.log", cwd=out)
         try:
             yield server

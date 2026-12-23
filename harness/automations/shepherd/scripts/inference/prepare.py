@@ -207,7 +207,9 @@ def main():
     if target.get("mode") == "acceptance":
         prepare_benchmark("accuracy", target["workload"], commit)
     set_output("runner", os.environ["INFERENCE_RUNNER"])
-    set_output("container", {"image": plan["image"]["run"], "volumes": [f"{HF_CACHE}:{HF_CACHE}:ro"]})
+    # The runner's dedicated workspace is where the CI of AKLR queues.
+    container = {"image": plan["image"]["run"], "env": {"AKLR_GPU_WORKSPACE": "dev"}}
+    set_output("container", {**container, "volumes": [f"{HF_CACHE}:{HF_CACHE}:ro"]})
 
 
 if __name__ == "__main__":
