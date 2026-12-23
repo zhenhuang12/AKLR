@@ -33,6 +33,13 @@ class NotServed(WorkloadError):
         self.paths = paths
 
 
+class NotMeasured(WorkloadError):
+    """The workload calls kernels that AKLR does not serve for want of measurements."""
+
+    def __init__(self, contracts):
+        super().__init__(f"kernels without measurements: {', '.join(contracts)}")
+
+
 class WorkloadCli:
     def __init__(self, target, directory):
         self.target = target
@@ -65,9 +72,16 @@ class WorkloadCli:
         shutil.copy(out / "manifest.json", TRACES)
 
     def export_calls(self, version, directory):
-        """Record in the directory every call that AKLR sees while the version runs the workload."""
+        """Record in the directory every call that AKLR sees while the version runs the workload.
+
+        A kernel that is not served because it has no measurements is an error.
+        """
         export = {"env": {"AKLR_EXPORT": "1", "AKLR_EXPORT_DIR": str(directory)}}
-        self._run("served", ["--concurrency", self.target.concurrency], version.with_setting(export))
+        _, out = self._run("served", ["--concurrency", self.target.concurrency], version.with_setting(export))
+        fallbacks = json.loads((out / "served.json").read_text())["A"]["fallbacks"]
+        unmeasured = {call["contract"] for call in fallbacks if call["reason"] == "not_measured"}
+        if unmeasured:
+            raise NotMeasured(sorted(unmeasured))
 
     def export_schemas(self, version, language, changed=None):
         """Add to VERSION schemas without a kernel for the called Points that no file has. Returns the Points by path.
