@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ from inference.version import MEASURED, PREPARED, SETTINGS, VERSION, StepFailed,
 TRACELENS = Path("/tmp/tracelens")
 TRACES = Path("traces")
 NOT_SERVED = 3
+SERVER_LOG_LINES = 200
 
 
 class WorkloadError(RuntimeError):
@@ -147,6 +149,7 @@ class WorkloadCli:
         file = out / "results.json"
         results = json.loads(file.read_text()) if file.is_file() else {}
         if done.returncode:
+            print_last_server_log(out)
             raise describe_failure(done, results)
         return results, out
 
@@ -163,6 +166,14 @@ def find_op(name):
     if len(found) != 1:
         raise StepFailed(f"{len(found)} directories under aklr/plugins hold the op {name}")
     return found[0].relative_to(VERSION)
+
+
+def print_last_server_log(out):
+    """The end of the newest server's log, without the machine's name: the repository may be public."""
+    logs = sorted(out.rglob("server.log"), key=lambda log: log.stat().st_mtime)
+    if logs:
+        lines = logs[-1].read_text(errors="replace").splitlines()[-SERVER_LOG_LINES:]
+        print("\n".join(lines).replace(socket.gethostname(), "the machine"), flush=True)
 
 
 def describe_failure(done, results):
