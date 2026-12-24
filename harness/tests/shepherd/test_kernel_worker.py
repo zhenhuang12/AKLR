@@ -66,6 +66,21 @@ def test_a_kernel_campaign_gets_the_proxy_and_the_key_leaves_the_environment(mon
     assert seen["url"].startswith("http://127.0.0.1:") and seen["key"] is None
 
 
+def test_an_interrupted_campaign_is_no_failed_job(monkeypatch, tmp_path):
+    class Campaign:
+        def __init__(self, target, devices, model_url):
+            self.target = target
+
+        def run(self):
+            return Result(target=self.target, outcome=Outcome.INTERRUPTED)
+
+    monkeypatch.setattr(kernel_worker, "KernelCampaign", Campaign)
+    monkeypatch.setenv("MODEL_API_KEY", "secret")
+    monkeypatch.setenv("MODEL_BASE_URL", "https://example.com/Anthropic")
+    code, results = run_worker(monkeypatch, tmp_path, [{"id": "a", "schema": "gemm"}])
+    assert code == 0 and results["a"]["outcome"] == "interrupted"
+
+
 def test_a_measurement_needs_no_model(monkeypatch, tmp_path):
     measured = []
 

@@ -46,7 +46,8 @@ Escalate conflicting tradeoffs and changes to the authorized scope.
 - `ranks`: an integer from 1 to 8, the GPUs the schema's kernel runs on. Default 1. A node has 8. Where the op's
   `contract.py` has `ranks="<attr>"`, e.g. `tp_size`, it is that attribute's value in the schema. For `measure` give
   8: a kernel that faults takes its GPUs out of the run, and the others are then measured on the rest.
-- `hours`: the loop's time limit, from 1 to 12, over all runs of the request. Default 12. Each hour of a
+- `hours`: the loop's time limit, from 1 to 12, over all runs of the request. Default 12. One run uses at most 5 of
+  them and then ends as `interrupted`, because the machines may be taken back after 6. Each hour of a
   target costs about $10 to $17 of model use. For `measure` it limits the validation in each run, which uses no model.
 - `speedup`: the factor of Reach, or omitted for Maximize.
 - `simulate`: only when the request asks for a simulated campaign. It replaces `schema` and ends the target on a test

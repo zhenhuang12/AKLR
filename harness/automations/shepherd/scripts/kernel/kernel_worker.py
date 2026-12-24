@@ -58,7 +58,7 @@ def main():
     model_key = os.environ.pop("MODEL_API_KEY", "")
     needs_model = any(target.schema for target in targets)
     model_url = start_model_proxy(os.environ["MODEL_BASE_URL"], model_key, MODEL) if needs_model else ""
-    outcomes = []
+    endings = []
     # Each result is saved as soon as its target ends, whatever the others still do.
     with ThreadPoolExecutor(NODE_DEVICES) as pool:
         running = [pool.submit(run_target, *assignment, model_url) for assignment in assign_devices(targets)]
@@ -66,8 +66,10 @@ def main():
             result = ended.result()
             result.save()
             print(f"{result.target.id}: {result.status}", flush=True)
-            outcomes.append(result.outcome)
-    return 0 if all(outcome.is_final for outcome in outcomes) else 1
+            # A later run continues an interrupted campaign. Only the simulated one asks for a rerun of this one.
+            is_continued = result.outcome == Outcome.INTERRUPTED and not result.target.simulate
+            endings.append(result.outcome.is_final or is_continued)
+    return 0 if all(endings) else 1
 
 
 if __name__ == "__main__":

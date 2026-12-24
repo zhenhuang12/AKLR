@@ -30,6 +30,8 @@ REVIEW_REPORTS = ("ablation.md", "finalize.md")
 # How long a loop may take to end its last round after its time limit.
 LOOP_GRACE_HOURS = 1
 REPAIR_HOURS = 3
+# The development workspaces stop a machine after 6 hours. The loop ends before that, and a later run continues it.
+LOOP_HOURS_PER_RUN = 5
 # What forge_task says of a kernel that is wrong on a Point, and its driver of one that is wrong under stress.
 WRONG_ON_A_POINT = "does not pass the starting kernel"
 WRONG_UNDER_STRESS = "stress: FAIL"
@@ -61,6 +63,7 @@ WHY_THE_LOOP_ENDED = {
 
 class KernelCampaign:
     def __init__(self, target, devices, model_url):
+        self.started = time.time()
         self.target = target
         self.devices = devices
         self.progress = ProgressReporter()
@@ -106,6 +109,10 @@ class KernelCampaign:
             self._prepare(hours_used)
         has_ended = can_resume and is_same_request and state["target"] == asdict(self.target)
         ending = (state["ending"] if has_ended else None) or self._optimize(hours_used)
+        if ending is None:
+            return self._result(
+                Outcome.INTERRUPTED, "the machine's time is up; a later run continues the loop"
+            )
         if not self._rounds(kept=True):
             return self._result(Outcome.STOPPED, f"{ending}, and no candidate was faster than the start")
         kernel = self._finalize()
@@ -238,7 +245,10 @@ class KernelCampaign:
     # Steps 2 to 4.
 
     def _optimize(self, hours_used):
-        """Run forge-loop until it ends by itself, resumed after a crash. Returns why it ended."""
+        """Run forge-loop until it ends by itself, resumed after a crash.
+
+        Returns why it ended, or None when only this run's share of the time limit is used up.
+        """
         crashes = 0
         while True:
             rounds = len(self._rounds())
@@ -246,12 +256,16 @@ class KernelCampaign:
             if hours_left < MIN_LOOP_HOURS:
                 return WHY_THE_LOOP_ENDED["budget_exhausted"]
             started = time.time()
-            self._run_loop(hours_left, hours_used)
+            hours_left_here = LOOP_HOURS_PER_RUN - (started - self.started) / HOUR
+            if hours_left_here < MIN_LOOP_HOURS:
+                return None
+            self._run_loop(min(hours_left, hours_left_here), hours_used)
             hours_used += (time.time() - started) / HOUR
             reason = self._loop_ending()
-            ending = WHY_THE_LOOP_ENDED.get(reason)
+            is_interrupted = reason == "budget_exhausted" and hours_left_here < hours_left
+            ending = None if is_interrupted else WHY_THE_LOOP_ENDED.get(reason)
             self._save_state(hours_used, ending)
-            if ending:
+            if ending or is_interrupted:
                 return ending
             crashes = crashes + 1 if len(self._rounds()) == rounds else 0
             if crashes == MAX_CRASHES:

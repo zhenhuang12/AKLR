@@ -144,6 +144,8 @@ def campaign(monkeypatch, tmp_path):
     monkeypatch.setattr(schema_file, "CODE", tmp_path / "repo")
     monkeypatch.setattr(sandbox, "CODE", tmp_path / "repo")
     monkeypatch.setattr(kernel_campaign, "POLL_SECONDS", 0.01)
+    # A machine without a time limit, but for the tests of one.
+    monkeypatch.setattr(kernel_campaign, "LOOP_HOURS_PER_RUN", 24)
 
     def build(
         *sessions,
@@ -308,6 +310,23 @@ def test_a_later_run_of_the_same_request_gets_no_new_time_limit(campaign, monkey
         result = campaign(**fields).run()
         assert result.details["reason"].startswith("the time limit was reached")
         assert "loop" not in campaign.commands()
+
+
+def test_a_loop_that_ends_for_the_machine_is_continued_by_a_later_run(campaign, monkeypatch, tmp_path):
+    monkeypatch.setattr(kernel_campaign, "LOOP_HOURS_PER_RUN", 5)
+    result = campaign({"rounds": [1.3], "ends": "budget_exhausted"}).run()
+    assert result.status == "interrupted" and "forge-finalize" not in campaign.commands()
+    (tmp_path / "earlier").mkdir()
+    (tmp_path / "results/checkpoints").rename(tmp_path / "earlier/checkpoints")
+    monkeypatch.setenv("GITHUB_RUN_ID", "8")
+    assert campaign({"rounds": [1.4], "ends": "directions_exhausted"}).run().status == "success"
+    assert "loop forge_loop_resume.sh" in campaign.commands()
+
+
+def test_the_last_hours_of_the_target_are_no_interruption(campaign, monkeypatch):
+    monkeypatch.setattr(kernel_campaign, "LOOP_HOURS_PER_RUN", 5)
+    result = campaign({"rounds": [1.3], "ends": "budget_exhausted"}, hours=4).run()
+    assert result.details["reason"] == "the time limit was reached"
 
 
 def test_a_loop_that_outlasts_its_time_limit_is_ended(campaign, monkeypatch):
