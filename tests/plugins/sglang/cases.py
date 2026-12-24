@@ -2591,4 +2591,13 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={"tp_size": 1},
         layout_variant_name="row_major",
     ),
+    # SGLang's Engram owned rows (EngramEmbedding._reduce_owned_rows) shrunk: DeepSeek-V4.1-Flash's 24 hash columns
+    # of 256-wide rows, a one-rank group (the generic tests draw one rank's inputs)
+    PointSpec(
+        contract_id="engram_owned_rows@1.0",
+        axes={"n_tokens": 4, "n_cols": 24, "dim": 256},
+        dtypes={"values": "bfloat16", "out": "bfloat16"},
+        attrs={"tp_size": 1},
+        layout_variant_name="row_major",
+    ),
 )

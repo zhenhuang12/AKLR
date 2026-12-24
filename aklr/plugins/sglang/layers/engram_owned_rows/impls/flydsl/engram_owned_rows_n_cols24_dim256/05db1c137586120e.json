@@ -1,0 +1,270 @@
+{
+  "schema_version": 5,
+  "name": "engram_owned_rows_n_cols24_dim256",
+  "contract_id": "engram_owned_rows@1.0",
+  "description": "Every rank r of the tensor-parallel group calls the op once, with its own values of the same shape and dtype. Rank r owns the hash columns [r * k, (r + 1) * k), k = n_cols / tp_size. out[t, c, :] = values[t, c, :] of the rank that owns column c, bitwise, the same on every rank. A rank's values in the columns it does not own are not read. values is not changed.",
+  "op_type": "engram_owned_rows",
+  "axes": {
+    "n_tokens": {
+      "type": "var",
+      "description": "Rows of hash ids of the call, the same on every rank."
+    },
+    "n_cols": {
+      "type": "const",
+      "value": 24,
+      "description": "Hash columns of a token: n-gram sizes times heads."
+    },
+    "dim": {
+      "type": "const",
+      "value": 256,
+      "description": "Width of an embedding row."
+    }
+  },
+  "attrs": {
+    "tp_size": 4
+  },
+  "inputs": {
+    "values": {
+      "shape": [
+        "n_tokens",
+        "n_cols",
+        "dim"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "This rank's rows of every hash column: those of the columns it owns looked up."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "n_tokens",
+        "n_cols",
+        "dim"
+      ],
+      "dtype": "bfloat16",
+      "description": "Every hash column's rows, each its owner's, bitwise the same on every rank."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_tokens": 1
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 6
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 12
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 18
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 24
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 30
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 36
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 42
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 48
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 60
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 72
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 84
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 96
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 108
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 120
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 132
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 144
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 156
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 168
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 180
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 192
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 193
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 240
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 264
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 288
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 312
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 336
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 360
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 384
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 432
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 480
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 528
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 576
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 624
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 672
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 720
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 768
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8192
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 16384
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "flydsl",
+    "targets": [
+      {
+        "arch": "gfx950",
+        "hardware": "MI355X"
+      }
+    ],
+    "entry_point": "kernel.py::run",
+    "sources": []
+  }
+}
