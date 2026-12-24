@@ -20,6 +20,9 @@ on:
         description: Whether this run is one step of a larger request, which Shepherd continues after a success too
         type: string
         default: 'false'
+      then:
+        description: 'What to start without Shepherd once every step of the request has met its goals or was decided on, {"workflow": ..., "targets": [...]}'
+        type: string
       deliver:
         description: Authorize a draft PR with the validated kernels when every goal is met
         type: string

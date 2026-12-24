@@ -19,7 +19,7 @@ with open("{starts}", "a") as log:
     log.write(json.dumps({{"argv": ["sglang", *sys.argv[1:]], "env": dict(os.environ)}}) + "\\n")
 if options.get("exit"):
     sys.exit(options["exit"])
-if os.environ.get("AKLR_TRACE") == "op":
+if os.environ.get("AKLR_TRACE") == "all":
     for line in options.get("trace", []):
         print(line, flush=True)
 if "--enable-profile-cuda-graph" in sys.argv:

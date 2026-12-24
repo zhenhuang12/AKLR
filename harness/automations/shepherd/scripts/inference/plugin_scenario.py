@@ -20,6 +20,8 @@ class PluginTarget(Target):
     concurrency: int
     # The hotspot as the diagnosis wrote it.
     hotspot: dict
+    # What earlier tries at the hotspot showed, for the agent.
+    findings: str = ""
     # Of the kernel that is to be written for the interface.
     language: str = "flydsl"
     # Ends the target this way, without an agent or a GPU.

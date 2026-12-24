@@ -207,7 +207,8 @@ Post no comment after a dispatch: the Worker reports its own progress and its co
 ### One step of a larger request
 
 Only when the playbook says that a delegation is one step of a larger request, dispatch it with `step` set to `"true"`.
-You are then woken when it ends, also when it met its goals. Steps may run at the same time: dispatch one Worker for each,
+You are then woken when it ends, also when it met its goals, unless the playbook has you name in `then` what follows it: a
+program starts that once every step has met its goals or was decided on. Steps may run at the same time: dispatch one Worker for each,
 in one answer. A target that a run is working on is refused, so give every target to one Worker only. Leave `step` out for
 the Worker whose success completes the request.
 
@@ -235,7 +236,7 @@ objective from the original request, never from a result. Follow the playbook's 
   the run to resume and only open targets that no run is working on, or with the next steps. `continues` is that run in
   every dispatch, also in one for a target of another run that ended: a different run there has the whole answer refused.
   Never add a target the request does not cover.
-- **Wait**: when a request of several steps needs the end of a run that is still working, call `noop`. Its end wakes you.
+- **Wait**: when a request of several steps needs the end of a run that is still working, call `noop`. Its end wakes you, or starts its `then`.
 - **Finish**: when a step ended and nothing is left to do, report the result of the request as its playbook says.
 - **Ask**: when continuing needs a person's decision or no continuation is left, say with `add_comment` what is done, what is open and which
   decision is needed. Use `noop` when the request has no issue, or when the thread already has your question.

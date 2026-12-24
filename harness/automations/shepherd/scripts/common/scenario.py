@@ -14,6 +14,7 @@ from pathlib import Path
 
 from common.github import as_code, table_lines
 from common.progress.reporter import ProgressReporter, replace_file
+from common.runs.worker_run import worker_workflows
 
 MAX_TARGETS = 64
 # GitHub allows 65,536 characters in a comment and in the body of a pull request, which adds a few of its own.
@@ -154,6 +155,7 @@ class Scenario:
         try:
             targets = self._parse_targets(inputs["targets"])
             groups = self.group_targets(targets)
+            check_next_step(inputs.get("then"))
         except ValueError as error:
             PLAN_FILE.write_text(json.dumps({**plan, "refused": str(error)}, indent=2) + "\n")
             sys.exit(f"The plan was refused: {error}")
@@ -241,6 +243,14 @@ class Scenario:
             else f"`gh run rerun {run_id} --failed`"
         )
         return f"Unless the run was cancelled, run the unfinished targets again with {retry}. {start_over}"
+
+
+def check_next_step(text):
+    """Raise ValueError unless the input `then` is empty or names a Worker's `workflow` and its `targets` as JSON."""
+    step = json.loads(text) if text else None
+    is_step = isinstance(step, dict) and set(step) == {"workflow", "targets"}
+    if text and not (is_step and f"{step['workflow']}.yml" in worker_workflows()):
+        raise ValueError(f'then must be {{"workflow": ..., "targets": [...]}}: {text!r}')
 
 
 def set_output(name, value):

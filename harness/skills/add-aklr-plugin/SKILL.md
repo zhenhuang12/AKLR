@@ -37,8 +37,9 @@ not apply to its launches.
 
 ## 2. Choose where to attach
 
-Find the function that the engine calls for the hotspot, in the installed version of the engine, and take the first row
-that fits.
+Find the function that the engine calls for the hotspot, in the installed versions of the engine and of
+aiter, and take the first row that fits. aiter routes a function only from some version on: a selector for one that the installed
+aiter does not route is never called.
 
 | The hotspot is | Attach as | Guide |
 |---|---|---|

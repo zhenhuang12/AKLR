@@ -13,7 +13,7 @@ progress/             progress during the execution, in the order the data flows
   evidence.py           collects for Shepherd how all runs of a request stand and what they left
 runs/                 the individual Worker runs
   worker_run.py         the state of a run and of a request: what ended, reached its goals, was admitted, was continued
-  delegation.py         delegates no work twice, and decides when to wake Shepherd
+  delegation.py         delegates no work twice, and decides when to wake Shepherd or start the next step
   command.py            pause, resume, cancel, retry
 github.py             the GitHub API, and Markdown for comments
 ```
@@ -35,6 +35,9 @@ Worker opts in to being one step of a larger request, which Shepherd continues a
 - It takes the input `step` and ends its `run-name` with `${{ inputs.step == 'true' && ' step' || '' }}`.
 - Its `plan` job has `concurrency: {group: "shepherd-plan-${{ inputs.request || github.run_id }}", queue: max}`. The
   runs of a request are then admitted one after the other, each knowing the targets of those before.
+
+A step may name the one that follows it in the input `then`, `{"workflow": ..., "targets": [...]}`. When its goals are met
+and no other run of the request is working or waiting for Shepherd, `delegation.py` starts that step without Shepherd.
 
 Steps with different targets run at once. Only 3 failed runs in a row stop the request, to ask a person. A goal left open
 is no failure. `/shepherd pause|resume|cancel <request>`, with the request as the dashboard shows it, acts on all its runs.

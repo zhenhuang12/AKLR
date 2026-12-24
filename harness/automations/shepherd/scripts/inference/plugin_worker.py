@@ -3,6 +3,7 @@
 The agent's code runs here, in a job without secrets. Nothing is committed unless the workload calls it.
 """
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -10,14 +11,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from common.progress.reporter import ProgressReporter
-from common.scenario import Outcome, Result
+from common.progress.reporter import ProgressReporter, replace_file
+from common.scenario import RESULTS_DIRECTORY, Outcome, Result
 from inference.inference_worker import describe
 from inference.plugin_scenario import PluginScenario
 from inference.version import VERSION, StepFailed, Version, run_in_version, save_patch
 from inference.workload_cli import VersionFailed, WorkloadCli
 
 AGENT_PATCH = Path("plugin/plugin.patch")
+CALLS = "calls.json"
 ALLOWED = ("aklr/plugins/", "tests/plugins/")
 
 
@@ -42,7 +44,10 @@ class PluginCheck:
         workload = WorkloadCli(self.target, self.directory)
         added = workload.export_schemas(self._commit(), self.target.language, changed)
         if not added:
-            raise StepFailed("the workload does not call the new interface")
+            replace_file(RESULTS_DIRECTORY / CALLS, json.dumps(workload.calls, indent=2))
+            raise StepFailed(
+                f"no call reached the new interface with a Point to export; {CALLS} has those that AKLR saw"
+            )
         return added
 
     def _stage(self, name):

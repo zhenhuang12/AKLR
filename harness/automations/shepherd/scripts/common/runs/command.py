@@ -62,7 +62,8 @@ class RunCommand:
         self._record(repository)
 
     def _apply_to_request(self, repository, issue):
-        request = WorkerRuns(repository).of_request(self.subject)
+        runs = WorkerRuns(repository)
+        request = runs.of_request(self.subject)
         if not any(run.issue == issue for run in request.runs):
             raise Refused(f"{self.subject} has no Worker run on this thread")
         last_action = last_request_action(repository, issue, self.subject, before=self.comment_id)
@@ -74,14 +75,14 @@ class RunCommand:
             self._record(repository)
             cancel_all(WorkerRuns(repository).of_request(self.subject).runs)
         elif self.action == "resume" and last_action == "pause":
-            self._resume_all(request)
+            self._resume_all(request, runs)
             self._record(repository)
         elif self.action == "resume":
             raise Refused(f"{self.subject} is not paused")
         else:
             raise Refused("only a single run can be retried")
 
-    def _resume_all(self, request):
+    def _resume_all(self, request, runs):
         """Rerun what the pause interrupted, and have the run that ended last on its own report again.
 
         That wakes Shepherd, which reads every run: it may have been kept from it, or from delegating, by the pause.
@@ -96,7 +97,9 @@ class RunCommand:
         for run in paused:
             if run.conclusion == "cancelled":
                 run.repository.send("POST", f"actions/runs/{run.id}/rerun-failed-jobs", {})
-        ended = [run for run in paused if run.conclusion != "cancelled"]
+        ended = [
+            run for run in paused if run.conclusion != "cancelled" and not runs.has_started_next_step(run)
+        ]
         if ended:
             rerun_finish_job(max(ended, key=lambda run: run.ended_at))
 

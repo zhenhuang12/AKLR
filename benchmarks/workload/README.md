@@ -38,7 +38,7 @@ A version file names a checkout, and optionally the measured schemas its new ker
 ```
 
 - `measured` is laid out like the checkout, as the `schemas/` directory `aklr validate` writes. The server reads it through `AKLR_MEASURED_DIR`.
-- `new_kernels` must be served. AKLR falls back silently from a kernel without measurements, so the run is refused when one has none. `measure` first checks on a separate server, with `AKLR_TRACE=op`, that each of them serves a call.
+- `new_kernels` must be served. AKLR falls back silently from a kernel without measurements, so the run is refused when one has none. `measure` first checks on a separate server, with `AKLR_TRACE=all`, that each of them serves a call.
 - `overrides` changes a serving argument (named without dashes, `on` or `off` when it takes no value) or an environment variable. Each needs `--grant`, a file from the workload's owner with the permitted values: `{"arguments": {"mem-fraction-static": ["0.88", "0.9"]}, "env": {}}`. Without a grant, nothing can be changed.
 
 Versions switch without a reinstall: each server gets a `PYTHONPATH` directory that links the checkout's `aklr` and declares its entry points, which come before those of the AKLR installed in the image. `results.json` records the files AKLR and its plugins were loaded from.
@@ -52,4 +52,4 @@ Versions switch without a reinstall: each server gets a `PYTHONPATH` directory t
 | 2 | none, no `results.json` | The request was refused before anything started |
 | 3 | `invalid` | A new kernel was not served, so nothing was measured; `error` has the reasons |
 
-`results.json` holds the identity of the run (AKLR commits and digests, image, weights revision, hardware, launch) and every repetition with all the client's metrics. `comparison` gives, by concurrency, each version's mean total throughput, P90 TTFT and P90 TPOT, the change from the first version to the second, and the noise: the widest spread between repetitions of one version, `null` with a single repetition. `served.json` lists what each version served. `profile` writes `traces/` and `manifest.json`, whose `traces/graph_capture_profile` is TraceLens's `--capture_folder`.
+`results.json` holds the identity of the run (AKLR commits and digests, image, weights revision, hardware, launch) and every repetition with all the client's metrics. `comparison` gives, by concurrency, each version's mean total throughput, P90 TTFT and P90 TPOT, the change from the first version to the second, and the noise: the widest spread between repetitions of one version, `null` with a single repetition. `served.json` lists what each version served, and which of AKLR's routes the engine called. `profile` writes `traces/` and `manifest.json`, whose `traces/graph_capture_profile` is TraceLens's `--capture_folder`.

@@ -45,6 +45,8 @@ class WorkloadCli:
         self.target = target
         self.directory = directory
         self.runs = 0
+        # What export_calls saw last: the calls of AKLR's routes and ops, and how each ended.
+        self.calls = {}
 
     def measure(self, previous, new=None, *, confirm=(), repeats=1):
         """Each metric's `gain`, `noise` and `value` at the request's concurrency, `new` over `previous`.
@@ -78,8 +80,10 @@ class WorkloadCli:
         """
         export = {"env": {"AKLR_EXPORT": "1", "AKLR_EXPORT_DIR": str(directory)}}
         _, out = self._run("served", ["--concurrency", self.target.concurrency], version.with_setting(export))
-        fallbacks = json.loads((out / "served.json").read_text())["A"]["fallbacks"]
-        unmeasured = {call["contract"] for call in fallbacks if call["reason"] == "not_measured"}
+        self.calls = json.loads((out / "served.json").read_text())["A"]
+        unmeasured = {
+            call["contract"] for call in self.calls["fallbacks"] if call["reason"] == "not_measured"
+        }
         if unmeasured:
             raise NotMeasured(sorted(unmeasured))
 

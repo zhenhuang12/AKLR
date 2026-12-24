@@ -224,7 +224,6 @@ class Round:
             "candidates": [*self.state["candidates"], *self.state["skipped"]],
             "trials": self.trials,
             "noise": self.noise,
-            "estimate": self.target.estimate,
             "gain": self.gain,
             "total_gain": total_gain,
             "improved": improved,

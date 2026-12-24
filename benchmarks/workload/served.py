@@ -18,6 +18,11 @@ CALL = re.compile(
     r"\[aklr op\] pid=(?P<pid>\d+) contract=(?P<contract>\S+) scenario=(?P<scenario>\S+) "
     r"point=(?P<point>.*?) result=(?P<result>\S+) kernel=(?P<kernel>\S+) reason=(?P<reason>\S+)"
 )
+# The same file; a call of an engine's function that a route of AKLR replaces
+ROUTE = re.compile(
+    r"\[aklr plugin\] pid=\d+ framework=\S+ target=(?P<target>\S+) route=(?P<route>\S+) "
+    r"result=(?P<result>\S+) reason=(?P<reason>\S+)"
+)
 # The prompts sent per concurrent request when the workload defines no dry run.
 PROMPTS_PER_CONC = 2
 
@@ -30,6 +35,13 @@ def read_calls(log: Path) -> list[dict]:
             call = match.groupdict()
             processes[tuple(call.items())[1:]].add(call["pid"])
     return [{**dict(call), "processes": len(pids)} for call, pids in processes.items()]
+
+
+def read_routes(log: Path) -> list[dict]:
+    """The routes that a server's log shows were called, with each result once."""
+    with log.open(errors="replace") as lines:
+        called = {match.groups(): match.groupdict() for match in filter(None, map(ROUTE.search, lines))}
+    return list(called.values())
 
 
 def judge(calls: list[dict], kernels: list[dict]) -> list[dict]:
@@ -70,7 +82,7 @@ def check(session: Session, version: Version) -> list[dict]:
     kernels, judged. The trace slows the server, so this server measures nothing."""
     print(f"[{utc_now()}] version {version.label} · what AKLR serves", flush=True)
     plan, out = session.plan, session.out / "served" / version.label
-    with session.server(version, out, {"AKLR_TRACE": "op"}) as server:
+    with session.server(version, out, {"AKLR_TRACE": "all"}) as server:
         if down := await_ready(server, plan["recipe"]["runtime"], session.host):
             raise RuntimeError(f"version {version.label}: {down}")
         for workload in plan["workloads"]:
@@ -86,6 +98,7 @@ def check(session: Session, version: Version) -> list[dict]:
         "expected": expected,
         "served": [call for call in calls if call["result"] == "served"],
         "fallbacks": [call for call in calls if call["result"] == "fallback"],
+        "routes": read_routes(out / "server.log"),
     }
     session.served_reports[version.label] = report
     write_json(session.out / "served.json", session.served_reports)

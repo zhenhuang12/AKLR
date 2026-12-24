@@ -92,6 +92,9 @@ jobs:
     # When several Workers end close together, GitHub keeps only the newest waiting run. None of them is missed: the
     # newest starts after all of them ended, and looks at every recent Worker run.
     concurrency: shepherd-wake
+    environment:
+      name: shepherd
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -104,7 +107,15 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: harness/automations/shepherd
-      - run: python3 -m common.runs.delegation wake
+      - id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
+        with:
+          client-id: ${{ vars.SHEPHERD_APP_ID }}
+          private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
+          permission-actions: write
+      - env:
+          WORKER_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 -m common.runs.delegation wake
 
   dashboard:
     if: github.event_name == 'workflow_run'

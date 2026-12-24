@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import subprocess
 import time
 import zipfile
@@ -20,8 +21,10 @@ class GitHubError(Exception):
 class Repository:
     """Calls the API through `gh`. Paths are relative to the repository, like `commits/main`."""
 
-    def __init__(self, name):
+    def __init__(self, name, token=None):
+        """With `token` instead of the workflow's own, which starts no workflow when a run that it started ends."""
         self.name = name
+        self.environment = {**os.environ, **({"GH_TOKEN": token} if token else {})}
 
     def get(self, path):
         return json.loads(self._read(path))
@@ -61,7 +64,9 @@ class Repository:
     def _run_gh(self, *arguments, body=None):
         *options, path = arguments
         command = ["gh", "api", *options, f"repos/{self.name}/{path}"]
-        done = subprocess.run(command, input=json.dumps(body).encode(), capture_output=True)
+        done = subprocess.run(
+            command, input=json.dumps(body).encode(), capture_output=True, env=self.environment
+        )
         if done.returncode != 0:
             raise GitHubError(done.stderr.decode().strip())
         return done.stdout

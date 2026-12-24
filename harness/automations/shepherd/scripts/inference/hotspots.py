@@ -1,17 +1,12 @@
 """The diagnosis of a trace: its check, and the end-to-end gain to expect of faster kernels.
 
 python3 hotspots.py check <hotspots.json>
-python3 hotspots.py estimate --evidence <directory> [--last] <hotspot id>=<speedup> ...
+python3 hotspots.py estimate --evidence <directory> <hotspot id>=<speedup> ...
 """
 
 import argparse
 import json
-import sys
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from inference.decision import CLOSE_TO_NOISE, compound
 
 TEXTS = ("id", "metric", "where", "why", "call_site", "evidence")
 FIELDS = {*TEXTS, "shapes", "dtypes", "calls_per_step", "share", "max_gain", "confidence"}
@@ -55,13 +50,12 @@ def estimate_gain(kernels):
     return 1 / (1 - saved) - 1
 
 
-def estimate(evidence, speedups, is_last):
-    """What the kernels should give end to end, and whether that is worth a run, from the request's evidence."""
+def estimate(evidence, speedups):
+    """What the kernels should give end to end, from the request's evidence."""
     files = sorted(evidence.glob("*/results/e2e.json"), key=lambda file: int(file.parents[1].name))
     details = {file: json.loads(file.read_text())["details"] for file in files}
     # Neither a failed run nor the final acceptance has it.
     rounds = {file: round for file, round in details.items() if "noise" in round}
-    newest = list(rounds.values())[-1]
     diagnoses = [file.parent / "diagnosis/hotspots.json" for file in rounds]
     # The newest diagnosis with the hotspot gives its share.
     shares = {
@@ -73,19 +67,7 @@ def estimate(evidence, speedups, is_last):
     # AKLR serves only the best of several kernels of a hotspot.
     best = dict(sorted(speedups, key=lambda pair: pair[1]))
     gain = estimate_gain([(shares[hotspot], speedup) for hotspot, speedup in best.items()])
-    gain *= correction(rounds.values())
-    is_beyond_noise = gain > CLOSE_TO_NOISE * newest["noise"][newest["metric"]]
-    is_goal_near = newest["goal"] is not None and compound([newest["total_gain"], gain]) >= newest["goal"]
-    is_worth_it = bool(speedups) and (is_beyond_noise or is_goal_near or is_last)
-    return {"estimate": round(gain, 4), "worth_an_e2e_run": is_worth_it}
-
-
-def correction(rounds):
-    """How much of the estimates so far was measured, at least nothing and at most all."""
-    compared = [round for round in rounds if round["estimate"] and round["improved"] is not None]
-    estimated = sum(round["estimate"] for round in compared)
-    measured = sum(round["gain"] for round in compared)
-    return min(max(measured / estimated, 0), 1) if estimated else 1
+    return {"estimate": round(gain, 4)}
 
 
 def read_speedup(text):
@@ -101,13 +83,14 @@ def main(argv=None):
     commands.add_parser("check").add_argument("file", type=Path)
     estimation = commands.add_parser("estimate")
     estimation.add_argument("--evidence", type=Path, required=True, help="the directory Shepherd reads")
-    estimation.add_argument("--last", action="store_true", help="no kernel run of the request is left")
     estimation.add_argument("speedups", nargs="*", type=read_speedup, metavar="hotspot=speedup")
     arguments = parser.parse_args(argv)
     if arguments.command == "check":
-        read(arguments.file)
+        for hotspot in read(arguments.file):
+            if not hotspot.get("stack"):
+                parser.error(f"{hotspot['id']} has no stack")
     else:
-        print(json.dumps(estimate(arguments.evidence, arguments.speedups, arguments.last)))
+        print(json.dumps(estimate(arguments.evidence, arguments.speedups)))
 
 
 if __name__ == "__main__":

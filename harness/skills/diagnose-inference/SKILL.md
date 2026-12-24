@@ -45,9 +45,13 @@ is of the fitting whole.
 
 ## 4. Account for all of the time
 
-Copy the captures that step 2 found for rank 0 into a directory of their own. From the whole folder TraceLens can take the
-wrong one of a batch size, which loses kernels, and it reads every file for that. Then write its reports, in the virtual
-environment `venv`, with this config (`docs/how-to/generate-perf-report-from-config.md` of the checkout has its fields):
+Run TraceLens's own skill first, in full: read
+`TraceLens/TraceLens/Agent/Analysis/skills/analysis-orchestrator/SKILL.md` and its `reference.md`, and follow them with this
+config, scope `multi_trace`, locally in the virtual environment `venv`. Nobody answers questions: the config has all that it
+asks for, and the analytical roofline stays off. Start its subagents for every category that it names.
+
+Before that, copy the captures that step 2 found for rank 0, of the model and of the drafter, into a directory of their own.
+From the whole folder TraceLens can take the wrong one of a batch size, which loses kernels, and it reads every file for that.
 
 ```yaml
 analysis_mode: inference
@@ -56,20 +60,24 @@ enable_pseudo_ops: true
 group_by_num_kernels: true
 include_call_stack: true
 group_by_parent_module: true
+aggregation: {policy: combine_by_node}
 jobs:
-  - name: prefill
+  - phase: prefill
+    node: 0
+    platform: MI355X
     trace_path: <workspace>/traces/traces/<prefill trace of rank 0>
-    gpu_arch_json_path: <this skill's directory>/mi355x.json
-  - name: decode
+  - phase: decode
+    node: 0
+    platform: MI355X
     trace_path: <workspace>/traces/traces/<decode trace of rank 0>
     capture_folder: <workspace>/captures
-    gpu_arch_json_path: <this skill's directory>/mi355x.json
 ```
 
-TraceLens ends with 0 even when it could not join a capture. Compare the kernels and the time of each report with the trace,
-and take what differs from the trace itself. Add its multi-rank communication report for the differences between ranks. Its
-skill `TraceLens/TraceLens/Agent/Analysis/skills/analysis-orchestrator/SKILL.md` has more analyses, for where you can start
-subagents. A bandwidth above the hardware's limit means that its model of the operator assumes more work than is done.
+`analysis/analysis.md` and the findings beside it are evidence for the steps below, not the answer. They see one rank, and the
+system-level part only the first job: look at decode's idle time and overlap yourself. TraceLens ends with 0 even when it
+could not join a capture. Compare the kernels and the time of each report with the trace, and take what differs from the trace
+itself. A bandwidth above the hardware's limit means that its model of the operator assumes more work than is done. Add its
+multi-rank communication report, `TraceLens_generate_multi_rank_collective_report_pytorch`, for the differences between ranks.
 
 Then divide the wall-clock time of a step of each phase, each moment in one class, so that they add up to 100%:
 
@@ -90,7 +98,8 @@ duration contains its wait: compare the same call on all ranks.
 
 For each large class name the function of the engine that causes it, with its file and line from the trace's stacks (where the
 function starts), its shapes with a dtype for each, the calls in a step and the time of one. Add the names of interfaces that
-stand in the stack around it, `<...>`. Join the launches of one function with the same shapes into one hotspot, whatever calls it.
+stand in the stack around it, `<...>`. Copy the stack itself, from the engine's function down to the function that launches the
+kernel: whoever replaces the call has to know what really ran, which the source of another version does not show. Join the launches of one function with the same shapes into one hotspot, whatever calls it.
 
 ## 6. Explain, and try to refute it
 
@@ -126,6 +135,7 @@ With a diagnosis of the round before, check first that the time which was to shr
       "where": "decode, GPU computation: the gate of every expert layer",
       "why": "three launches for each layer, each limited by its launch",
       "call_site": "sglang/srt/models/example.py:120 MoEGate.forward",
+      "stack": ["sglang/srt/models/example.py:120 MoEGate.forward", "aiter/ops/gemm.py:88 gemm"],
       "shapes": ["[48, 4096]", "[4096, 256]"],
       "dtypes": ["bfloat16"],
       "calls_per_step": 58,

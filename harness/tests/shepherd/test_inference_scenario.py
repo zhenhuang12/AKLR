@@ -127,46 +127,19 @@ def save_round(directory, run, number, **details):
     return results / "diagnosis"
 
 
-@pytest.mark.parametrize(
-    "total, kernels, last, worth",
-    [
-        (0.0, ["moe=1.3"], False, True),
-        (0.0, ["norm=1.3"], False, False),
-        (0.0, ["norm=1.3"], True, True),
-        # Below the noise, but it could reach the goal.
-        (0.095, ["norm=1.3"], False, True),
-        (0.0, [], True, False),
-    ],
-)
-def test_the_estimate_decides_whether_an_end_to_end_run_is_worth_it(
-    tmp_path, capsys, total, kernels, last, worth
-):
-    diagnosis = save_round(tmp_path, 5, 1, total_gain=0.0, gain=0.0, estimate=None)
-    write_diagnosis(diagnosis, HOTSPOT, {**HOTSPOT, "id": "norm", "share": 0.02, "max_gain": 0.02})
-    # The newest round, which changed nothing and has no diagnosis of its own.
-    save_round(tmp_path, 12, 2, total_gain=total, gain=0.0, estimate=None).rmdir()
-    arguments = ["estimate", "--evidence", str(tmp_path), *(["--last"] if last else []), *kernels]
-    hotspots.main(arguments)
-    assert json.loads(capsys.readouterr().out)["worth_an_e2e_run"] is worth
-
-
-def test_the_estimate_is_corrected_by_what_earlier_rounds_measured(tmp_path, capsys):
-    write_diagnosis(save_round(tmp_path, 5, 2, total_gain=0.02, gain=0.02, estimate=0.04), HOTSPOT)
-    hotspots.main(["estimate", "--evidence", str(tmp_path), "moe=1.3"])
-    assert json.loads(capsys.readouterr().out)["estimate"] == pytest.approx(0.0118, abs=1e-4)
-
-
-def test_a_round_that_measured_nothing_does_not_correct_the_estimate(tmp_path, capsys):
-    write_diagnosis(save_round(tmp_path, 5, 1, total_gain=0.0, gain=0.0, estimate=None), HOTSPOT)
-    save_round(tmp_path, 6, 2, total_gain=0.0, gain=0.0, estimate=0.04, improved=None)
-    hotspots.main(["estimate", "--evidence", str(tmp_path), "moe=1.3"])
-    assert json.loads(capsys.readouterr().out)["estimate"] == pytest.approx(0.0236, abs=1e-4)
+def test_a_new_diagnosis_has_the_stack_of_each_hotspot(tmp_path):
+    hotspots.main(["check", str(write_diagnosis(tmp_path, {**HOTSPOT, "stack": ["moe.py:120 forward"]}))])
+    # The diagnoses from before it was asked for can still be read.
+    path = write_diagnosis(tmp_path, HOTSPOT)
+    assert hotspots.read(path)
+    with pytest.raises(SystemExit):
+        hotspots.main(["check", str(path)])
 
 
 def test_the_estimate_takes_the_best_kernel_and_the_newest_share_of_each_hotspot(tmp_path, capsys):
-    first = save_round(tmp_path, 5, 1, total_gain=0.0, gain=0.0, estimate=None)
+    first = save_round(tmp_path, 5, 1, total_gain=0.0, gain=0.0)
     write_diagnosis(first, {**HOTSPOT, "share": 0.5}, {**HOTSPOT, "id": "norm", "share": 0.2})
-    write_diagnosis(save_round(tmp_path, 6, 2, total_gain=0.0, gain=0.0, estimate=None), HOTSPOT)
+    write_diagnosis(save_round(tmp_path, 6, 2, total_gain=0.0, gain=0.0), HOTSPOT)
     hotspots.main(["estimate", "--evidence", str(tmp_path), "moe=1.3", "moe=1.1", "norm=2"])
     expected = hotspots.estimate_gain([(0.10, 1.3), (0.2, 2)])
     assert json.loads(capsys.readouterr().out)["estimate"] == pytest.approx(expected, abs=1e-4)

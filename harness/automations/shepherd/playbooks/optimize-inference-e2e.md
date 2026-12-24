@@ -41,7 +41,6 @@ Ask with `add_comment` when something is missing or unclear, and do not dispatch
 - `goal`: the gain over the original baseline as a fraction, `0.1` for 10%. A lower latency is a gain. Omit it when the
   request states none.
 - `mode`: `round` (default) or `acceptance`.
-- `estimate`: what the estimate below printed for this round.
 - `granted`: what the request allows to change, `{"arguments": {"mem-fraction-static": ["0.88", "0.9"]}, "env": {}}`, in the
   request's own names and values.
 - `settings`: the granted settings to test in this round, each for one cause of the diagnosis:
@@ -81,7 +80,8 @@ Every dispatch but the final acceptance is a step: set `step` to `"true"`.
    Where there is an interface, look for the Points of the hotspot in the op's files under `impls/` and in `schemas` of the
    first round.
 4. **Dispatch all of them at once**, in one answer, one run for each hotspot, but for the plugin steps that have to follow
-   one another, as below:
+   one another, as below. Go by `max_gain`, the largest first: it is the share of the time and the distance to the
+   hardware's limit in one number, and the runs get their GPUs in that order.
    - **A file with a kernel has its Points**: `kernel_campaign` with that file as `schema`.
    - **Only a schema without a kernel has them**: `kernel_campaign` with the path of that schema and
      - `points`: of its Points only those that the shapes in the diagnosis show the measured load to use, copied exactly. The
@@ -96,18 +96,27 @@ Every dispatch but the final acceptance is a step: set `step` to `"true"`.
    section "The plan". Give `branch` as `shepherd/inference-<request>`. A schema that is split by its Points goes out as one
    target for each regime, each in a run of its own. The hotspot with the largest `max_gain` may have several runs, in
    different backends.
-5. **Decide on an end-to-end run whenever a kernel run ends.** Give the slowest speedup of each untested kernel by its
-   hotspot, over the served kernel, or over the baseline where AKLR serves none, and `--last` when no kernel or plugin run
-   is left. The command counts only the best kernel of each hotspot:
+
+   Give every `kernel_campaign` the input `then`, a string with the next end-to-end step in JSON, its target as above:
+   `{"workflow":"inference-campaign","targets":[{"id":"e2e",...}]}`.
+5. **Test end to end once, when all kernels are done.** A round takes long, and it tests all new kernels together. A program
+   starts the step in `then` when the last kernel run has met its goal and no other run is working or waits for you. Never dispatch a round while a kernel or plugin run is working, or while one is still to be continued
+   or dispatched, however large its expected gain is.
+
+   You are woken for a kernel run that did not meet its goal and for every plugin run. Continue or dispatch what follows, with
+   the same `then`. Whichever run you were woken for, when nothing is left to dispatch and no run is working, dispatch the
+   round yourself if a kernel or an interface is untested: the program starts none after a run that woke you.
+6. **After a round** do what its `next` says, with new hotspots from 3 on. A round that changed nothing has no new diagnosis:
+   the last one holds. Write in your ledger entry what the kernels should have given and what the round measured. The command
+   takes the slowest speedup of each kernel, by its hotspot, over the served kernel, or over the baseline where AKLR served
+   none:
 
    ```bash
    python3 harness/automations/shepherd/scripts/inference/hotspots.py estimate \
-     --evidence /tmp/gh-aw/agent/evidence [--last] <hotspot id>=<speedup> ...
+     --evidence /tmp/gh-aw/agent/evidence <hotspot id>=<speedup> ...
    ```
 
-   Dispatch a round with the printed `estimate` only when `worth_an_e2e_run` is true. Otherwise wait with `noop`.
-6. **After a round** do what its `next` says. With new hotspots go on at 3, without waiting for kernel runs that are still
-   working. A round that changed nothing has no new diagnosis: the last one holds.
+   When a kernel covers only some of a hotspot's calls, its share is only theirs: say so instead of using the whole.
 
 Tell the user with `add_comment`, once, when the `max_gain` of all remaining hotspots together cannot reach the goal, and go
 on with those worth doing.
@@ -118,9 +127,12 @@ it needs. Go on with the rest.
 ## The plugin step
 
 `plugin_campaign` takes one target: `id` (`plugin-<hotspot id>`), `workload`, `concurrency`, `hotspot` (the hotspot's object
-from `hotspots.json`, unchanged) and `language` (`flydsl` by default, `triton` or `hip`). It commits the interface with its
-schemas only when the workload calls it. When it did not, read its report before you try once more, and never start kernel work
-on it.
+from `hotspots.json`, unchanged), `findings` (what earlier tries showed, a text) and `language` (`flydsl` by default, `triton` or `hip`). It commits the interface with its
+schemas only when the workload calls it. When it did not, never start kernel work on it. Read `results/calls.json` of the run,
+the calls that AKLR's routes and ops saw and how each ended, and try once more with `findings`: one that is absent there was
+never called, so the interface has to attach to another function of the hotspot's `stack`, and `out_of_contract` or another
+reason says what declined it. Where the hotspot has no `stack`, an earlier diagnosis wrote it: say in `findings` that the
+functions on the way are not known from the trace.
 
 Plugin steps that would change the same op run one after another, because the second to commit would conflict. They are those
 of hotspots whose calls go through the same function or class of the engine, as `call_site` shows, or that would extend the
@@ -141,7 +153,7 @@ for kernel runs of the dropped interface. After a second drop leave the hotspot 
 ## The end
 
 Go to final acceptance when a round's `next` says so, or when every remaining `max_gain` is below the noise or outside of what
-is allowed. Wait first for the end-to-end step that is running. Kernel runs that are still working do not matter.
+is allowed. Wait first for the runs that are working.
 
 Dispatch `inference_campaign` with `mode` `acceptance` and without `step`. It measures the original baseline and the
 accumulated version at every concurrency, repeats the goal's, and runs the accuracy benchmark. It completes the request when,

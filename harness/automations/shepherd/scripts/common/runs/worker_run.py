@@ -37,6 +37,7 @@ class WorkerRun:
         self.request = title["request"]
         # Shepherd decides what follows a step even when it met its goals.
         self.is_step = bool(title["step"])
+        self.workflow = Path(data["path"]).stem
         self.id = data["id"]
         self.attempt = data["run_attempt"]
         self.attempt_id = f"{self.id}-{self.attempt}"
@@ -47,28 +48,43 @@ class WorkerRun:
         self.attempt_started_at = parse_time(data["run_started_at"])
         # Only for a finished run.
         self.ended_at = parse_time(data["updated_at"])
-        self.rerun_deadline = parse_time(data["created_at"]) + RERUN_PERIOD
+        self.created_at = parse_time(data["created_at"])
+        self.rerun_deadline = self.created_at + RERUN_PERIOD
 
     @cached_property
     def artifacts(self):
         return self.repository.list_artifacts(self.id)
 
     @cached_property
-    def target_ids(self):
-        """The targets of the checked plan. Empty for a run that has none, or not yet."""
+    def plan(self):
+        """The checked plan. Empty for a run that has none, or not yet."""
         artifact = self.find_artifact("plan")
         if not artifact:
-            return set()
+            return {}
         with tempfile.TemporaryDirectory() as directory:
             self.repository.download_artifact(artifact, directory)
-            targets = json.loads(Path(directory, "plan.json").read_text())["targets"]
+            return json.loads(Path(directory, "plan.json").read_text())
+
+    @property
+    def target_ids(self):
+        targets = self.plan.get("targets")
         # A plan that was not accepted still holds the text it was given.
         return {target["id"] for target in targets} if isinstance(targets, list) else set()
+
+    @property
+    def next_step(self):
+        """The `workflow` and `targets` to start once every step of the request has ended, or None."""
+        return json.loads(self.plan.get("then") or "null")
 
     @property
     def met_goals(self):
         # actions/finish leaves the artifact when an attempt succeeded with a goal open.
         return self.conclusion == "success" and not self.find_artifact(f"goals-open-{self.attempt}")
+
+    @property
+    def names_next_step(self):
+        """Whether the run met its goals and nobody has to decide what follows."""
+        return self.met_goals and self.next_step is not None
 
     @property
     def completes_request(self):
@@ -139,6 +155,26 @@ class WorkerRuns:
 
     def of_request(self, request):
         return Request([run for run in self.all if run.request == request and not run.was_denied])
+
+    def next_step_after(self, run):
+        """The run of the step that the run names as the next one, started after it ended, or None.
+
+        One that was denied admission counts: starting it again would be denied too.
+        """
+        workflow = run.next_step["workflow"]
+        return next(
+            (
+                other
+                for other in self.all
+                if (other.request, other.workflow) == (run.request, workflow)
+                and other.created_at >= run.ended_at
+            ),
+            None,
+        )
+
+    def has_started_next_step(self, run):
+        next_run = self.next_step_after(run) if run.names_next_step else None
+        return next_run is not None and not next_run.was_denied
 
     def before(self, run_id, request, issue):
         """The runs before `run_id` on the same issue, or of the same request when `issue` is 0."""

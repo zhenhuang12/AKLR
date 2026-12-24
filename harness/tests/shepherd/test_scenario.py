@@ -118,6 +118,21 @@ def test_a_plan_whose_targets_cannot_be_grouped_is_refused(job, monkeypatch):
     assert "`no node fits`" in report(job)[1]
 
 
+@pytest.mark.parametrize(
+    "then",
+    [
+        "next",
+        "[]",
+        '{"workflow": "kernel-campaign"}',
+        '{"workflow": "kernel_campaign", "targets": []}',
+    ],
+)
+def test_a_plan_whose_next_step_could_not_be_started_is_refused(job, monkeypatch, then):
+    with pytest.raises(SystemExit, match="refused"):
+        dispatch(monkeypatch, [{"id": "one", "model": "m"}], then=then)
+    assert not (job / "output").exists()
+
+
 def test_a_result_saved_for_another_plan_does_not_count(job, monkeypatch):
     dispatch(monkeypatch, [{"id": "one", "model": "new"}])
     Result(target=ExampleTarget(id="one", model="old"), outcome=Outcome.SUCCESS, goal_met=True).save()

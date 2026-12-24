@@ -278,7 +278,7 @@ def test_two_versions_alternate_on_their_own_servers(tmp_path, versions, host):
     assert point["raw"]["total_token_throughput"] == 4800.0 and point["raw"]["p90_ttft_ms"] == 500.0
     # the served check of B, then the four repetitions
     trace, *servers = host.servers
-    assert trace["env"]["AKLR_TRACE"] == "op"
+    assert trace["env"]["AKLR_TRACE"] == "all"
     assert all("AKLR_TRACE" not in server["env"] for server in servers)
     assert all(server["env"]["AKLR_DISABLE"] == "0" for server in servers)
     assert [server["env"].get("AKLR_MEASURED_DIR") for server in servers] == [
@@ -363,6 +363,19 @@ def test_calls_logged_by_several_ranks_are_one_call(tmp_path):
     log.write_text("\n".join([SERVED, SERVED.replace("pid=7", "pid=8"), "unrelated"]))
     (call,) = served.read_calls(log)
     assert call["processes"] == 2 and call["kernel"].endswith(KERNEL_HASH)
+
+
+def test_a_route_that_the_engine_called_is_listed_once(tmp_path):
+    line = "W [aklr plugin] pid=%d framework=sglang target=sglang.a.f route=toy result=fallback reason=out_of_contract"
+    log = tmp_path / "server.log"
+    log.write_text("\n".join([line % 7, SERVED, line % 8]))
+    (route,) = served.read_routes(log)
+    assert route == {
+        "target": "sglang.a.f",
+        "route": "toy",
+        "result": "fallback",
+        "reason": "out_of_contract",
+    }
 
 
 def test_an_op_the_run_never_reached_is_named(tmp_path):

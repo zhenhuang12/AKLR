@@ -165,7 +165,7 @@ def test_a_simulated_request_runs_from_the_baseline_to_final_acceptance(request_
     assert Path("results/diagnosis/hotspots.json").is_file()
 
     # The batch is worse, so each is tested on its own.
-    second = request_.run(simulate={"fast": 0.06, "slow": -0.09}, estimate=0.05)
+    second = request_.run(simulate={"fast": 0.06, "slow": -0.09})
     assert [(trial["tested"], trial["kept"]) for trial in second["trials"]] == [
         (["fast", "slow"], False),
         (["fast"], True),
@@ -174,7 +174,7 @@ def test_a_simulated_request_runs_from_the_baseline_to_final_acceptance(request_
     assert second["total_gain"] == pytest.approx(0.06) and second["improved"]
     assert "fast" in " ".join(request_.files()) and "slow" not in " ".join(request_.files())
     report = request_.report()
-    for text in ("+6.0%", "+5.0%", "slow"):
+    for text in ("+6.0%", "slow"):
         assert text in report
 
     third = request_.run(simulate={"small": 0.004})

@@ -79,7 +79,7 @@ When the plan is complete, call `kernel_campaign` once, or once for each step as
 `kernel-campaign` directly may authorize delivery. A request of its own has one campaign at a time: a second dispatch is
 refused unless it continues the latest one after it ended.
 
-When the kernels are one step of an inference request, add two inputs. `step` is `"true"`. `branch` is the request's work
+When the kernels are one step of an inference request, add three inputs. `then` is the step that follows, as its playbook says. `step` is `"true"`. `branch` is the request's work
 branch, `shepherd/inference-<request>`: the campaign then reads its files, starts and compares on the newest commit of that
 branch, with its new kernels and plugin interfaces, instead of `main`. Dispatch one campaign for each target, so that each
 returns as soon as it is done. For the end-to-end estimate use the report's speedup over the served kernel. Where the

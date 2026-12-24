@@ -75,9 +75,12 @@ def run(monkeypatch, exported, failing=None, **changes):
 
     for module in (plugin_worker, workload_cli):
         monkeypatch.setattr(module, "run_in_version", run_in_version)
-    monkeypatch.setattr(
-        WorkloadCli, "export_calls", lambda self, version, directory: commands.append("workload")
-    )
+
+    def export_calls(self, version, directory):
+        commands.append("workload")
+        self.calls = {"fallbacks": [{"contract": "moe_gate@1.0", "reason": "out_of_contract"}]}
+
+    monkeypatch.setattr(WorkloadCli, "export_calls", export_calls)
     monkeypatch.setenv("GROUP_TARGETS", json.dumps([{**FIELDS, **changes}]))
     code = plugin_worker.main()
     return code, json.loads(Path("results/plugin-moe.json").read_text()), commands
@@ -97,7 +100,9 @@ def test_an_interface_that_the_workload_calls_is_kept_with_its_schemas(job, monk
 def test_an_interface_that_the_workload_does_not_call_is_not_kept(job, monkeypatch):
     code, result, _ = run(monkeypatch, ["other/impls/flydsl/x/1.json"])
     assert code == 0 and result["goal_met"] is False
-    assert "does not call" in result["details"]["reason"] and not Path("results/commit.patch").exists()
+    # The next try has to know where the calls went.
+    assert "out_of_contract" in Path("results/calls.json").read_text()
+    assert "no call reached" in result["details"]["reason"] and not Path("results/commit.patch").exists()
 
 
 def test_a_failed_hook_test_ends_before_the_workload(job, monkeypatch):

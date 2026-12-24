@@ -17,6 +17,7 @@ from common.runs.delegation import Delegation, target_ids
 from common.runs.worker_run import Refused, WorkerRuns
 
 REQUEST = "comment-7"
+WORKERS = ("kernel-campaign.yml", "inference-campaign.yml")
 
 
 class GitHub:
@@ -33,10 +34,11 @@ class GitHub:
 
     # What the workflows do.
 
-    def dispatch(self, *targets, continues="", step=True):
+    def dispatch(self, *targets, continues="", step=True, then=""):
         """Shepherd dispatches a Worker, whose plan job has not started."""
-        run = self._add_run(f"Example #42 ({REQUEST}){' step' if step else ''}", "worker")
-        run["inputs"] = {"targets": json.dumps([{"id": id} for id in targets]), "continues": str(continues)}
+        run = self._add_run(f"Example #42 ({REQUEST}){' step' if step else ''}", "kernel-campaign.yml")
+        targets = json.dumps([{"id": id} for id in targets])
+        run["inputs"] = {"targets": targets, "continues": str(continues), "then": then}
         return run["id"]
 
     def plan(self, id):
@@ -71,11 +73,12 @@ class GitHub:
 
     def wake(self):
         """The wake job: the Worker runs that Shepherd was woken for."""
-        shepherds = self.last_id
+        last_id = self.last_id
         assert Delegation(self).wake_shepherd() == []
-        woken = [run for id, run in self.runs.items() if id > shepherds]
+        woken = [run for id, run in self.runs.items() if id > last_id and run["path"] == "shepherd.lock.yml"]
         for run in woken:
             Delegation(self).check_wake(run["resumes"], run["id"])
+            self._end(run, "success")
         return [int(run["resumes"]) for run in woken]
 
     def say(self, text):
@@ -86,7 +89,7 @@ class GitHub:
 
     def running(self):
         return [
-            id for id, run in self.runs.items() if run["path"] == "worker" and run["status"] != "completed"
+            id for id, run in self.runs.items() if run["path"] in WORKERS and run["status"] != "completed"
         ]
 
     def tick(self):
@@ -126,8 +129,7 @@ class GitHub:
     def list(self, path, key=None):
         if key == "workflow_runs":
             workflow = path.split("/")[2]
-            kind = {"shepherd.lock.yml": "shepherd", "kernel-campaign.yml": "worker"}.get(workflow)
-            return [dict(run) for run in self.runs.values() if run["path"] == kind]
+            return [dict(run) for run in self.runs.values() if run["path"] == workflow]
         if key == "jobs":
             return [{"id": int(path.split("/")[2]) * 100, "name": "finish"}]
         if path.endswith("/reactions"):
@@ -147,10 +149,16 @@ class GitHub:
 
     def send(self, method, path, body):
         parts = path.split("/")
-        if path.endswith("/dispatches"):
+        if path == "actions/workflows/inference-campaign.yml/dispatches":
+            inputs = body["inputs"]
+            step = " step" if inputs["step"] == "true" else ""
+            self._add_run(
+                f"Example #{inputs['issue']} ({inputs['request']}){step}", "inference-campaign.yml"
+            )["inputs"] = inputs
+        elif path.endswith("/dispatches"):
             inputs = body["inputs"]
             resumes = f"{inputs['resume_run']}-{inputs['resume_attempt']}"
-            shepherd = self._add_run(f"Shepherd #42 ({REQUEST}) resumes {resumes}", "shepherd")
+            shepherd = self._add_run(f"Shepherd #42 ({REQUEST}) resumes {resumes}", "shepherd.lock.yml")
             shepherd["resumes"] = inputs["resume_run"]
         elif path.endswith("/reactions"):
             self.comments[int(parts[2]) - 1]["applied"] = True
@@ -197,6 +205,123 @@ def test_three_rounds_in_which_several_workers_end_in_any_order(github):
     last = github.delegate("round-3", continues=second, step=False)
     github.end(last)
     assert github.wake() == []
+
+
+NEXT = json.dumps({"workflow": "inference-campaign", "targets": [{"id": "round"}]})
+
+
+def next_step(github):
+    """The run of the target `round` that is working, or None."""
+    return next((id for id in github.running() if "round" in github.runs[id]["inputs"]["targets"]), None)
+
+
+def test_the_last_step_that_met_its_goals_starts_the_next_one_without_shepherd(github):
+    a, b, c = (github.delegate(id, then=NEXT) for id in "abc")
+    github.end(a)
+    assert github.wake() == [] and next_step(github) is None
+    # An open goal is for Shepherd to decide on.
+    github.end(b, met=False)
+    assert github.wake() == [b]
+    again = github.delegate("b", continues=b, then=NEXT)
+    github.end(c)
+    assert github.wake() == [] and next_step(github) is None
+    github.end(again)
+    assert github.wake() == []
+    round = next_step(github)
+    assert github.plan(round)
+    assert github.runs[round]["display_title"].endswith(" step")
+    # Once, whatever ends or is lost.
+    assert github.wake() == [] and github.running() == [round]
+    github.end(round)
+    assert github.wake() == [round] and github.running() == []
+
+    # A round again, though the earlier one had the same target.
+    d = github.delegate("d", continues=round, then=NEXT)
+    github.end(d)
+    assert github.wake() == []
+    assert github.plan(next_step(github))
+
+
+def test_the_next_step_waits_for_a_step_that_shepherd_has_to_decide_on(github):
+    a, plugin = github.delegate("a", then=NEXT), github.delegate("plugin")
+    github.end(a)
+    github.end(plugin)
+    assert github.wake() == [plugin] and next_step(github) is None
+
+
+def test_shepherd_decides_when_it_was_deciding_on_the_request_already(github):
+    a, plugin = github.delegate("a", then=NEXT), github.delegate("plugin")
+    github.end(plugin)
+    github.wake()
+    shepherd = github.runs[github.last_id]
+    shepherd.update(status="in_progress", conclusion=None)
+    github.end(a)
+    assert github.wake() == [a] and next_step(github) is None
+
+
+def test_a_paused_request_starts_no_next_step(github):
+    a = github.delegate("a", then=NEXT)
+    github.end(a)
+    github.say(f"pause {REQUEST}")
+    assert github.wake() == [] and github.running() == []
+
+
+def test_a_next_step_that_was_refused_is_not_started_again(github):
+    a, b = github.delegate("a", then=NEXT), github.delegate("b", then=NEXT)
+    github.end(a)
+    for _ in range(3):
+        github.end(b, "failure")
+        github.wake()
+        b = github.dispatch("b", continues=b, then=NEXT)
+        github.plan(b)
+    # Shepherd asked a person after the third failure in a row.
+    assert github.wake() == [] and not github.plan(next_step(github))
+    assert github.wake() == [] and github.running() == []
+
+
+def test_the_next_step_waits_for_a_paused_run(github):
+    a, b = github.delegate("a", then=NEXT), github.delegate("b", then=NEXT)
+    github.say(f"pause {b}")
+    github.end(a)
+    assert github.wake() == [] and next_step(github) is None
+    github.say(f"resume {b}")
+    github.end(b)
+    assert github.wake() == [] and next_step(github)
+
+
+def test_a_worker_dispatched_while_the_wake_job_reads_is_seen(github, monkeypatch):
+    plugin, a = github.delegate("plugin"), github.delegate("a", then=NEXT)
+    github.end(plugin)
+    github.wake()
+    shepherd = github.runs[github.last_id]
+    shepherd.update(status="in_progress", conclusion=None)
+    github.end(a)
+    read = github.list
+
+    def read_while_shepherd_ends(path, key=None):
+        found = read(path, key)
+        if key == "workflow_runs" and shepherd["status"] != "completed":
+            github._end(shepherd, "success")
+            github.delegate("late", continues=plugin)
+        return found
+
+    monkeypatch.setattr(github, "list", read_while_shepherd_ends)
+    Delegation(github).wake_shepherd()
+    assert next_step(github) is None
+
+
+def test_a_resumed_request_goes_on_with_its_next_step_once(github):
+    a = github.delegate("a", then=NEXT)
+    github.end(a)
+    github.wake()
+    round = next_step(github)
+    assert github.plan(round)
+    github.say(f"pause {REQUEST}")
+    github.say(f"resume {REQUEST}")
+    assert github.running() == [round]
+    github.end(round)
+    assert github.wake() == [round]
+    assert github.wake() == [] and github.running() == []
 
 
 def test_a_last_worker_that_missed_its_goal_wakes_shepherd_while_a_later_one_runs(github):

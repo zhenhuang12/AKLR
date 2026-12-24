@@ -23,14 +23,21 @@ WAKE_PERIOD = timedelta(days=7)
 
 
 class Delegation:
-    def __init__(self, repository):
+    def __init__(self, repository, worker_repository=None):
+        """`worker_repository` starts Workers, whose end has to start a workflow. By default it is the same one."""
         self.repository = repository
-        self.runs = WorkerRuns(repository)
+        self.worker_repository = worker_repository or repository
         # The Shepherd runs that were woken for each Worker attempt.
         self.wakes = defaultdict(list)
+        # The requests that Shepherd is deciding on.
+        self.requests_under_decision = set()
         for title, data in recent_runs(repository, SHEPHERD_WORKFLOW):
             if title["woken_for"]:
                 self.wakes[title["woken_for"]].append(data["id"])
+            if data["status"] != "completed":
+                self.requests_under_decision.add(title["request"])
+        # Read last, so that it has what a Shepherd that ended before dispatched.
+        self.runs = WorkerRuns(repository)
 
     def admit(self, request_id, issue, continues, run_id, is_step=False, targets=None):
         """Check that the run `run_id` may delegate the request. `continues` is the run it continues, or empty.
@@ -80,15 +87,17 @@ class Delegation:
             if others and not continued:
                 raise Refused(f"{request_id} was already delegated to run {others[-1].id}")
             return continued
-        # Shepherd knew of the runs that are older than itself. A newer one with the same target is a repetition.
-        shepherd_run_id = max(self.wakes[continued.attempt_id], default=0) if continued else 0
+        # Shepherd knew of the runs that are older than itself. A newer one with the same target is a repetition. Without
+        # Shepherd, wake_shepherd started the next step, and knew of those older than the end of the run it continues.
+        known = max(self.wakes[continued.attempt_id], default=None) if continued else 0
         for run in others:
             shared = ", ".join(sorted(targets & run.target_ids))
             if not shared:
                 continue
             if not run.is_finished:
                 raise Refused(f"run {run.id} is working on {shared}")
-            if run.id > shepherd_run_id:
+            is_known = run.id <= known if known is not None else run.created_at < continued.ended_at
+            if not is_known:
                 raise Refused(f"{shared} was already delegated to run {run.id}")
             if last_applied_action(run) in ("pause", "cancel"):
                 raise Refused(f"a person stopped run {run.id}, which has {shared}")
@@ -106,19 +115,38 @@ class Delegation:
     def wake_shepherd(self):
         """Wake Shepherd for every recent attempt that needs a decision. Returns the errors.
 
-        All recent runs are checked, not only the one that just ended, which makes up for lost events.
+        All recent runs are checked, not only the one that just ended, which makes up for lost events. A step that met
+        its goals and names the next step needs none: the last one to end starts it.
         """
         errors = []
-        since = datetime.now(timezone.utc) - WAKE_PERIOD
+        continued_requests = set()
         for run in self.runs.all:
-            if run.attempt_started_at < since or self.wakes[run.attempt_id]:
-                continue
             try:
-                if not self._settled_reason(run):
+                if run.request in continued_requests or not self._needs_answer(run):
+                    continue
+                if not run.names_next_step or run.request in self.requests_under_decision:
                     self._dispatch_shepherd(run)
+                elif self._is_last_step(run):
+                    self._dispatch_next_step(run)
+                    continued_requests.add(run.request)
             except GitHubError as error:
                 errors.append(f"run {run.id}: {error}")
         return errors
+
+    def _needs_answer(self, run):
+        """Whether the run ended lately and neither Shepherd nor a next step has followed."""
+        is_recent = run.attempt_started_at >= datetime.now(timezone.utc) - WAKE_PERIOD
+        return is_recent and not self.wakes[run.attempt_id] and not self._settled_reason(run)
+
+    def _is_last_step(self, run):
+        """Whether nothing of the request is running or paused, and Shepherd has no other run to decide on."""
+        request = self.runs.of_request(run.request)
+        return all(
+            other.is_finished
+            and (other.names_next_step or not self._needs_answer(other))
+            and (request.continuation_of(other) or last_applied_action(other) != "pause")
+            for other in request.runs
+        )
 
     def _settled_reason(self, run):
         """Why Shepherd has nothing to decide about the run, or None."""
@@ -130,9 +158,12 @@ class Delegation:
             return "it was denied admission"
         if run.completes_request:
             return "it met its goals"
-        continuation = self.runs.of_request(run.request).continuation_of(run)
+        request = self.runs.of_request(run.request)
+        continuation = request.continuation_of(run)
         if continuation:
             return f"run {continuation.id} continued it"
+        if run.names_next_step and (next_run := self.runs.next_step_after(run)):
+            return f"run {next_run.id} is its next step"
         if run.conclusion == "cancelled" and not run.issue:
             return "it was cancelled and has no issue to ask on"
         return self._stop_reason(run.issue, run.request, run)
@@ -154,8 +185,22 @@ class Delegation:
             "resume_run": str(run.id),
             "resume_attempt": str(run.attempt),
         }
-        path = f"actions/workflows/{SHEPHERD_WORKFLOW}/dispatches"
-        self.repository.send("POST", path, {"ref": "main", "inputs": inputs})
+        dispatch(self.repository, SHEPHERD_WORKFLOW, inputs)
+
+    def _dispatch_next_step(self, run):
+        inputs = {
+            "issue": str(run.issue or ""),
+            "request": run.request,
+            "targets": json.dumps(run.next_step["targets"]),
+            "continues": str(run.id),
+            "step": "true",
+            "reason": "every step before it has ended",
+        }
+        dispatch(self.worker_repository, f"{run.next_step['workflow']}.yml", inputs)
+
+
+def dispatch(repository, workflow, inputs):
+    repository.send("POST", f"actions/workflows/{workflow}/dispatches", {"ref": "main", "inputs": inputs})
 
 
 def target_ids(targets):
@@ -199,7 +244,7 @@ def run_admission(delegation, arguments):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("wake", help="wake Shepherd for the runs that need a decision")
+    commands.add_parser("wake", help="wake Shepherd, or start the next step")
     admit = commands.add_parser("admit", help="refuse a repeated or stopped request")
     admit.add_argument("--by", choices=["shepherd", "worker"], required=True, help="who asks")
     admit.add_argument("--request", required=True)
@@ -209,10 +254,11 @@ def main():
     admit.add_argument("--targets", default="", help="the Worker's targets as JSON")
     arguments = parser.parse_args()
 
-    delegation = Delegation(Repository(os.environ["GITHUB_REPOSITORY"]))
+    repository = Repository(os.environ["GITHUB_REPOSITORY"])
     if arguments.command == "admit":
-        run_admission(delegation, arguments)
+        run_admission(Delegation(repository), arguments)
     else:
+        delegation = Delegation(repository, Repository(repository.name, os.environ["WORKER_TOKEN"]))
         sys.exit("\n".join(delegation.wake_shepherd()) or None)
 
 

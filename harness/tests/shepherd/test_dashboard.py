@@ -32,6 +32,7 @@ class Repository:
                 "id": id,
                 "run_attempt": attempt,
                 "display_title": f"Example #{issue} (comment-{id})",
+                "path": ".github/workflows/example.yml",
                 "status": "completed" if conclusion else "in_progress",
                 "conclusion": conclusion,
                 "actor": {"type": "Bot"},

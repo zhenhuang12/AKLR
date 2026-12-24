@@ -28,8 +28,6 @@ class InferenceTarget(Target):
     metric: str = METRICS[0]
     # The gain to reach over the original baseline, 0.1 for 10%. None: as much as possible.
     goal: float | None = None
-    # The end-to-end gain that `hotspots.py estimate` expects of this round's kernels.
-    estimate: float | None = None
     # What the requester allows to change: {"arguments" | "env": {name: [values]}}.
     granted: dict = field(default_factory=dict)
     # The allowed settings to test in this round, each as {"arguments" | "env": {name: value}}.
@@ -48,7 +46,6 @@ class InferenceTarget(Target):
         self._check(self.mode in MODES, "mode", f"one of {MODES}")
         self._check(self.metric in METRICS, "metric", f"one of {METRICS}")
         self._check(self.goal is None or is_fraction(self.goal), "goal", "a fraction such as 0.1, or null")
-        self._check(self.estimate is None or is_fraction(self.estimate), "estimate", "a fraction, or null")
         self._check(
             all(map(self._is_granted, self.settings)), "settings", "single settings that `granted` allows"
         )
@@ -95,7 +92,6 @@ class InferenceScenario(Scenario):
         return {
             "Round": details.get("round", "-"),
             "Gain": percent(details.get("gain")),
-            "Estimated": percent(details.get("estimate")),
             "Total gain": percent(details.get("total_gain")),
             "Goal": percent(target.goal) if target.goal is not None else "as much as possible",
             "Next": as_code(details.get("next") or details.get("reason")),
