@@ -284,6 +284,58 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={"has_freqs": True, "has_positions": True},
         layout_variant_name="padded_pages",
     ),
+    # DeepSeek-V4's OPUS sparse prefill shrunk: 16 heads (TP4), 8 queries; a SWA layer (one source, a CSR of
+    # 8 x 16 capacity over 32 rows), then a compressor layer (the compressed top-k, then the SWA rows)
+    PointSpec(
+        contract_id="dsv4_sparse_prefill@1.0",
+        axes={
+            "n_tokens": 8,
+            "n_heads": 16,
+            "n_rows": 32,
+            "n_indices": 128,
+            "n_extend_rows": 1,
+            "n_extend_indices": 1,
+            "n_offsets": 9,
+        },
+        dtypes={
+            "q": "bfloat16",
+            "kv": "bfloat16",
+            "indices": "int32",
+            "indptr": "int32",
+            "attn_sink": "float32",
+            "extend_kv": None,
+            "extend_indices": None,
+            "extend_indptr": None,
+            "output": "bfloat16",
+        },
+        attrs={"has_extend_kv": False, "has_extend_indices": False, "has_extend_indptr": False},
+        layout_variant_name="row_major",
+    ),
+    PointSpec(
+        contract_id="dsv4_sparse_prefill@1.0",
+        axes={
+            "n_tokens": 8,
+            "n_heads": 16,
+            "n_rows": 24,
+            "n_indices": 64,
+            "n_extend_rows": 32,
+            "n_extend_indices": 128,
+            "n_offsets": 9,
+        },
+        dtypes={
+            "q": "bfloat16",
+            "kv": "bfloat16",
+            "indices": "int32",
+            "indptr": "int32",
+            "attn_sink": "float32",
+            "extend_kv": "bfloat16",
+            "extend_indices": "int32",
+            "extend_indptr": "int32",
+            "output": "bfloat16",
+        },
+        attrs={"has_extend_kv": True, "has_extend_indices": True, "has_extend_indptr": True},
+        layout_variant_name="row_major",
+    ),
     # GLM-5.2's DSA indexer shrunk: 16 heads (32 on GLM-5.2) and narrow projections, its
     # 128-value heads and keys, 64-value RoPE part and one index-K page as sglang holds them on
     # aiter
