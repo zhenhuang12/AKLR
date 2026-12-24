@@ -10,10 +10,17 @@ custom all-reduce, aiter's ``CustomAllreduce`` as SGLang builds it on ROCm (``di
 place, the graph captured inside the communicator's ``capture`` as SGLang's ``graph_capture`` does (the timing's
 graphs are, ``profile``). SGLang builds both over its group's CPU (gloo) group; here over a gloo group of validation's
 ranks, torch.distributed's default group, once a process and device: the quick all-reduce's regime is read at its
-construction and set per call here, as the kernel takes it per launch."""
+construction and set per call here, as the kernel takes it per launch.
+
+aiter's custom all-reduce (0.1.30.post2's) trades its IPC handles through torch.distributed's default store, read
+again for each buffer pool it builds (at its construction and after each graph capture), and asserts that it is a
+TCPStore, as SGLang's server's is. Validation's ranks meet over a ``file://`` rendezvous, a FileStore: from the first
+custom all-reduce on, a TCPStore of the group's ranks stands in for the default store for the process's life
+(``_tcp_default_store``)."""
 
 from __future__ import annotations
 
+import datetime
 import os
 from contextlib import ExitStack, contextmanager
 
@@ -22,6 +29,57 @@ from aklr.core.contract.baseline import DistOpBaseline
 __all__ = ["TpAllReduceBaseline"]
 
 _REGIME = "ROCM_QUICK_REDUCE_QUANTIZATION"
+# a rank's wait on the others at the stand-in store: for its connection, and at each read of a handle a peer has yet
+# to write
+_STORE_WAIT = datetime.timedelta(seconds=300)
+
+
+def _group_store():
+    """A TCPStore of torch.distributed's default group, whose ranks are processes of one host: rank 0 hosts it on a
+    free loopback port, which the others get over the group. Every rank calls it at the same point, and every rank
+    raises where any rank's set-up failed."""
+    import torch
+    import torch.distributed as dist
+
+    rank, world = dist.get_rank(), dist.get_world_size()
+    store, failure = None, None
+    # the port, 0 where rank 0 could host none
+    port = torch.zeros(1, dtype=torch.int64)
+    try:
+        if rank == 0:
+            store = dist.TCPStore(
+                "127.0.0.1", 0, world, is_master=True, timeout=_STORE_WAIT, wait_for_workers=False
+            )
+            port[0] = store.port
+    except Exception as e:  # noqa: BLE001 -- every rank must still reach the collectives
+        failure = f"{type(e).__name__}: {e}"
+    dist.broadcast(port, src=0)
+    try:
+        if rank != 0 and int(port[0]):
+            store = dist.TCPStore("127.0.0.1", int(port[0]), world, is_master=False, timeout=_STORE_WAIT)
+    except Exception as e:  # noqa: BLE001 -- as above
+        failure = f"{type(e).__name__}: {e}"
+    failed = torch.tensor([store is None], dtype=torch.int32)
+    dist.all_reduce(failed, op=dist.ReduceOp.MAX)
+    if int(failed[0]):
+        raise RuntimeError(f"the group's TCP store could not be set up ({failure or 'on another rank'})")
+    return store
+
+
+def _tcp_default_store() -> None:
+    """torch.distributed's default store a TCPStore of the group's ranks (``_group_store``) from now on, for the
+    process's life, where it is not one below its prefixes already (then it is kept). Every rank calls it at the same
+    point."""
+    import torch.distributed as dist
+
+    c10d = dist.distributed_c10d
+    inner = c10d._get_default_store()
+    while isinstance(inner, dist.PrefixStore):
+        inner = inner.underlying_store
+    if isinstance(inner, dist.TCPStore):
+        return
+    tcp = _group_store()
+    c10d._get_default_store = lambda: tcp
 
 
 @contextmanager
@@ -86,13 +144,15 @@ class TpAllReduceBaseline(DistOpBaseline):
 
     def _custom(self, tp_size: int, device):
         """aiter's custom all-reduce of the ``tp_size`` ranks on ``device``, as SGLang builds it, at the first call
-        (every rank's first call together: its construction is collective)."""
+        (every rank's first call together: its construction is collective), the default store a TCPStore
+        (``_tcp_default_store``)."""
         if device not in self._customs:
             import torch.distributed as dist
             from aiter.dist.device_communicators.custom_all_reduce import CustomAllreduce
 
             if not dist.is_initialized() or dist.get_world_size() != tp_size:
                 raise NotImplementedError(f"aiter's custom all-reduce needs a group of {tp_size} ranks")
+            _tcp_default_store()
             comm = CustomAllreduce(group=dist.new_group(backend="gloo"), device=device)
             if comm.disabled:
                 raise NotImplementedError("aiter's custom all-reduce is off on these ranks")
