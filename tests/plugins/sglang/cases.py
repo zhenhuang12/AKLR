@@ -2609,4 +2609,12 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={"tp_size": 1, "codec": "int6"},
         layout_variant_name="row_major",
     ),
+    # the same sum as aiter's custom all-reduce takes it, bf16 as it is (DeepSeek-V4.1-Flash's decode sums), one rank
+    PointSpec(
+        contract_id="tp_all_reduce@1.0",
+        axes={"n_tokens": 4, "hidden_size": 256},
+        dtypes={"inp": "bfloat16", "out": "bfloat16"},
+        attrs={"tp_size": 1, "codec": "bf16"},
+        layout_variant_name="row_major",
+    ),
 )

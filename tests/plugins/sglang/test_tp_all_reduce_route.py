@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 
-"""sglang 1.0.0's tensor-parallel all-reduce of DeepSeek-V4.1-Flash's prefill rows, where its group hands a call to
-its quick all-reduce (``GroupCoordinator._all_reduce_out_place`` with method ``qr``), served by AKLR's
-``tp_all_reduce`` at the group's codec: the ranks agree on the dispatcher's verdict once a width, the serving kernel's
-group is set up through its runtime and watched; every other call stays sglang's."""
+"""sglang 1.0.0's tensor-parallel all-reduce of DeepSeek-V4.1-Flash's rows, where its group hands a call to its quick
+all-reduce (``GroupCoordinator._all_reduce_out_place`` with method ``qr``, the prefill sums) or to aiter's custom
+all-reduce (method ``ca``, the decode sums, inside a CUDA graph), served by AKLR's ``tp_all_reduce`` at the group's
+codec (``bf16`` for the custom all-reduce): the ranks agree on the dispatcher's verdict once a width, outside a graph
+capture, the serving kernel's group is set up through its runtime and watched; every other call stays sglang's."""
 
 import inspect
 import sys
@@ -92,9 +93,26 @@ def runtime(monkeypatch):
     return install(monkeypatch, Runtime(KernelGroup()))
 
 
-def coordinator(regime="INT6", fp16=1, world=4, resolved="qr"):
-    """sglang's GroupCoordinator as the route reads it: its quick all-reduce at ``regime``, no CPU group (one
-    process stands for the ranks)."""
+class AiterCustomAllreduce:
+    """aiter's custom all-reduce as SGLang builds it on ROCm (``dispatch_custom_allreduce``)."""
+
+    def __init__(self, disabled=False):
+        self.disabled = disabled
+
+
+AiterCustomAllreduce.__module__ = "aiter.dist.device_communicators.custom_all_reduce"
+
+
+class SglangCustomAllreduce(AiterCustomAllreduce):
+    """SGLang's own custom all-reduce (its deterministic 1-stage one on ROCm)."""
+
+
+SglangCustomAllreduce.__module__ = "sglang.srt.distributed.device_communicators.custom_all_reduce"
+
+
+def coordinator(regime="INT6", fp16=1, world=4, resolved="qr", ca=None):
+    """sglang's GroupCoordinator as the route reads it: its quick all-reduce at ``regime``, aiter's custom all-reduce
+    (or ``ca``), no CPU group (one process stands for the ranks)."""
     return SimpleNamespace(
         unique_name="tp:0",
         world_size=world,
@@ -103,8 +121,16 @@ def coordinator(regime="INT6", fp16=1, world=4, resolved="qr"):
         qr_comm=SimpleNamespace(
             disabled=False, qr_quant_level=SimpleNamespace(name=regime), use_fp16_kernels=fp16
         ),
+        ca_comm=AiterCustomAllreduce() if ca is None else ca,
         _resolve_outplace_all_reduce_method=lambda inp: resolved,
     )
+
+
+@pytest.fixture
+def capturing(monkeypatch):
+    """The current stream capturing a CUDA graph."""
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
 
 
 def rows(*shape, dtype=torch.bfloat16):
@@ -119,7 +145,7 @@ def test_the_route_is_declared_for_sglang_1_0_0_with_its_targets_parameters():
 def test_the_contract_states_the_tp_groups_codecs():
     contract = ContractRegistry.default().get("tp_all_reduce@1.0")
     assert contract.ranks == "tp_size"
-    assert contract.attrs["codec"].values == ("int6", "int8", "int4")
+    assert contract.attrs["codec"].values == ("int6", "int8", "int4", "bf16")
     assert set(contract.attrs["tp_size"].values) == {1, 2, 4, 8}
 
 
@@ -157,16 +183,57 @@ def test_the_codec_is_the_groups_regime(op, runtime, regime):
     assert op.calls[0][2] == regime.lower()
 
 
-def test_auto_takes_the_call_where_sglang_resolves_it_to_quick_all_reduce(op, runtime):
-    ROUTE(coordinator(resolved="qr"), rows(), "auto")
-    assert len(op.calls) == 1
-    assert ROUTE(coordinator(resolved="ca"), rows(), "auto") is FallbackReason.OUT_OF_CONTRACT
+def test_the_bf16_codec_is_the_contracts_sum_rounded_once():
+    contract = ContractRegistry.default().get("tp_all_reduce@1.0")
+    (bound,) = (b for condition, b in contract.outputs["out"].error_bounds if condition == "codec == 'bf16'")
+    assert bound.min_sqnr_db >= 40.0
+    assert "'bf16'" in contract.description
+
+
+def test_a_custom_all_reduce_call_is_served_as_rows_at_bf16(op, runtime):
+    x = rows(2, 4, WIDTH)
+    out = ROUTE(coordinator(), x, "ca")
+    ((inp, tp_size, codec),) = op.calls
+    assert (tuple(inp.shape), tp_size, codec) == ((8, WIDTH), 4, "bf16")
+    assert out.shape == x.shape and torch.equal(out, x * 2)
+    assert op.asked == [((1, WIDTH), torch.bfloat16, 4, "bf16")] and len(runtime.calls) == 1
+
+
+@pytest.mark.parametrize(("resolved", "codec"), [("qr", "int6"), ("ca", "bf16")])
+def test_auto_takes_the_call_where_sglang_resolves_it(op, runtime, resolved, codec):
+    ROUTE(coordinator(resolved=resolved), rows(), "auto")
+    assert [c for _, _, c in op.calls] == [codec]
+    assert ROUTE(coordinator(resolved="pynccl"), rows(), "auto") is FallbackReason.OUT_OF_CONTRACT
+
+
+def test_a_width_agreed_outside_a_capture_is_served_inside_it_without_a_vote(op, runtime, monkeypatch):
+    ROUTE(coordinator(), rows(), "ca")
+    checks = []
+    monkeypatch.setattr(failstop, "check", lambda *args: checks.append(args))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    out = ROUTE(coordinator(), rows(48 * 6, WIDTH), "ca")
+    assert out.shape == (48 * 6, WIDTH) and len(op.calls) == 2
+    # agreed once, outside the capture; the capture neither gathers nor votes
+    assert len(op.asked) == 1 and len(runtime.calls) == 1 and not checks
+
+
+def test_a_width_first_called_inside_a_capture_stays_sglangs_without_an_agreement(op, runtime, capturing):
+    assert ROUTE(coordinator(), rows(), "ca") is FallbackReason.NOT_WARMED
+    assert not op.asked and not op.calls and not runtime.calls
+
+
+def test_a_quick_all_reduce_call_inside_a_capture_stays_sglangs(op, runtime, capturing):
+    assert ROUTE(coordinator(), rows(), "qr") is FallbackReason.OUT_OF_CONTRACT
+    assert not op.asked
 
 
 @pytest.mark.parametrize(
     ("group", "x", "method"),
     [
-        pytest.param(coordinator(), rows(), "ca", id="custom-all-reduce"),
+        pytest.param(coordinator(ca=AiterCustomAllreduce(disabled=True)), rows(), "ca", id="custom-disabled"),
+        pytest.param(coordinator(ca=SglangCustomAllreduce()), rows(), "ca", id="sglangs-custom-all-reduce"),
+        pytest.param(coordinator(), rows(WIDTH), "ca", id="custom-one-dimensional"),
         pytest.param(coordinator(), rows(), "pynccl", id="pynccl"),
         pytest.param(coordinator(regime="FP"), rows(), "qr", id="unquantized"),
         pytest.param(coordinator(fp16=0), rows(), "qr", id="bf16-kernels"),
@@ -181,13 +248,6 @@ def test_another_configuration_stays_sglangs(op, runtime, group, x, method):
 
 def test_another_model_stays_sglangs(op, runtime, monkeypatch):
     monkeypatch.setattr(Built, "flash", False)
-    assert ROUTE(coordinator(), rows(), "qr") is FallbackReason.OUT_OF_CONTRACT
-    assert not op.asked
-
-
-def test_a_graph_capture_stays_sglangs(op, runtime, monkeypatch):
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
     assert ROUTE(coordinator(), rows(), "qr") is FallbackReason.OUT_OF_CONTRACT
     assert not op.asked
 

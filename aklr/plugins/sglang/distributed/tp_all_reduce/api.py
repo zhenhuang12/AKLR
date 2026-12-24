@@ -6,15 +6,25 @@
 A DeepSeek-V4.1-Flash prefill step at TP4 all-reduces 41 sums of [16384, 5120] bf16 rows (each layer's attention
 output projection and MoE, and the embedding). SGLang hands them to its quick all-reduce at its INT6 regime
 (``GroupCoordinator.all_reduce`` -> ``outplace_all_reduce`` -> ``_all_reduce_out_place(input_, "qr")`` ->
-``QuickAllReduce.quick_all_reduce``), about 0.9 ms each, half the links' rate, overlapping nothing.
+``QuickAllReduce.quick_all_reduce``), about 0.9 ms each, half the links' rate, overlapping nothing. Its decode step
+(a DSpark verify of 48 requests: [288, 5120]) all-reduces the same 81 sums a step through the same function to aiter's
+custom all-reduce (``_all_reduce_out_place(input_, "ca")`` -> ``CustomAllreduce.custom_all_reduce``, the two-stage
+kernel), bf16 as it is, inside the decode CUDA graph: about 33 us each, 60% of the links' rate.
 
-The route takes ``_all_reduce_out_place`` where SGLang resolved the call to its quick all-reduce (``"qr"``, or
-``"auto"`` resolving to it), at a quantized regime with its fp16 cast (SGLang's default), in a process that built
-DeepSeek-V4.1-Flash, outside a graph capture, on rows of at least two dimensions, contiguous; it hands them to
-``tp_all_reduce`` as [rows, width] at the group's regime (``codec``) and returns its sum in the input's shape.
-Every other call, any group's or model's, is SGLang's. Every decision reads what every rank of the group has alike
-(the method SGLang resolved from the call's size, the shapes, the regime, the model, the capture state, the
-group's verdicts), so the ranks take the same path.
+The route takes ``_all_reduce_out_place`` where SGLang resolved the call (``"auto"`` resolving as SGLang does) to its
+quick all-reduce (``"qr"``) at a quantized regime with its fp16 cast (SGLang's default), as ``codec`` the regime, or to
+aiter's custom all-reduce (``"ca"``; not SGLang's own, its deterministic one), as ``codec`` ``bf16``; in a process
+that built DeepSeek-V4.1-Flash, on rows of at least two dimensions, contiguous; it hands them to ``tp_all_reduce`` as
+[rows, width] at that codec and returns its sum in the input's shape. Every other call, any group's or model's, is
+SGLang's. Every decision reads what every rank of the group has alike (the method SGLang resolved from the call's size,
+the shapes, the regime, the model, the capture state, the group's verdicts), so the ranks take the same path.
+
+Inside a graph capture the route takes only the custom all-reduce's calls (the quick all-reduce's stay SGLang's there),
+and of those only a width the group agreed on outside a capture: SGLang's warm-up runs of each graph, eager, call it
+first, and the op's dispatcher serves no Point inside a capture that never ran outside one. A width first called inside
+a capture stays SGLang's (``not_warmed``), with no agreement: that is a collective over the CPU group and may set up a
+kernel group. A capture does not vote (``failstop``) either: a replay runs no host code, so a wait that gave up in one is
+seen at the group's next served call outside a graph, the words being sticky.
 
 The op's kernel waits inside itself on every other rank of the group, so every rank must take the dispatcher's
 verdict alike: at a width's first call, every rank's at the same point, the group agrees on its ranks' verdicts
@@ -73,8 +83,17 @@ def _capturing() -> bool:
     return torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
 
 
-def _codec(group) -> str | None:
-    """The contract's codec of the group's quick all-reduce, None for a regime or cast it does not state."""
+def _codec(group, method: str | None) -> str | None:
+    """The contract's codec of the group's all-reduce ``method``: ``bf16`` for aiter's custom all-reduce, the quick
+    all-reduce's regime; None for another method, SGLang's own custom all-reduce, a regime or cast it does not
+    state."""
+    if method == "ca":
+        ca = getattr(group, "ca_comm", None)
+        if ca is None or ca.disabled or not type(ca).__module__.startswith("aiter."):
+            return None
+        return "bf16"
+    if method != "qr":
+        return None
     qr = getattr(group, "qr_comm", None)
     if qr is None or qr.disabled or not qr.use_fp16_kernels:
         return None
@@ -143,19 +162,29 @@ def _set_up(group, device: torch.device, package: str):
     "sglang.srt.distributed.parallel_state.GroupCoordinator._all_reduce_out_place", versions=("1.0.0",)
 )
 def _all_reduce_out_place(self, input_, outplace_all_reduce_method):
-    """The group's quick all-reduce of DeepSeek-V4.1-Flash's rows through ``tp_all_reduce`` at the group's codec, a
-    new tensor of the input's shape; every other call is SGLang's."""
+    """The group's quick or custom all-reduce of DeepSeek-V4.1-Flash's rows through ``tp_all_reduce`` at the group's
+    codec, a new tensor of the input's shape; every other call is SGLang's."""
     method = outplace_all_reduce_method
     if method == "auto":
         method = self._resolve_outplace_all_reduce_method(input_)
-    codec = _codec(self) if method == "qr" else None
-    if codec is None or input_.dim() < 2 or not input_.is_contiguous() or not serves_flash() or _capturing():
+    codec = _codec(self, method)
+    capturing = _capturing()
+    if (
+        codec is None
+        or input_.dim() < 2
+        or not input_.is_contiguous()
+        or not serves_flash()
+        or (capturing and codec != "bf16")
+    ):
         return FallbackReason.OUT_OF_CONTRACT
     if TP_ALL_REDUCE.contract_id in env.disabled_contracts():
         return FallbackReason.DISABLED
     x = input_.view(-1, input_.shape[-1])
     # the width's first call is the agreement's probe: while exporting, its own rows
     first = (self.unique_name, x.device, x.shape[1], x.dtype, codec) not in _AGREED
+    if first and capturing:
+        # no agreement inside a capture: SGLang's eager warm-up of the graph makes it
+        return FallbackReason.NOT_WARMED
     if _kernel_group(self, x, codec) is None:
         if env.AKLR_EXPORT and not first:
             # a width the group declined: the dispatcher still sees the call, so the export counts it
@@ -170,7 +199,8 @@ def _all_reduce_out_place(self, input_, outplace_all_reduce_method):
             f"aklr tp_all_reduce: this rank's dispatcher declines ({out.value}) the {codec} all-reduce every rank of "
             f"{self.unique_name} agreed to serve ({TP_ALL_REDUCE.contract_id} in AKLR_DISABLE runs SGLang's)"
         )
-    failstop.check(self.unique_name, x.device, self.cpu_group)
+    if not capturing:
+        failstop.check(self.unique_name, x.device, self.cpu_group)
     if (rows := x.shape[0]) not in _SEEN:
         _SEEN.add(rows)
         _LOGGER.info("aklr tp_all_reduce: %s rows of %s, %s", rows, x.shape[1], codec)

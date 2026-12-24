@@ -40,7 +40,7 @@ def check(name: str, device: torch.device, cpu_group: Any) -> None:
     if int(vote[0]):
         raise RuntimeError(
             "tp_all_reduce: a rank's in-kernel wait gave up (its health[0] is set), so a sum is wrong; stopping every "
-            "rank of the group (AKLR_DISABLE=tp_all_reduce@1.0 runs SGLang's quick all-reduce)"
+            "rank of the group (AKLR_DISABLE=tp_all_reduce@1.0 runs SGLang's all-reduce)"
         )
     words.queue()
 

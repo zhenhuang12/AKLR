@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 
-"""The tensor-parallel group's all-reduce of bf16 rows in a quantized wire format, as SGLang 1.0.0 runs it on ROCm
-where its group hands a call to its quick all-reduce (``ROCM_QUICK_REDUCE_QUANTIZATION``): DeepSeek-V4.1-Flash's
-prefill sums at TP4, the attention's output projection's and the MoE's, 5120 wide, and the embedding's, at INT6.
+"""The tensor-parallel group's all-reduce of bf16 rows, as SGLang 1.0.0 runs it on ROCm for DeepSeek-V4.1-Flash at
+TP4: the attention's output projection's and the MoE's sums, 5120 wide, and the embedding's. Where its group hands a
+call to its quick all-reduce (``ROCM_QUICK_REDUCE_QUANTIZATION``, the prefill sums) the rows cross in a quantized wire
+format, at INT6; where it hands it to aiter's custom all-reduce (the decode sums, inside a CUDA graph) they cross as
+they are, bf16.
 
-It has ``ranks="tp_size"``: every rank of the group calls it once, on its own rows. The codec is the group's regime:
-how the rows cross between ranks, and how the sums cross back."""
+It has ``ranks="tp_size"``: every rank of the group calls it once, on its own rows. The codec is how the rows cross
+between ranks, and how the sums cross back: the quick all-reduce's regime, or ``bf16``."""
 
 from __future__ import annotations
 
@@ -31,7 +33,10 @@ TP_ALL_REDUCE = OpContract(
     contract_id="tp_all_reduce@1.0",
     description=(
         "Every rank r of the tensor-parallel group calls the op once, with its own inp. out = the sum over ranks of "
-        "inp, bitwise the same on every rank, computed through a wire format of L levels a side (codec 'int8': "
+        "inp, bitwise the same on every rank. codec 'bf16': the rows and the sums cross as they are; each rank sums "
+        "its share of every row (each rank holding an equal share) over the ranks' rows in float32, in an order that "
+        "is the kernel's, and rounds that sum to bf16 once; every rank's out, the share holder's included, is those "
+        "sums. The other codecs compute it through a wire format of L levels a side (codec 'int8': "
         "L = 128, 'int6': L = 32, 'int4': L = 8). Each rank's rows are held as fp16 (their bf16 values rounded "
         "to nearest; they lie within fp16's range), and every 32 consecutive values of a row (32-aligned) cross "
         "as one fp16 scale s = fp16(amax / L) and the codes clamp(round(x / s), -L, L - 1) (all zero where s is "
@@ -55,10 +60,11 @@ TP_ALL_REDUCE = OpContract(
             "Ranks of the tensor-parallel group.", 4, 1, 2, 8, default=4, param_name="tp_size", abbrev="tp"
         ),
         "codec": attr(
-            "How the rows cross between ranks: the 6-, 8- or 4-bit wire format.",
+            "How the rows cross between ranks: the 6-, 8- or 4-bit wire format, or as they are (bf16).",
             "int6",
             "int8",
             "int4",
+            "bf16",
             default="int6",
             param_name="codec",
         ),
@@ -79,6 +85,9 @@ TP_ALL_REDUCE = OpContract(
             error_bounds=(
                 # one rank: the rows as they are
                 ("tp_size == 1", SqnrBound(min_sqnr_db=60.0)),
+                # the float32 sum in another order, rounded to bf16 once: past 60 dB against the reference's order;
+                # partial sums rounded to bf16 on the way (a ring), about 49; a missing rank is under 10
+                ("codec == 'bf16'", SqnrBound(min_sqnr_db=45.0)),
                 # every rank's block and the sum's block rounded to the wire format, the sum in fp16 (SGLang's):
                 # about 41 dB on N(0, 1) rows at 2, 4 and 8 ranks, about 38 with outliers; a missing rank is
                 # under 10
