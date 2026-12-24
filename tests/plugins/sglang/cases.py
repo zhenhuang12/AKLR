@@ -2213,6 +2213,28 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={"sinkhorn_iters": 20},
         layout_variant_name="row_major",
     ),
+    # the norm after a boundary with its coefficients pending: alone, with its fp8-grid values, with MXFP8
+    *(
+        PointSpec(
+            contract_id=f"deepseek_v41_rmsnorm_sinkhorn{suffix}@1.0",
+            axes={"n_tokens": 6, "hc_mult": 4, "n_mix": 24, "n_slices": 4, "hidden_size": 256},
+            dtypes={
+                "x": "bfloat16",
+                "weight": "bfloat16",
+                **{t: "float32" for t in ("part_mix", "part_sq", "hc_scale", "hc_base")},
+                "normed": "bfloat16",
+                **quant,
+                **{t: "float32" for t in ("pre", "post", "comb")},
+            },
+            attrs={"sinkhorn_iters": 20},
+            layout_variant_name="row_major",
+        )
+        for suffix, quant in (
+            ("", {}),
+            ("_fp8_grid", {"fake_quantized": "bfloat16"}),
+            ("_mxfp8", {"quantized": "float8_e4m3fn", "scales": "uint8"}),
+        )
+    ),
     # DeepSeek-V4.1's grouped output-LoRA projection, two groups as TP4 shards them
     PointSpec(
         contract_id="deepseek_v41_wo_a_mxfp8@1.0",
