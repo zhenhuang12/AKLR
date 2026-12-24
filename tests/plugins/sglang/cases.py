@@ -2548,4 +2548,13 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={},
         layout_variant_name="row_major",
     ),
+    # SGLang's TP all-reduce in its quick all-reduce's INT6 wire format (DeepSeek-V4.1-Flash's prefill sums), one
+    # rank (the generic tests draw one rank's inputs)
+    PointSpec(
+        contract_id="tp_all_reduce@1.0",
+        axes={"n_tokens": 4, "hidden_size": 256},
+        dtypes={"inp": "bfloat16", "out": "bfloat16"},
+        attrs={"tp_size": 1, "codec": "int6"},
+        layout_variant_name="row_major",
+    ),
 )
