@@ -2654,4 +2654,13 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={"tp_size": 1, "codec": "bf16"},
         layout_variant_name="row_major",
     ),
+    # the TP group's in-place sum of an Engram lookup's rows as int32 words (DeepSeek-V4.1-Flash's prefill: 24 heads
+    # of 256 bf16 values, 3072 words a row) shrunk to 4 heads of 32 values, one rank
+    PointSpec(
+        contract_id="engram_rows_all_reduce@1.0",
+        axes={"n_tokens": 4, "width": 64},
+        dtypes={"inp": "int32", "out": "int32"},
+        attrs={"tp_size": 1},
+        layout_variant_name="row_major",
+    ),
 )
