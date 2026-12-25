@@ -2424,6 +2424,39 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={"rows_per_request": 6},
         layout_variant_name="padded_pages",
     ),
+    # DeepSeek-V4.1-Flash's query projection with its K store shrunk: a 256-wide hidden, a query rank of 64, two
+    # heads, one DSpark verify row block over two pages of 64 records, the weights in aiter's (16, 16) shuffle
+    PointSpec(
+        contract_id="deepseek_v4_q_proj@1.0",
+        axes={
+            "n_tokens": 6,
+            "hidden": 256,
+            "q_rank": 64,
+            "q_cols": 1024,
+            "n_positions": 64,
+            "n_swa_pages": 2,
+            "swa_page": 64,
+        },
+        dtypes={
+            "x": "float8_e4m3fn",
+            "x_scale": "float8_e8m0",
+            "wqkv_a": "float8_e4m3fn",
+            "wqkv_a_scale": "float8_e8m0",
+            "q_norm_weight": "bfloat16",
+            "wq_b": "float8_e4m3fn",
+            "wq_b_scale": "float8_e8m0",
+            "kv_norm_weight": "bfloat16",
+            "freqs": "float32",
+            "positions": "int64",
+            "swa_loc": "int32",
+            "swa_cache": "uint8",
+            "q": "bfloat16",
+            "q_lora": "float8_e4m3fn",
+            "q_lora_scale": "uint8",
+        },
+        attrs={},
+        layout_variant_name="shuffled_padded_pages",
+    ),
     # gfx950's aiter MXFP8 linear (DeepSeek-V4.1's attention projections and shared expert) shrunk: one DSpark
     # verify row block, two 32-row weight-scale blocks, two 128-wide K steps
     PointSpec(

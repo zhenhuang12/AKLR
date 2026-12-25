@@ -1,0 +1,746 @@
+{
+  "schema_version": 5,
+  "name": "deepseek_v4_q_proj_shuffled_padded_pages_hidden5120_q_rank1280_q_cols8192",
+  "contract_id": "deepseek_v4_q_proj@1.0",
+  "description": "With dequant(v, s) an fp8 e4m3 value times its ue8m0 scale 2**(byte - 127) (one per 1 x 32 of an activation, per 32 x 32 block of a weight): qkv = bf16(dequant(x) @ dequant(wqkv_a).T); the query half qkv[:, :q_rank] RMS-normalized in f32 (eps q_norm_eps) times q_norm_weight, rounded to bf16, then each 32 consecutive columns quantized to fp8 e4m3 by the smallest power of two >= their amax / 448 (amax floored at 1e-10, exponent clamped to [1, 254], values clamped to +-448): q_lora the codes, q_lora_scale the exponent bytes. q = bf16(dequant(q_lora) @ dequant(wq_b).T) as n_heads heads of 512, the last 64 of each head turned GPT-J style (pair 2i, 2i + 1 by (cos, sin) = (freqs[position, 2i], freqs[position, 2i + 1]), in f32) and rounded to bf16. The kv half qkv[:, q_rank:] (512 wide) RMS-normalized in f32 (eps kv_norm_eps) times kv_norm_weight, its last 64 turned the same way, is written at slot swa_loc[t] of swa_cache as a V4 record: the 448 nope values E4M3 at a 64-block's E8M0 scale ceil(log2(max(amax, 1e-4) / 448)), the 64 rope values bf16. A row with a negative slot writes nothing; its query is turned all the same.",
+  "op_type": "deepseek_v4_q_proj",
+  "axes": {
+    "n_tokens": {
+      "type": "var",
+      "description": "Rows in this call."
+    },
+    "hidden": {
+      "type": "const",
+      "value": 5120,
+      "description": "The reduction of wqkv_a: the model's hidden size."
+    },
+    "q_rank": {
+      "type": "const",
+      "value": 1280,
+      "description": "The query's LoRA rank: wqkv_a's query rows and wq_b's reduction."
+    },
+    "q_cols": {
+      "type": "const",
+      "value": 8192,
+      "description": "wq_b's rows: the query heads on this rank, 512 wide each."
+    },
+    "n_positions": {
+      "type": "var",
+      "description": "Rows of the rotary table."
+    },
+    "n_swa_pages": {
+      "type": "var",
+      "description": "Pages of the SWA cache."
+    },
+    "swa_page": {
+      "type": "var",
+      "description": "Records a SWA page."
+    },
+    "qkv_rows": {
+      "type": "const",
+      "value": 1792,
+      "description": "wqkv_a's rows: the query's, then the kv's 512."
+    },
+    "qkv_blocks": {
+      "type": "const",
+      "value": 56,
+      "description": "Rows of wqkv_a's scales: one per 32 weight rows."
+    },
+    "hidden_blocks": {
+      "type": "const",
+      "value": 160,
+      "description": "Scales per row of x and of wqkv_a: one per 32 columns."
+    },
+    "q_rank_blocks": {
+      "type": "const",
+      "value": 40,
+      "description": "Scales per row of q_lora and of wq_b: one per 32 columns."
+    },
+    "n_heads": {
+      "type": "const",
+      "value": 16,
+      "description": "Query heads on this rank."
+    },
+    "q_col_blocks": {
+      "type": "const",
+      "value": 256,
+      "description": "Rows of wq_b's scales: one per 32 weight rows."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "x": {
+      "shape": [
+        "n_tokens",
+        "hidden"
+      ],
+      "dtype": "float8_e4m3fn",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "The attention input's MXFP8 codes, which the input norm wrote (sglang's x_quant.q)."
+    },
+    "x_scale": {
+      "shape": [
+        "n_tokens",
+        "hidden_blocks"
+      ],
+      "dtype": "float8_e8m0",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -8,
+        "log2_hi": 8
+      },
+      "description": "x's scale per 1 x 32 (sglang's x_quant.scale)."
+    },
+    "wqkv_a": {
+      "shape": [
+        "qkv_rows",
+        "hidden"
+      ],
+      "dtype": "float8_e4m3fn",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "wqkv_a's weight, [qkv_rows, hidden] fp8 e4m3: in aiter's (16, 16) shuffle or row-major."
+    },
+    "wqkv_a_scale": {
+      "shape": [
+        "qkv_blocks",
+        "hidden_blocks"
+      ],
+      "dtype": "float8_e8m0",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -8,
+        "log2_hi": 8
+      },
+      "description": "wqkv_a's scale per 32 x 32 block, compact row-major: one row per 32 weight rows (sglang's weight_scale_mx_e8m0)."
+    },
+    "q_norm_weight": {
+      "shape": [
+        "q_rank"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "q_norm's weight."
+    },
+    "wq_b": {
+      "shape": [
+        "q_cols",
+        "q_rank"
+      ],
+      "dtype": "float8_e4m3fn",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "wq_b's weight, [q_cols, q_rank] fp8 e4m3: in aiter's (16, 16) shuffle or row-major."
+    },
+    "wq_b_scale": {
+      "shape": [
+        "q_col_blocks",
+        "q_rank_blocks"
+      ],
+      "dtype": "float8_e8m0",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -8,
+        "log2_hi": 8
+      },
+      "description": "wq_b's scale per 32 x 32 block, compact row-major: one row per 32 weight rows (sglang's weight_scale_mx_e8m0)."
+    },
+    "kv_norm_weight": {
+      "shape": [512],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "kv_norm's weight."
+    },
+    "freqs": {
+      "shape": [
+        "n_positions",
+        64
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Per position, the 32 rotary (cos, sin) pairs (sglang's freqs_cis as real pairs)."
+    },
+    "positions": {
+      "shape": [
+        "n_tokens"
+      ],
+      "dtype": "int64",
+      "distribution": {
+        "kind": "int_range",
+        "lo": 0,
+        "hi": "n_positions - 1",
+        "distinct": false
+      },
+      "description": "Each row's position."
+    },
+    "swa_loc": {
+      "shape": [
+        "n_tokens"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "int_range",
+        "lo": 0,
+        "hi": "n_swa_pages * swa_page - 1",
+        "distinct": true
+      },
+      "description": "Each row's slot in the SWA cache, page swa_loc // swa_page; negative: no write."
+    },
+    "swa_cache": {
+      "shape": [
+        "n_swa_pages",
+        "swa_page",
+        1,
+        584
+      ],
+      "dtype": "uint8",
+      "distribution": {
+        "kind": "deepseekv4_fp8_kv_cache"
+      },
+      "description": "The layer's SWA cache, a page's bytes its records' data (576 B: 448 E4M3 nope values and 64 bf16 rope values) then each record's 8 B (7 E8M0 codes, a code a 64-value block of the nope values, and a pad byte)."
+    },
+    "q_norm_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "q_norm's epsilon."
+    },
+    "kv_norm_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "kv_norm's epsilon (the attention's eps)."
+    }
+  },
+  "outputs": {
+    "q": {
+      "shape": [
+        "n_tokens",
+        "n_heads",
+        512
+      ],
+      "dtype": "bfloat16",
+      "description": "The query heads, their last 64 dims turned, bf16."
+    },
+    "q_lora": {
+      "shape": [
+        "n_tokens",
+        "q_rank"
+      ],
+      "dtype": "float8_e4m3fn",
+      "description": "The normalized query's MXFP8 codes: wq_b's operand, and the indexer's."
+    },
+    "q_lora_scale": {
+      "shape": [
+        "n_tokens",
+        "q_rank_blocks"
+      ],
+      "dtype": "uint8",
+      "description": "The ue8m0 exponent byte of each 32 columns' scale of q_lora: scale = 2**(byte - 127)."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_tokens": 1,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 12,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 24,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 36,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 48,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 60,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 72,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 84,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 96,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 108,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 120,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 128,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 132,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 144,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 156,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 168,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 180,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 192,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 193,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 240,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 256,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 264,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 288,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 312,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 336,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 360,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 384,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 432,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 480,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 528,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 576,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 624,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 672,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 720,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 768,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 8192,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    },
+    {
+      "axes": {
+        "n_tokens": 16384,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "shuffled_padded_pages": {
+        "layouts": {
+          "wqkv_a": {
+            "kind": "preshuffle",
+            "tile": [16, 16]
+          },
+          "wq_b": {
+            "kind": "preshuffle",
+            "tile": [16, 16]
+          },
+          "swa_cache": {
+            "kind": "deepseekv4_kv_pages"
+          }
+        },
+        "detect_facts": [
+          {
+            "location": "tensor_attr",
+            "name": "wqkv_a.is_shuffled",
+            "expected_value": true
+          },
+          {
+            "location": "tensor_attr",
+            "name": "wq_b.is_shuffled",
+            "expected_value": true
+          },
+          {
+            "location": "arg",
+            "name": "layout",
+            "expected_value": "padded_pages"
+          }
+        ]
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "flydsl",
+    "targets": [
+      {
+        "arch": "gfx950",
+        "hardware": "MI355X"
+      }
+    ],
+    "entry_point": "kernel.py::run",
+    "sources": []
+  }
+}
