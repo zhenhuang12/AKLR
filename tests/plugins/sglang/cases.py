@@ -2475,6 +2475,25 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={},
         layout_variant_name="shuffled_padded_pages",
     ),
+    # DeepSeek-V4.1-Flash's attention output projection at TP4 shrunk: two heads of 512 in two groups, a rank of 64, a
+    # 64-wide hidden, one DSpark verify row block, both weights in aiter's (16, 16) shuffle
+    PointSpec(
+        contract_id="deepseek_v4_o_proj@1.0",
+        axes={"m": 6, "n_heads": 2, "n_groups": 2, "rank": 64, "hidden": 64, "n_positions": 64},
+        dtypes={
+            "x": "bfloat16",
+            "positions": "int64",
+            "cos": "bfloat16",
+            "sin": "bfloat16",
+            "w_a": "float8_e4m3fn",
+            "w_a_scale": "float8_e8m0",
+            "w_b": "float8_e4m3fn",
+            "w_b_scale": "float8_e8m0",
+            "out": "bfloat16",
+        },
+        attrs={},
+        layout_variant_name="shuffled_16x16",
+    ),
     # gfx950's aiter MXFP8 linear (DeepSeek-V4.1's attention projections and shared expert) shrunk: one DSpark
     # verify row block, two 32-row weight-scale blocks, two 128-wide K steps
     PointSpec(
