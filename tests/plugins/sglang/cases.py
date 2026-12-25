@@ -1821,6 +1821,24 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         )
         for padded in (False, True)
     ),
+    # the same router from its input: the router GEMM and the top-k in one call, the hidden size shrunk
+    *(
+        PointSpec(
+            contract_id="deepseek_v4_router_gate@1.0",
+            axes={"n_tokens": 5, "model_dim": 128, "n_experts": 64, "n_slots": 4},
+            dtypes={
+                "hidden_states": "bfloat16",
+                "gate_weight": "bfloat16",
+                "correction_bias": "float32",
+                "num_token_non_padded": "int32" if padded else None,
+                "topk_weights": "float32",
+                "topk_ids": "int32",
+            },
+            attrs={"n_shared": 1, "renormalize": True, "has_num_token_non_padded": padded},
+            layout_variant_name="row_major",
+        )
+        for padded in (False, True)
+    ),
     # Kimi-K3.1 TP8's MoE front with the shared down projection in the call, at the kernel's size
     PointSpec(
         contract_id="kimi_k3_moe_front_shared@1.0",
