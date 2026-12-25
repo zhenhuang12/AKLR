@@ -2454,6 +2454,21 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={},
         layout_variant_name="shuffled_16x16",
     ),
+    # DeepSeek-V4.1's wo_a as sglang 1.0.0 runs it on ROCm (_wo_a_bmm), two groups as TP4 shards them, shrunk:
+    # four 16-row tiles and two 32-row scale blocks a group's weight, kept in aiter's (16, 16) shuffle
+    PointSpec(
+        contract_id="mxfp8_batched_linear@1.0",
+        axes={"m": 6, "n_groups": 2, "n": 64, "k": 256},
+        dtypes={
+            "x": "float8_e4m3fn",
+            "x_scale": "float8_e8m0",
+            "w": "float8_e4m3fn",
+            "w_scale": "float8_e8m0",
+            "out": "bfloat16",
+        },
+        attrs={},
+        layout_variant_name="shuffled_16x16",
+    ),
     # an MXFP8 dense linear as sglang runs it on gfx950: bf16 rows, the fp8 weight and its e8m0 bytes
     PointSpec(
         contract_id="mxfp8_bf16_linear@1.0",
