@@ -21,6 +21,9 @@ __all__ = [
 ]
 
 
+# Reached from aiter's tuned gemm_a16w16 through this package's selector, and where sglang's aiter does not ask
+# AKLR, from sglang's own call sites (aklr.plugins.sglang.aiter_gemm): DeepSeek's MoE router logits, bf16
+# hidden_states @ router_weight.T in hidden_states' dtype.
 @api(GEMM)
 def gemm(a, b, trans_b=True, bias=None, out_dtype=None, out=None): ...
 
