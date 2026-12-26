@@ -31,6 +31,9 @@ none has it; what could not be read or told is `read_source` or `confirm_version
 blocked when nothing is ready, or when a path waits only for something this run can set (stack.json's AITER, a
 switch, prebuilt modules): sampling on the wrong stack is a wasted job.
 
+The AKLR checkout and the AITER sources have to be their commits (preflight_checkout.py says what counts as a change):
+otherwise the check is blocked, and what would have been `upstream` is `clean_checkout`.
+
 Nothing of the sources is imported or run. git is run in the AKLR tree and in the source directories the request names,
 so those have to be trusted. A kept JIT directory is judged by jit_cache.py beside this file; without it a request
 that names one is blocked.
@@ -53,10 +56,12 @@ from functools import cached_property
 from pathlib import Path
 
 try:
+    from . import preflight_checkout as checkout
     from . import preflight_deps as deps
     from . import preflight_weights as weights
 except ImportError:  # run as a file
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import preflight_checkout as checkout
     import preflight_deps as deps
     import preflight_weights as weights
 
@@ -124,10 +129,10 @@ def load(path) -> dict:
     return doc
 
 
-def verify(doc: dict, request: dict, require_built: bool = False) -> dict:
+def verify(doc: dict, request: dict, require_built: bool = False, ignore: frozenset = frozenset()) -> dict:
     """The check computed again from `request`; PreflightError when anything the document says no longer holds.
     `require_built`: also refuse when a module would still be compiled while the job holds cards."""
-    fresh = evaluate(request)
+    fresh = evaluate(request, ignore)
     for key in ("digest", "verdict", "verified", "mode", "purpose", "stack", "expected", "paths"):
         if fresh[key] != doc.get(key):
             raise PreflightError(f"the document's {key} is not what the inputs give now: run the check again")
@@ -152,11 +157,9 @@ def verify(doc: dict, request: dict, require_built: bool = False) -> dict:
 
 
 def git(directory: Path, *args: str) -> str | None:
-    # a repository's own configuration may name programs for git to run: not while it is only being read
-    quiet = ("-c", "safe.directory=*", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
     try:
         done = subprocess.run(
-            ["git", *quiet, "-C", str(directory), *args],
+            ["git", *checkout.QUIET, "-C", str(directory), *args],
             capture_output=True,
             text=True,
             timeout=600,
@@ -190,21 +193,21 @@ def fetched(commit: str) -> Path:
     return at
 
 
-def tree_digest(directory: Path) -> str:
-    """What the check reads of a source tree."""
-    total = hashlib.sha256()
-    for path in sorted(directory.rglob("*")):
-        if path.suffix in (".py", ".toml", ".txt") and path.is_file() and ".git" not in path.parts:
-            total.update(str(path.relative_to(directory)).encode() + b"\0" + path.read_bytes() + b"\0")
-    return total.hexdigest()
-
-
 class Side:
     """One AITER a server could run: the image's own or stack.json's."""
 
-    def __init__(self, name: str, commit: str | None, given: str | None, versions: dict):
+    def __init__(
+        self,
+        name: str,
+        commit: str | None,
+        given: str | None,
+        versions: dict,
+        ignore: frozenset = frozenset(),
+    ):
         self.name, self.commit, self.versions = name, commit, dict(versions)
         self.library, self.error, self.digest = None, None, None
+        # the state of the source directory, and why it is not taken for the commit it stands for
+        self.checkout, self.mistrusted = None, None
         try:
             if given:
                 at = Path(given).resolve()
@@ -212,8 +215,8 @@ class Side:
                     raise PreflightError(f"{given} is not a directory")
                 head = git(at, "rev-parse", "HEAD") if (at / ".git").exists() else None
                 if head and commit and head != commit:
-                    raise PreflightError(f"{given} is at {head[:12]}, not {commit[:12]}")
-                self.digest = tree_digest(at)
+                    self.mistrusted = f"{given} is at {head[:12]}, not {commit[:12]}"
+                    raise PreflightError(self.mistrusted)
             elif commit and HEX40.fullmatch(commit):
                 at = fetched(commit)
             else:
@@ -223,6 +226,16 @@ class Side:
                 raise PreflightError(f"{at} holds no python package")
             if not any(package.name == "aiter" for package in library.packages):
                 raise PreflightError(f"{at} holds no aiter package")
+            imported = [package.relative_to(library.root).as_posix() for package in library.packages]
+            self.checkout = checkout.checkout_state(at, imported, ignore)
+            if given:
+                self.digest = self.checkout["sha256"]
+            if self.checkout["state"] != "clean":
+                self.mistrusted = self.checkout["why"]
+                raise PreflightError(self.mistrusted)
+            # leave out what a build put beside the source
+            if self.checkout["packages"] != imported:
+                library = deps.Library(at, only=self.checkout["packages"])
             self.library = library
             for package, version in library.pins().items():
                 self.versions.setdefault(package, version)
@@ -402,6 +415,8 @@ def fix(code: str, framework: str, stack: dict, setting: str | None = None) -> d
         "were built: python benchmarks/workload/jit_cache.py label <dir>",
         "aklr_adapter": "AKLR needs an adapter for this op at this version and shape",
         "upstream": "the dependency has to route the function first",
+        "clean_checkout": "a checkout is not the commit it stands for: commit or remove what is listed, or give a "
+        "clean checkout of that commit, then check again",
         "read_source": "what an AITER offers was not read: give the source of that exact commit (sources in the "
         "request), then check again; nothing is concluded about the dependency until it is read",
         "confirm_versions": "a version the kernels require is not recorded for that AITER: record it in "
@@ -693,8 +708,9 @@ def server_params(recipe: dict, request: dict, asked: dict, framework: str) -> l
 # ------------------------------------------------------------------------------------------------- the check
 
 
-def evaluate(request: dict) -> dict:
-    """preflight.json's content for a request."""
+def evaluate(request: dict, ignore: frozenset = frozenset()) -> dict:
+    """preflight.json's content for a request. `ignore`: resolved paths of the check's own files, which a checkout
+    may hold without being changed by them."""
     if not isinstance(request, dict) or request.get("schema") != REQUEST_SCHEMA:
         raise PreflightError(f"the request is not a {REQUEST_SCHEMA}")
     if importlib.util.find_spec("packaging") is None:
@@ -765,9 +781,19 @@ def evaluate(request: dict) -> dict:
     )
     if source == "stack" and not IMAGE_RE.fullmatch(str(stack.get(f"{name}_image") or "")):
         wrong.append(f"stack.json's {name}_image is not pinned by digest")
-    commit = git(aklr_dir, "rev-parse", "HEAD") or request.get("aklr_commit")
+    tree = checkout.checkout_state(aklr_dir, ["aklr"], ignore)
+    stated_commit = request.get("aklr_commit")
+    commit = tree["head"] or stated_commit
     wrong += [] if commit else ["the AKLR tree is no git checkout and the request declares no aklr_commit"]
     check("versions_pinned", wrong, "exact versions and commits", "pin_versions")
+
+    # what is read and served is the commit named, and nothing else
+    wrong = [] if tree["state"] == "clean" else [f"AKLR: {tree['why']}"]
+    if tree["head"] and stated_commit not in (None, tree["head"]):
+        wrong.append(
+            f"the AKLR checkout is at {tree['head'][:12]}, the request says {str(stated_commit)[:12]}"
+        )
+    check("aklr_checkout", wrong, f"AKLR is {tree['why']}", "clean_checkout")
 
     # what the image holds is what is declared
     held = (inventory.get("images") or {}).get(digest) if digest else None
@@ -832,7 +858,11 @@ def evaluate(request: dict) -> dict:
     if "amd-aiter" in recorded:
         stack_versions |= {"amd-aiter": recorded["amd-aiter"], "aiter": recorded["amd-aiter"]}
     stacked = Side(
-        "stack.json", pinned_commit, at(sources["aiter"]) if sources.get("aiter") else None, stack_versions
+        "stack.json",
+        pinned_commit,
+        at(sources["aiter"]) if sources.get("aiter") else None,
+        stack_versions,
+        ignore,
     )
     if source == "stack":
         sides = [stacked]
@@ -840,13 +870,15 @@ def evaluate(request: dict) -> dict:
         own = (held or {}).get("aiter_commit")
         given = at(sources["aiter_image"]) if sources.get("aiter_image") else None
         image_versions = packages | ({"aiter": packages["amd-aiter"]} if "amd-aiter" in packages else {})
-        sides = [Side("image", own, given, image_versions), stacked]
+        sides = [Side("image", own, given, image_versions, ignore), stacked]
     target = sides[0]
     wrong = []
     if target.library is None and purpose in ("takeover", "capture"):
         wrong = [f"the {target.name} AITER the server runs could not be read: {target.error}"]
     said = f"the {target.name} AITER was read" if target.library else "not read; AKLR is not taking over"
     check("aiter_source", wrong, said, "read_source")
+    wrong = [f"the {side.name} AITER: {side.mistrusted}" for side in sides if side.mistrusted]
+    check("aiter_checkout", wrong, "no AITER source differs from its commit", "clean_checkout")
 
     aklr = deps.Aklr(aklr_dir)
     needs, unplaced = round_needs(request.get("used"), name, sides, aklr, aklr_dir)
@@ -988,6 +1020,15 @@ def evaluate(request: dict) -> dict:
         wrong += [f"{p['id']}: {p['why']}" for p in judged if (p["fix"] or {}).get("code") == "set_env"][:3]
         check("capture_on", wrong, "AKLR's plugin is switched on", None)
 
+    if tree["state"] != "clean":  # nor is it known then what AKLR would ask of a dependency
+
+        def held_back(item: dict | None) -> dict | None:
+            return fix("clean_checkout", name, stack) if item and item["code"] == "upstream" else item
+
+        judged = [p | {"fix": held_back(p["fix"])} for p in judged]
+        blockers = [held_back(item) for item in blockers]
+        also = [held_back(item) for item in also]
+
     controls = {}
     if purpose not in ("takeover", "capture"):
         if purpose == "control":
@@ -1065,13 +1106,27 @@ def evaluate(request: dict) -> dict:
         "recipe_json_sha256": sha256(canonical(recipe)),
         "stack_sha256": stack_sha,
         "aklr_commit": commit,
-        "aklr_dirty": bool(git(aklr_dir, "status", "--porcelain", "--untracked-files=no")),
+        "aklr_dirty": tree["state"] != "clean",
+        # the receipt holds only as long as every source directory is what it was
+        "checkouts": {
+            label: {key: state[key] for key in ("head", "state", "sha256")}
+            for label, state in [
+                ("aklr", tree),
+                *((f"aiter {s.name}", s.checkout) for s in sides if s.checkout),
+            ]
+        },
         "inventory_sha256": inventory_sha,
         "request_sha256": sha256(canonical({k: v for k, v in request.items() if k not in PATH_KEYS})),
         "checker_sha256": sha256(
             b"".join(
                 part.read_bytes()
-                for name in ("preflight", "preflight_deps", "preflight_weights", "jit_cache")
+                for name in (
+                    "preflight",
+                    "preflight_checkout",
+                    "preflight_deps",
+                    "preflight_weights",
+                    "jit_cache",
+                )
                 if (part := HERE / f"{name}.py").is_file()
             )
         ),
@@ -1079,9 +1134,6 @@ def evaluate(request: dict) -> dict:
     }
     if request.get("run"):
         inputs["run"] = str(request["run"])
-    if inputs["aklr_dirty"]:
-        difference = git(aklr_dir, "diff", "--no-ext-diff", "--no-textconv", "HEAD")
-        inputs["aklr_diff_sha256"] = sha256((difference or "").encode())
 
     run_versions = target.versions
     expected_packages = {
@@ -1125,6 +1177,8 @@ def evaluate(request: dict) -> dict:
         "checks": checks,
         "warnings": warnings,
         "stated": {"aiter_stack": stated},
+        "checkouts": {"aklr": tree}
+        | {f"aiter {side.name}": side.checkout for side in sides if side.checkout},
         # "needs" binds the second check too; the hotspots a stated stack turns into hints do not
         "needs": [
             {"asked": asked, "any_of": [path_id(item) for item in paths]}
@@ -1163,7 +1217,7 @@ def evaluate(request: dict) -> dict:
     # each of the four has to be verified, or the verdict is blocked; "partial" is only about paths AKLR cannot take
     doc["verified"] = {
         "image": verified("image_digest", "versions_pinned", "inventory"),
-        "aiter": verified("recipe_stack", "stated_stack", "aiter_source"),
+        "aiter": verified("recipe_stack", "stated_stack", "aiter_source", "aiter_checkout"),
         "plugin": verified("plugin_on", "capture_on", "control_off"),
         "server_params": verified("server_params"),
     }
@@ -1233,10 +1287,12 @@ def main(argv: list[str] | None = None) -> int:
             a.out.unlink(missing_ok=True)  # an earlier pass must not outlive a check that fails to run
             asked = a.request.read_bytes()
             # which request file this answers: the inputs' own hash leaves the paths out
-            doc = evaluate(json.loads(asked)) | {"request_file_sha256": sha256(asked)}
+            own = frozenset({a.request.resolve(), a.out.resolve()})
+            doc = evaluate(json.loads(asked), own) | {"request_file_sha256": sha256(asked)}
             write(a.out, doc)
         else:
-            doc = verify(load(a.preflight), json.loads(a.request.read_text()), a.require_built)
+            own = frozenset({a.request.resolve(), a.preflight.resolve()})
+            doc = verify(load(a.preflight), json.loads(a.request.read_text()), a.require_built, own)
     except PreflightError as error:
         print(f"dependency check: blocked -- {error}", file=sys.stderr)
         return EXIT_BLOCKED

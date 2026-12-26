@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import pathlib
 import subprocess
 import textwrap
 
@@ -95,6 +96,33 @@ def aklr_tree(root):
     put(root, "aklr/core/platform/env.py", 'AKLR_AITER_PLUGIN: str = "0"\nAKLR_SGLANG_PLUGIN: str = "0"\n')
 
 
+def git(root, *args):
+    quiet = (
+        "-c",
+        "user.name=Example",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "protocol.file.allow=always",
+    )
+    done = subprocess.run(["git", *quiet, "-C", str(root), *args], check=True, capture_output=True, text=True)
+    return done.stdout.strip()
+
+
+def committed(root):
+    """`root` as a checkout that holds exactly what is in it now; its HEAD."""
+    if not (root / ".git").exists():
+        git(root, "init", "-q")
+    git(root, "add", "-A")
+    if git(root, "status", "--porcelain"):
+        git(root, "commit", "-qm", "state")
+    return git(root, "rev-parse", "HEAD")
+
+
 def recipe(*more, **changed):
     """A serving recipe: `more` is added to its command, the keyword arguments replace fields."""
     command = ["sglang", "serve", "--model-path", "${E2E_MODEL_PATH}", "--tp-size", "1", *more]
@@ -116,8 +144,14 @@ def request_of(tmp_path):
     }
     inventory = {"schema": "dependency-inventory/1", "images": {DIGEST: held}, "aiter": {}}
     put(tmp_path, "images.json", json.dumps(inventory))
+    named = {"aiter": COMMIT}
 
     def build(**changed):
+        # the trees as they are now are what the request names: a test changes them first and asks after
+        aiter, aklr = committed(tmp_path / "aiter"), committed(tmp_path / "aklr")
+        for file in (tmp_path / "stack.json", tmp_path / "images.json"):
+            file.write_text(file.read_text().replace(named["aiter"], aiter))
+        named["aiter"] = aiter
         return {
             "schema": "dependency-preflight-request/1",
             "purpose": "takeover",
@@ -127,7 +161,7 @@ def request_of(tmp_path):
             "stack": str(tmp_path / "stack.json"),
             "inventory": str(tmp_path / "images.json"),
             "aklr": str(tmp_path / "aklr"),
-            "aklr_commit": "c" * 40,
+            "aklr_commit": aklr,
             "aiter": "image",
             "sources": {"aiter": str(tmp_path / "aiter"), "aiter_image": str(tmp_path / "aiter")},
             "env": {"AKLR_AITER_PLUGIN": "1", "AKLR_SGLANG_PLUGIN": "1"},
@@ -270,16 +304,11 @@ def attach_only(request_of, changed):
 
 def beside_the_pinned_aiter(tmp_path, state):
     """The image's AITER has no plugin interface, and stack.json's, a later commit given beside it, is as `state`
-    says."""
+    says. The changes to the request, and stack.json's commit."""
     image, later = tmp_path / "aiter", tmp_path / "later"
     (image / "aiter/plugin/__init__.py").unlink()
     put(image, "aiter/ops/gemm.py", NO_ROUTE)
     stack = json.loads((tmp_path / "stack.json").read_text())
-    put(tmp_path, "stack.json", json.dumps(stack | {"aiter": NEWER}))
-    inventory = json.loads((tmp_path / "images.json").read_text())
-    if state != "flydsl not recorded":
-        inventory["aiter"][NEWER] = {"amd-aiter": "0.2.0", "flydsl": "0.5.3"}
-    put(tmp_path, "images.json", json.dumps(inventory))
     if state == "wrong directory":
         put(later, "other/__init__.py", "")
     elif state != "no source":
@@ -293,7 +322,13 @@ def beside_the_pinned_aiter(tmp_path, state):
         (later / "aiter/plugin/__init__.py").unlink()
     if state == "partly parsed":
         put(later, "aiter/ops/later.py", "def broken(:\n")
-    return {"sources": {"aiter": str(later), "aiter_image": str(image)}}
+    newer = committed(later) if later.exists() else NEWER
+    put(tmp_path, "stack.json", json.dumps(stack | {"aiter": newer}))
+    inventory = json.loads((tmp_path / "images.json").read_text())
+    if state != "flydsl not recorded":
+        inventory["aiter"][newer] = {"amd-aiter": "0.2.0", "flydsl": "0.5.3"}
+    put(tmp_path, "images.json", json.dumps(inventory))
+    return {"sources": {"aiter": str(later), "aiter_image": str(image)}}, newer
 
 
 # A new interface's attach point asks only whether the op is routed: the selector for it is what is to be written.
@@ -313,7 +348,7 @@ def beside_the_pinned_aiter(tmp_path, state):
 def test_upstream_is_said_only_when_every_aiter_was_read_and_has_no_route(
     request_of, tmp_path, state, op, function, attach
 ):
-    changed = beside_the_pinned_aiter(tmp_path, state)
+    changed, newer = beside_the_pinned_aiter(tmp_path, state)
     paths = [{"op": "gemm"}, {"function": "aiter.ops.gemm.gemm"}]
     doc = preflight.evaluate(request_of(paths=paths, **changed))
     assert doc["verdict"] == "blocked"
@@ -321,7 +356,7 @@ def test_upstream_is_said_only_when_every_aiter_was_read_and_has_no_route(
     for identifier, code in (("provider:aiter:gemm", op), ("function:aiter.ops.gemm.gemm", function)):
         path = by_id[identifier]
         assert path["status"] != "ready" and path["fix"]["code"] == code, path
-        assert NEWER[:12] in path["why"], path["why"]
+        assert newer[:12] in path["why"], path["why"]
     point, codes = attach_only(request_of, changed)
     assert point["status"] == "blocked" and codes == [attach], (point, codes)
     # moving to the other AITER gives a point to attach to, which is not the same as being able to serve on it
@@ -342,7 +377,7 @@ def test_upstream_is_said_only_when_every_aiter_was_read_and_has_no_route(
     "state, code", [("usable", "read_source"), ("no route", "read_source"), ("no source", "read_source")]
 )
 def test_an_unread_serving_aiter_is_read_before_anything_is_concluded(request_of, tmp_path, state, code):
-    changed = beside_the_pinned_aiter(tmp_path, state)
+    changed, _ = beside_the_pinned_aiter(tmp_path, state)
     changed["sources"]["aiter_image"] = str(tmp_path / "absent")
     doc = preflight.evaluate(request_of(paths=[{"op": "gemm"}], **changed))
     assert doc["paths"][0]["fix"]["code"] == code
@@ -580,3 +615,236 @@ def test_weights_that_moved_to_another_revision_do_not_verify(tmp_path, request_
     assert snapshot.is_dir()
     assert command(tmp_path, request, "verify", "--preflight", str(out)) == 3
     assert "is now at revision" in capsys.readouterr().err
+
+
+def checkouts(doc):
+    return {label: (held["state"], [f"{c['path']} ({c['how']})" for c in held["changes"]])
+            for label, held in doc["checkouts"].items()}  # fmt: skip
+
+
+def append(root, path, text="\n# changed\n"):
+    with open(root / path, "a") as file:
+        file.write(text)
+
+
+OP = "aiter/ops/gemm.py"
+SELECTOR = "aklr/plugins/aiter/provider/gemm/selector.py"
+
+
+def unstaged(root, path):
+    append(root, path)
+
+
+def staged(root, path):
+    append(root, path)
+    git(root, "add", path)
+
+
+def untracked(root, path):
+    put(root, str(pathlib.Path(path).with_name("extra.py")), "def extra():\n    return 1\n")
+
+
+def deleted(root, path):
+    (root / path).unlink()
+
+
+def hidden(flag):
+    def change(root, path):
+        git(root, "update-index", flag, path)
+        append(root, path)
+
+    return change
+
+
+def ignored_module(root, path):
+    put(root, ".git/info/exclude", "generated.py\n")
+    put(root, str(pathlib.Path(path).with_name("generated.py")), "X = 1\n")
+
+
+@pytest.mark.parametrize("name, path", [("aiter", OP), ("aklr", SELECTOR)])
+@pytest.mark.parametrize(
+    "change, how",
+    [
+        (unstaged, "unstaged"),
+        (staged, "staged"),
+        (untracked, "untracked"),
+        (deleted, "deleted"),
+        (hidden("--assume-unchanged"), "unstaged"),
+        (hidden("--skip-worktree"), "unstaged"),
+        (ignored_module, "ignored by git and importable"),
+    ],
+    ids=[
+        "unstaged",
+        "staged",
+        "untracked",
+        "deleted",
+        "assumed unchanged",
+        "skipped by the index",
+        "ignored module",
+    ],
+)
+def test_a_source_that_differs_from_its_commit_neither_passes_nor_blames_a_dependency(
+    request_of, tmp_path, name, path, change, how
+):
+    request = request_of()
+    clean = preflight.evaluate(request)
+    assert clean["verdict"] == "pass", clean["why"]
+    change(tmp_path / name, path)
+    doc = preflight.evaluate(request)
+    assert doc["verdict"] == "blocked", doc["why"]
+    check = "aklr_checkout" if name == "aklr" else "aiter_checkout"
+    (failed,) = [row for row in doc["checks"] if row["id"] == check]
+    assert not failed["ok"] and f"({how})" in failed["why"], failed
+    codes = [fix["code"] for fix in doc["fixes"]] + [p["fix"]["code"] for p in doc["paths"] if p["fix"]]
+    assert "clean_checkout" in codes and "upstream" not in codes, codes
+    with pytest.raises(preflight.PreflightError):
+        preflight.verify(clean, request)
+
+
+def build_leftovers(root):
+    put(root, ".git/info/exclude", "_version.py\n*.so\nbuild/\n*.egg-info/\n.venv/\n")
+    package = "aiter" if (root / "aiter").is_dir() else "aklr"
+    put(root, f"{package}/__pycache__/gemm.cpython-312.pyc", "compiled")
+    put(root, f"{package}/_version.py", "version = '1'\n")
+    put(root, f"{package}/_kernels.so", "object code")
+    put(root, f"{package}/jit/build/module/kernel.cpp", "// generated\n")
+    put(root, f"{package}/jit/build/module/loader.py", "X = 1\n")
+    put(root, f"{package}.egg-info/SOURCES.txt", "a list\n")
+    put(root, ".venv/lib/site.py", "X = 1\n")
+    with open(root / ".git" / "info" / "exclude", "a") as file:
+        file.write(f"{package}_meta/\n")
+    put(root, f"{package}_meta/__init__.py", "")
+    put(root, f"{package}_meta/gradlib/copy.py", "def (:\n")
+    put(root, "notes.md", "not a source file\n")
+
+
+def test_what_a_build_leaves_is_no_change(request_of, tmp_path):
+    request = request_of()
+    clean = preflight.evaluate(request)
+    for name in ("aiter", "aklr"):
+        build_leftovers(tmp_path / name)
+    doc = preflight.evaluate(request)
+    assert doc["verdict"] == "pass", doc["why"]
+    assert {state for state, _ in checkouts(doc).values()} == {"clean"}, checkouts(doc)
+    assert preflight.verify(clean, request)
+
+
+@pytest.mark.parametrize("name", ["aiter", "aklr"])
+def test_a_source_that_is_no_checkout_is_not_taken_for_clean(request_of, tmp_path, name):
+    request = request_of()
+    (tmp_path / name / ".git").rename(tmp_path / "moved-away")
+    doc = preflight.evaluate(request)
+    assert doc["verdict"] == "blocked", doc["why"]
+    label = "aklr" if name == "aklr" else "aiter image"
+    assert doc["checkouts"][label]["state"] == "unverified", doc["checkouts"]
+    assert "upstream" not in [fix["code"] for fix in doc["fixes"]]
+
+
+def test_a_commit_the_request_names_has_to_be_the_one_checked_out(request_of):
+    doc = preflight.evaluate(request_of(aklr_commit="0" * 40))
+    assert doc["verdict"] == "blocked" and "the request says 000000000000" in doc["why"], doc["why"]
+
+
+def test_a_dependency_is_not_blamed_while_aklr_is_not_its_commit(request_of, tmp_path):
+    put(tmp_path / "aiter", OP, NO_ROUTE)
+    request = request_of(paths=[{"op": "gemm"}])
+    assert preflight.evaluate(request)["paths"][0]["fix"]["code"] == "upstream"
+    append(tmp_path / "aklr", SELECTOR)
+    doc = preflight.evaluate(request)
+    assert doc["paths"][0]["fix"]["code"] == "clean_checkout"
+    assert "upstream" not in [fix["code"] for fix in doc["fixes"]]
+
+
+def test_a_submodule_counts_with_what_is_in_it(request_of, tmp_path):
+    vendor = tmp_path / "vendor"
+    put(vendor, "helper.py", "def helper():\n    return 1\n")
+    committed(vendor)
+    request_of()
+    git(tmp_path / "aiter", "submodule", "add", "-q", str(vendor), "3rdparty/vendor")
+    request = request_of()
+    clean = preflight.evaluate(request)
+    assert clean["verdict"] == "pass", clean["why"]
+    append(tmp_path / "aiter" / "3rdparty/vendor", "helper.py")
+    doc = preflight.evaluate(request)
+    assert doc["verdict"] == "blocked", doc["why"]
+    assert "3rdparty/vendor/helper.py (unstaged)" in checkouts(doc)["aiter image"][1], checkouts(doc)
+
+
+def test_the_checks_own_files_may_lie_in_the_checkout(request_of, tmp_path, capsys):
+    request = request_of()
+    (tmp_path / "aklr" / "request.json").write_text(json.dumps(request))
+    out = tmp_path / "aklr" / "preflight.json"
+    named = ["--request", str(tmp_path / "aklr" / "request.json")]
+    assert preflight.main(["check", *named, "--out", str(out)]) == 0, capsys.readouterr()
+    assert preflight.main(["verify", *named, "--preflight", str(out)]) == 0, capsys.readouterr()
+
+
+@pytest.mark.parametrize("name", ["aiter", "aklr"])
+def test_a_receipt_is_bound_to_the_commit_it_was_made_at(request_of, tmp_path, name):
+    request = request_of(aklr_commit=None)
+    clean = preflight.evaluate(request)
+    assert clean["verdict"] == "pass", clean["why"]
+    label = "aklr" if name == "aklr" else "aiter image"
+    held = clean["inputs"]["checkouts"][label]
+    assert (held["head"], held["state"]) == (git(tmp_path / name, "rev-parse", "HEAD"), "clean"), held
+    assert len(held["sha256"]) == 64, held
+    put(tmp_path / name, "docs/note.py", "X = 1\n")
+    git(tmp_path / name, "add", "-A")
+    git(tmp_path / name, "commit", "-qm", "later")
+    with pytest.raises(preflight.PreflightError):
+        preflight.verify(clean, request)
+
+
+def test_a_source_the_check_does_not_parse_counts_too(request_of, tmp_path):
+    request_of()
+    put(tmp_path / "aiter", "csrc/kernel.cpp", "// one\n")
+    git(tmp_path / "aiter", "add", "-A")
+    git(tmp_path / "aiter", "commit", "-qm", "kernel")
+    at = git(tmp_path / "aiter", "rev-parse", "HEAD")
+    before = preflight.checkout.checkout_state(tmp_path / "aiter", ["aiter"])
+    append(tmp_path / "aiter", "csrc/kernel.cpp", "// two\n")
+    after = preflight.checkout.checkout_state(tmp_path / "aiter", ["aiter"])
+    assert (before["state"], after["state"], after["head"]) == ("clean", "changed", at), after
+    assert before["sha256"] != after["sha256"]
+
+
+def test_links_and_repositories_that_were_dropped_in_count(request_of, tmp_path):
+    request_of()
+    root = tmp_path / "aiter"
+    (root / "aiter" / "dropped").symlink_to(tmp_path / "recipe.json")
+    put(root / "aiter" / "other", "x.py", "X = 1\n")
+    committed(root / "aiter" / "other")
+    state = preflight.checkout.checkout_state(root, ["aiter"])
+    assert {(c["path"], c["how"]) for c in state["changes"]} == {
+        ("aiter/dropped", "untracked"),
+        ("aiter/other/", "untracked repository"),
+    }, state
+
+
+def test_a_submodule_elsewhere_or_without_its_repository(request_of, tmp_path):
+    vendor = tmp_path / "vendor"
+    put(vendor, "helper.py", "X = 1\n")
+    committed(vendor)
+    request_of()
+    root = tmp_path / "aiter"
+    git(root, "submodule", "add", "-q", str(vendor), "3rdparty/vendor")
+    git(root, "commit", "-qm", "vendor")
+    held = root / "3rdparty" / "vendor"
+    assert preflight.checkout.checkout_state(root, ["aiter"])["state"] == "clean"
+    put(held, "more.py", "Y = 1\n")
+    git(held, "add", "-A")
+    git(held, "commit", "-qm", "moved")
+    moved = preflight.checkout.checkout_state(root, ["aiter"])
+    assert ("3rdparty/vendor", "submodule at another commit") in {
+        (c["path"], c["how"]) for c in moved["changes"]
+    }
+    (held / ".git").rename(tmp_path / "moved-away")
+    assert preflight.checkout.checkout_state(root, ["aiter"])["state"] == "unverified"
+
+
+def test_a_packaging_copy_beside_the_source_is_not_read(request_of, tmp_path):
+    put(tmp_path / "aiter", OP, NO_ROUTE)
+    request = request_of(paths=[{"op": "gemm"}])
+    build_leftovers(tmp_path / "aiter")
+    doc = preflight.evaluate(request)
+    assert doc["paths"][0]["fix"]["code"] == "upstream", doc["paths"][0]

@@ -95,6 +95,24 @@ The document's `verified` holds four items, each `{"ok": ..., "why": ...}`: `ima
 when every AITER that could have the route was read in full and none has it, `read_source` and `confirm_versions` when
 it could not be told. `request_file_sha256` is the hash of the request file the document answers.
 
+The AKLR checkout and every AITER source directory have to be the commit they are named by. A source that differs
+from HEAD makes what is read something else, so the check is blocked (`aklr_checkout`, `aiter_checkout`), names the
+files and how each differs, and says `clean_checkout` where it would have said `upstream`. A change is:
+
+- a source file (Python, C, C++, HIP, MLIR, shell, JSON, TOML, YAML, text and configuration files, by suffix) or a
+  symlink that is modified, deleted, staged or untracked, also when git was told to overlook it (`assume-unchanged`,
+  `skip-worktree`);
+- a `.py` file or symlink that git ignores inside an imported package, which is where generated sources end up;
+- a submodule at another commit, with changes of its own, or with files and no repository; an untracked repository
+  inside the checkout.
+
+Not changes: what a build leaves (`__pycache__`, `build/` directories, `_version.py`, compiled modules and objects),
+ignored files outside the imported packages, files that are not sources, a submodule that is not checked out, and a
+top-level directory git holds nothing of, such as a packaging copy, which is not read either. A directory that is not a
+git checkout of its own, or that git cannot read, is unverified and blocks like a changed one. `aklr_commit`, when the
+request gives it, has to be HEAD. The check's own request and document may lie in the checkout. The document records
+`checkouts` (head, state and a digest of the sources as they are), and `verify` refuses once any of that has moved.
+
 `preflight_images.json` records what each image digest holds; a new image needs its entry, or it is blocked. Without
 `sources` in the request, AITER is fetched from its public repository at the commit. A kept `AITER_JIT_DIR` named by
 the request is judged by `jit_cache.py` beside the check, and blocks where that file is missing.

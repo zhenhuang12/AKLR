@@ -67,7 +67,7 @@ def name_of(node):
 class Library:
     """One library's source: <root>/<package>/..."""
 
-    def __init__(self, root):
+    def __init__(self, root, only=None):
         root = Path(root).resolve()
         if (root / "__init__.py").is_file():  # the package itself was given
             root = root.parent
@@ -77,6 +77,7 @@ class Library:
             p.parent
             for p in root.glob("*/__init__.py")
             if p.parent.name not in ("tests", "test", "docs", "scripts", "examples", "op_tests")
+            and (only is None or p.parent.name in only)
         )
         self.name = None
         self.group = self.kill_env = self.plugin = None
