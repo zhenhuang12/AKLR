@@ -158,6 +158,19 @@ behind it; a call the op does not take runs SGLang's code, and `AKLR_DISABLE=<co
   SWA slots and their KV stored into the three draft stages' SWA caches in one launch, on SGLang's one projection of
   all stages: each stage's KV, a column block of its output, and its kv_norm weight as SGLang holds them.
 
+## DeepSeek-V4.1's mHC boundary with the call that reduces it (`models/deepseek_v41_hc_pair`)
+
+SGLang 1.0.0 runs each mHC boundary as a launch that writes the collapse, the residual after a pending post and the
+partials of the mixing statistics, then a second launch that reduces them: the norm of the collapse that hosts the
+reduce + sinkhorn (`rmsnorm_with_sinkhorn`, before the attention), or the reduce + sinkhorn alone
+(`HcCoefficients.materialize`, before the router). `models/deepseek_v41` serves each launch with an op of its own.
+Here the route on `hc_boundary_fused_deferred` hands SGLang its buffers and coefficients whose boundary is still
+pending (`PendingBoundary`, over SGLang's `HcCoefficients`): their `materialize()` runs `deepseek_v41_hc_pair_*sinkhorn`,
+and `models/deepseek_v41`'s route on `rmsnorm_with_sinkhorn` offers the norm to `deepseek_v41_hc_pair_*rmsnorm*`
+first. Where the pair op declines, and wherever the partials are read before, the boundary launches as SGLang
+launches it, so `models/deepseek_v41`'s ops serve as before; with no kernel of a pair op loaded, nothing is
+deferred.
+
 ## DeepSeek-V4.1's routes with no op behind them
 
 Two routes of SGLang's standard forward (no monokernel, or a batch the monokernel does not serve) that call aiter's

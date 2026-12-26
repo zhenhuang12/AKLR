@@ -2253,6 +2253,33 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
             ("_mxfp8", {"quantized": "float8_e4m3fn", "scales": "uint8"}),
         )
     ),
+    # the mHC boundary with the call that reduces its partials, with and without a pending post: its coefficients
+    # alone, or the norm of its collapse alone, with its fp8-grid values, with MXFP8
+    *(
+        PointSpec(
+            contract_id=f"deepseek_v41_hc_pair{'_post' if post else ''}_{second}@1.0",
+            axes={"n_tokens": 6, "hc_mult": 4, "hidden_size": 256, "n_mix": 24},
+            dtypes={
+                **({"x": "bfloat16"} if post else {}),
+                "residual": "bfloat16",
+                **({"pending_post": "float32", "pending_comb": "float32"} if post else {}),
+                **{t: "float32" for t in ("pre_prev", "hc_fn", "hc_scale", "hc_base")},
+                **({} if second == "sinkhorn" else {"weight": "bfloat16"}),
+                **({"residual_out": "bfloat16"} if post else {}),
+                **outputs,
+                **{t: "float32" for t in ("pre", "post", "comb")},
+            },
+            attrs={"sinkhorn_iters": 20},
+            layout_variant_name="row_major",
+        )
+        for post in (False, True)
+        for second, outputs in (
+            ("sinkhorn", {"y": "bfloat16"}),
+            ("rmsnorm", {"normed": "bfloat16"}),
+            ("rmsnorm_fp8_grid", {"normed": "bfloat16", "fake_quantized": "bfloat16"}),
+            ("rmsnorm_mxfp8", {"normed": "bfloat16", "quantized": "float8_e4m3fn", "scales": "uint8"}),
+        )
+    ),
     # DeepSeek-V4.1's grouped output-LoRA projection, two groups as TP4 shards them
     PointSpec(
         contract_id="deepseek_v41_wo_a_mxfp8@1.0",
