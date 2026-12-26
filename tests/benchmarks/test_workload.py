@@ -276,9 +276,9 @@ def test_two_versions_alternate_on_their_own_servers(tmp_path, versions, host):
     assert [repetition["version"] for repetition in results["repetitions"]] == ["A", "B", "B", "A"]
     point = results["repetitions"][1]["points"][0]
     assert point["raw"]["total_token_throughput"] == 4800.0 and point["raw"]["p90_ttft_ms"] == 500.0
-    # the served check of B, then the four repetitions
-    trace, *servers = host.servers
-    assert trace["env"]["AKLR_TRACE"] == "all"
+    # the served check of A and of B, then the four repetitions
+    first, second, *servers = host.servers
+    assert first["env"]["AKLR_TRACE"] == second["env"]["AKLR_TRACE"] == "all"
     assert all("AKLR_TRACE" not in server["env"] for server in servers)
     assert all(server["env"]["AKLR_DISABLE"] == "0" for server in servers)
     assert [server["env"].get("AKLR_MEASURED_DIR") for server in servers] == [
