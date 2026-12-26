@@ -50,6 +50,9 @@ Check at least:
     and the question says `same: true`, write `stands: false` and point to the line that shows it. What counts as
     different is in the paragraph on `numerics` of `TASK.md`.
 
+13. `removes`, the items whose launches the takeover makes unnecessary: whether the contract also computes what they compute, so that their launches do disappear,
+    and whether nothing else uses their results. Where one of them does not hold, write `stands: false` with the line.
+
 As `TASK.md` says, a small gain, a function that only replaces an AITER function, and a numeric difference the question
 already states in `numeric_difference` do not change the kind of conclusion: say so in `reason`; it is not a reason for
 false.
@@ -80,6 +83,14 @@ function, nor hang on a function that only wraps one AITER call) and write `plug
   `{"rule": "ok", "kind": "more_than_one", "why": "…", "lines": [...]}`, citing at least two lines inside that function,
   each a different function call. The program does not accept it where the calls counted in the sample say otherwise.
 - It only wraps one call: `{"rule": "wraps_one", "why": "…"}`.
+
+Where a question carries `"judge_reservations": ["…"]`, these are reservations its author wrote. Judge the conclusion
+first, as if they were not there. Then write `reservations`, one entry for each text in the same order:
+`{"kind": "…", "why": "…"}`, with the `kind` of the table on `dispatch` in `TASK.md`. Read what the text says, not how it
+is put: a text that starts with the gain and goes on to say that a rule is broken, that the call should not be there, or
+that a number format would change is not about the gain; a change of format, a quantization and a copy that would be needed
+are `rule`, not `accuracy`. When it touches more than one kind, write the last of the table that
+applies; when you cannot tell, write `unknown`.
 
 ## Output
 

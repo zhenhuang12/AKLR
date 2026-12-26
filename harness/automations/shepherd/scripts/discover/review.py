@@ -62,6 +62,9 @@ def claim(question):
     said = {k: question[k] for k in kept if k in question}
     if "rule_unread" in (question.get("dispatch") or {}).get("holds", []):
         said["judge_plugin_rule"] = True
+    if "doubted" in (question.get("dispatch") or {}).get("holds", []):
+        # the words alone: what their author says they are about, the reviewer is to say for itself
+        said["judge_reservations"] = list(question["dispatch"].get("said") or [])
     said["claims"] = [told(original) for original in question.get("originals", [])]
     return said
 
@@ -127,6 +130,14 @@ def read_reviews(answer, assigned):
         if isinstance(entry.get("plugin_rule"), dict):
             rule = entry["plugin_rule"]
             kept["plugin_rule"] = rule | ({"lines": cited(rule["lines"])} if "lines" in rule else {})
+        if isinstance(entry.get("reservations"), list):
+            # one for each text, in order: what says nothing keeps its place, so that no other entry moves into it
+            kept["reservations"] = [
+                {k: one[k] for k in ("kind", "why") if isinstance(one.get(k), str)}
+                if isinstance(one, dict)
+                else {}
+                for one in entry["reservations"]
+            ]
         out[key] = kept
     return out
 
@@ -194,6 +205,8 @@ def settle(first, new):
                     part["share"] = round(max(question["share"] - taken, 0), 4)
                 if "reached" in question:
                     part["reached"] = {i: v for i, v in question["reached"].items() if i in left}
+                if "launches" in question:
+                    part["launches"] = {i: v for i, v in question["launches"].items() if i not in back}
             questions.append(part)
         put_back = [q | {"id": f"{question['id']}-kept{n}"} for n, q in enumerate(verified, 1)]
         questions += put_back
