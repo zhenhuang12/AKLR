@@ -42,9 +42,11 @@ COMMENT_LIMIT = 60000  # GitHub takes 65536 characters in one comment
 LISTED = ("declined", "route_missing", "points_missing")
 LISTS = ("reuse", "kernel", "check", "hold", "low")
 KINDS = {"reuse": "interface reuse", "kernel": "kernel needed", "check": "compare first"}
-# What two kernels' errors against one reference may be compared in: each is 0 for no error and grows with it. A ratio in
-# dB or a similarity runs the other way.
-METRICS = ("max_abs", "mean_abs", "rmse", "relative_l2", "max_ulp", "mismatches")
+# What two kernels' errors against one reference are compared in: each is 0 for no error and grows with it. A ratio in dB
+# or a similarity runs the other way. The largest error and an average are both asked for: one kernel can be better in
+# one of them and worse in the other.
+AVERAGES = ("mean_abs", "rmse", "relative_l2")
+COUNTS = ("max_ulp", "mismatches")
 TITLES = {
     "reuse": "Interface reuse: wiring alone reaches a kernel that is measured",
     "kernel": "Kernel needed: the contract takes the call, a kernel or its measurement is missing",
@@ -122,13 +124,21 @@ class Times:
         return share, gain
 
 
+def read_in(pack, name):
+    """A JSON file of the pack; one that lies elsewhere, by its name or as a link, is not read."""
+    path = (pack / name).resolve()
+    if not path.is_relative_to(pack.resolve()):
+        raise SystemExit(f"{name} is not inside the pack")
+    return json.loads(path.read_text())
+
+
 def stack_of(pack, question):
     """One sampled stack of the question that passes the call site: the framework's and AKLR's frames, outer first."""
     site = question["originals"][0].get("call_site") or {}
     for i in question["covers"]:
         if not re.fullmatch(r"\w[\w.-]*", i):
             raise SystemExit(f"{i!r} is no item of a pack")
-        item = json.loads((pack / "items" / f"{i}.json").read_text())
+        item = read_in(pack, f"items/{i}.json")
         for stack in item.get("stacks", []):
             frames = [f for f in stack["frames"] if f.get("package") in PACKAGES]
             where = [(f.get("rel") or f.get("file"), f["line"], f["function"]) for f in frames]
@@ -165,7 +175,8 @@ def passed(one):
 
 def compared_with_native(one, facts, compared):
     """(whether the errors of both kernels are known for this call, why not or what is less exact)."""
-    contract = (one.get("takeover") or {}).get("contract")
+    takeover = one.get("takeover") or {}
+    contract = takeover.get("contract")
     said, held = compared.get(one.get("id")), facts.get(contract)
     if not isinstance(said, dict):
         return False, "nobody measured both kernels' errors on the same inputs"
@@ -173,25 +184,39 @@ def compared_with_native(one, facts, compared):
         return False, f"which tensors {contract} writes is not known: give --tree or --contracts"
     if said.get("contract") != contract or passed(said.get("args") or []) != passed(one.get("args") or []):
         return False, "the comparison is of another contract or of other arguments"
-    if said.get("metric") not in METRICS:
-        return False, f"the comparison's metric is none of {', '.join(METRICS)}"
-    if missing := [k for k in ("inputs", "reference", "source") if not str(said.get(k) or "").strip()]:
+    if said.get("params") != (takeover.get("params") or {}):
+        return False, "the comparison passed other params than the question does"
+    if missing := [k for k in ("inputs", "reference", "source") if not is_text(said.get(k))]:
         return False, f"the comparison does not give its {', '.join(missing)}"
     absent = set(said.get("absent") or [])
     if extra := sorted(absent - set(held.get("optional") or [])):
         return False, f"the comparison leaves out {', '.join(extra)}, which every call writes"
     names = sorted({*held["outputs"], *held["written_in_place"]} - absent)
-    sides = [said.get(side) for side in ("native", "aklr")]
-    if not names or not all(
+    errors = said.get("errors") if isinstance(said.get("errors"), dict) else {}
+    if "max_abs" not in errors or not set(errors) & set(AVERAGES):
+        return False, f"the comparison needs max_abs and one of {', '.join(AVERAGES)}"
+    if unknown := sorted(set(errors) - {"max_abs", *AVERAGES, *COUNTS}):
+        return False, f"{', '.join(unknown)} is no metric that is smaller for the better kernel"
+    worse = []
+    for metric, sides in errors.items():
+        native, aklr = (sides.get(side) if isinstance(sides, dict) else None for side in ("native", "aklr"))
+        if not names or not all(is_error_of(side, names) for side in (native, aklr)):
+            return False, f"the comparison needs both kernels' {metric} of each of {', '.join(names)}"
+        worse += [f"{metric} of {n} {aklr[n]:g} over {native[n]:g}" for n in names if aklr[n] > native[n]]
+    return True, ", ".join(worse) or None
+
+
+def is_text(said):
+    return isinstance(said, str) and bool(said.strip())
+
+
+def is_error_of(side, names):
+    """A number that can be an error for each of ``names`` and for nothing else."""
+    return (
         isinstance(side, dict)
         and sorted(side) == names
         and all(type(size) in (int, float) and math.isfinite(size) and size >= 0 for size in side.values())
-        for side in sides
-    ):
-        return False, f"the comparison needs both kernels' error of each of {', '.join(names)}"
-    native, aklr = sides
-    worse = [f"{n} {aklr[n]:g} over {native[n]:g}" for n in names if aklr[n] > native[n]]
-    return True, f"{said['metric']}: {', '.join(worse)}" if worse else None
+    )
 
 
 def condition_of(question, facts):
@@ -246,16 +271,19 @@ def priority(which, gain):
 
 
 def list_of(question, holds, gain, facts, compared):
-    """(the list a question belongs to, what is not compared yet)."""
-    if question.get("after_wiring") != "ready":
+    """(the list a question belongs to, what is not compared yet). A question of several parts is handed out as one: a
+    part whose kernel exists is compared first, also where another part still needs its kernel."""
+    is_whole = question.get("after_wiring") == "ready"
+    exist = [one for one in question["originals"] if is_whole or one.get("after_wiring") == "ready"]
+    if not exist:
         # what the new kernel has to show settles what an answer said of the numerics
         holds.pop("numeric_difference", None)
-        return "hold" if holds else "low" if gain < LOW else "kernel", None
-    known = [compared_with_native(one, facts, compared) for one in question["originals"]]
+    known = [compared_with_native(one, facts, compared) for one in exist]
     if worse := [why for is_known, why in known if is_known and why]:
         holds["less_exact"] = "; ".join(worse)
     open_ = "; ".join(dict.fromkeys(why for is_known, why in known if not is_known)) or None
-    return "hold" if holds else "low" if gain < LOW else "check" if open_ else "reuse", open_
+    work = "check" if open_ else "reuse" if is_whole else "kernel"
+    return "hold" if holds else "low" if gain < LOW else work, open_
 
 
 def ranked(pack, merged, times, facts, compared):
@@ -527,7 +555,7 @@ def main(argv=None):
     if args.out.exists() and any(args.out.iterdir()):
         raise SystemExit(f"{args.out} is not empty: a ranked list is written once")
     merged = json.loads(args.merged.read_text())
-    times = Times(json.loads((args.pack / "time.json").read_text()))
+    times = Times(read_in(args.pack, "time.json"))
     about = json.loads(args.about.read_text()) if args.about else {}
     facts = (
         json.loads(args.contracts.read_text()) if args.contracts else facts_of(args.tree) if args.tree else {}

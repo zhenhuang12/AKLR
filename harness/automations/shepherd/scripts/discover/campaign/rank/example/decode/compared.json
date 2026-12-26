@@ -1,6 +1,11 @@
 {
  "g1:Q1": {
   "contract": "example_exact_topk@1.0",
+  "params": {
+   "scores": "scores",
+   "bias": "bias",
+   "topk": 8
+  },
   "args": [
    {
     "name": "scores",
@@ -18,17 +23,30 @@
     "dtype": "float32"
    }
   ],
-  "metric": "mismatches",
   "inputs": "made up: 16 recorded calls",
   "reference": "made up: the reference of the contract, ids sorted within a row",
   "source": "made up",
-  "native": {
-   "values": 0,
-   "ids": 0
-  },
-  "aklr": {
-   "values": 0,
-   "ids": 0
+  "errors": {
+   "max_abs": {
+    "native": {
+     "values": 0,
+     "ids": 0
+    },
+    "aklr": {
+     "values": 0,
+     "ids": 0
+    }
+   },
+   "mean_abs": {
+    "native": {
+     "values": 0,
+     "ids": 0
+    },
+    "aklr": {
+     "values": 0,
+     "ids": 0
+    }
+   }
   }
  }
 }

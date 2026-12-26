@@ -39,16 +39,17 @@ def question(name, covers, share=0.01, ready="ready", review=True, **more):
 ARGS = [{"name": "x", "shape": [240, 5120], "dtype": "bfloat16"}]
 
 
-def comparison(**more):
+def comparison(native=0.02, aklr=0.02, **more):
     """Both kernels' errors for the call of ``question``, the kernel of AKLR no less exact."""
+    sides = {k: v if isinstance(v, dict) else {"out": v} for k, v in (("native", native), ("aklr", aklr))}
     said = {
         "contract": "gemm@1.0",
+        "params": {"a": "x"},
         "args": ARGS,
-        "metric": "max_abs",
         "inputs": "seed 0",
         "reference": "fp32",
     }
-    return said | {"source": "errors.json", "native": {"out": 0.02}, "aklr": {"out": 0.02}} | more
+    return said | {"source": "errors.json", "errors": {"max_abs": sides, "mean_abs": sides}} | more
 
 
 SHOWN = {f"g1:Q{n}": comparison() for n in range(60)}
@@ -335,14 +336,17 @@ def test_a_kernel_that_exists_is_compared_with_the_native_one_before_it_is_hande
     assert "Not compared yet" not in text
 
 
-def test_a_kernel_that_is_less_exact_is_held(world):
-    worse = comparison(native={"out": 0.02}, aklr={"out": 0.0201})
-    got, text = world(question("Q2", ["h2"]), compared={"g1:Q2": worse})
-    assert (
-        ids(got, "hold") == ["Q2"]
-        and got["hold"][0]["holds"]["less_exact"] == "max_abs: out 0.0201 over 0.02"
-    )
-    assert "less exact than the native one (max_abs: out 0.0201 over 0.02)" in text
+SAME_ERROR = {"native": {"out": 0.02}, "aklr": {"out": 0.02}}
+WORSE = {"native": {"out": 0.02}, "aklr": {"out": 0.0201}}
+
+
+@pytest.mark.parametrize("metric", ["max_abs", "mean_abs", "mismatches"])
+def test_a_kernel_that_is_less_exact_in_any_metric_is_held(world, metric):
+    errors = {"max_abs": SAME_ERROR, "mean_abs": SAME_ERROR} | {metric: WORSE}
+    got, text = world(question("Q2", ["h2"]), compared={"g1:Q2": comparison(errors=errors)})
+    assert ids(got, "hold") == ["Q2"]
+    assert got["hold"][0]["holds"]["less_exact"] == f"{metric} of out 0.0201 over 0.02"
+    assert f"less exact than the native one ({metric} of out 0.0201 over 0.02)" in text
 
 
 OTHER_ROWS = [ARGS[0] | {"shape": [48, 5120]}]
@@ -354,15 +358,24 @@ OTHER_ROWS = [ARGS[0] | {"shape": [48, 5120]}]
         ({"contract": "bmm@1.0"}, "another contract"),
         ({"args": OTHER_ROWS}, "other arguments"),
         ({"args": [ARGS[0] | {"dtype": "float32"}]}, "other arguments"),
-        ({"metric": "sqnr_db"}, "metric is none of"),
+        ({"params": {"a": "x", "largest": False}}, "other params"),
+        ({"params": None}, "other params"),
+        ({"errors": {"mean_abs": SAME_ERROR}}, "needs max_abs and one of"),
+        ({"errors": {"max_abs": SAME_ERROR, "mismatches": SAME_ERROR}}, "needs max_abs and one of"),
+        (
+            {"errors": {"max_abs": SAME_ERROR, "rmse": SAME_ERROR, "sqnr_db": SAME_ERROR}},
+            "sqnr_db is no metric",
+        ),
+        ({"errors": {"max_abs": SAME_ERROR, "rmse": 0}}, "rmse of each of out"),
         ({"inputs": " "}, "does not give its inputs"),
+        ({"inputs": [""]}, "does not give its inputs"),
         ({"reference": None}, "does not give its reference"),
         ({"source": ""}, "does not give its source"),
-        ({"native": {"out": 0.02}, "aklr": {}}, "error of each of out"),
-        ({"native": {"out": None}}, "error of each of out"),
-        ({"aklr": {"out": float("nan")}}, "error of each of out"),
-        ({"aklr": {"out": -1}}, "error of each of out"),
-        ({"aklr": {"out": True}}, "error of each of out"),
+        ({"aklr": {}}, "max_abs of each of out"),
+        ({"native": {"out": None}}, "max_abs of each of out"),
+        ({"aklr": {"out": float("nan")}}, "max_abs of each of out"),
+        ({"aklr": {"out": -1}}, "max_abs of each of out"),
+        ({"aklr": {"out": True}}, "max_abs of each of out"),
         ({"absent": ["out"]}, "leaves out out"),
     ],
 )
@@ -396,6 +409,26 @@ def test_every_part_of_a_question_is_compared(world):
     asked["originals"].append(asked["originals"][0] | {"id": "g2:A"})
     assert ids(world(asked)[0], "check") == ["Q2"]
     assert ids(world(asked, compared=SHOWN | {"g2:A": comparison()})[0], "reuse") == ["Q2"]
+
+
+def test_a_kernel_that_exists_is_not_handed_out_beside_one_that_is_missing(world):
+    """Merged into one question, which then needs points, the part that exists would have skipped its comparison."""
+    asked = question("Q2", ["h2"], ready="needs_points")
+    asked["originals"].append(asked["originals"][0] | {"id": "g2:A", "after_wiring": "ready"})
+    got, text = world(asked, compared=None)
+    assert ids(got, "check") == ["Q2"] and got["suggested"] == 0 and "Not compared yet" in text
+    assert ids(world(asked, compared={"g2:A": comparison()})[0], "kernel") == ["Q2"]
+    assert ids(world(asked, compared={"g2:A": comparison(aklr=1.0)})[0], "hold") == ["Q2"]
+    assert ids(world(asked | DIFFERS, compared={"g2:A": comparison()})[0], "hold") == ["Q2"]
+
+
+@pytest.mark.parametrize("name", ["items/h2.json", "time.json"])
+def test_a_link_out_of_the_pack_is_not_read(world, tmp_path, name):
+    outside = tmp_path / "outside.json"
+    (world.pack / name).rename(outside)
+    (world.pack / name).symlink_to(outside)
+    with pytest.raises(SystemExit, match="is not inside the pack"):
+        world(question("Q2", ["h2"]))
 
 
 def test_a_contract_nobody_looked_up_leaves_its_kernel_to_compare(world):

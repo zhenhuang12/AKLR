@@ -49,18 +49,22 @@ diff $OUT/decode/report.md example/expected/decode.md && diff $OUT/overview.md e
 `--compared` names a file with one entry for each part of a question, by the part's `id`
 ([example](example/decode/compared.json)):
 
-- `contract` and `args`: the same as the part's. A comparison at other sizes or dtypes is not taken.
-- `native` and `aklr`: the error of each kernel, a number for every output and for every input the kernel writes in
+- `contract`, `params` and `args`: the same as the part's. A comparison at other sizes, dtypes or flags is not taken.
+- `errors`: by metric, `native` and `aklr`, each a number for every output and for every input the kernel writes in
   place, such as a cache. An output that this call does not have goes in `absent`.
-- `metric`: `max_abs`, `mean_abs`, `rmse`, `relative_l2`, `max_ulp` or `mismatches`, each smaller for the better kernel.
+- The metrics are `max_abs` and one of `mean_abs`, `rmse` and `relative_l2`: a kernel can be better in one and worse in
+  the other. `max_ulp` and `mismatches` may be added. The kernel must be no worse in every metric given.
 - `inputs`, `reference` and `source`: which inputs both kernels ran on, what both were compared with, where the numbers are.
+
+A question of several parts is handed out as one, so every part whose kernel exists is compared first, also where another
+part still needs its kernel.
 
 The program checks that the entry is of this call and complete, and that no error is above the native one. It cannot see
 whether the numbers were measured as said: whoever hands the work out reads `source`.
 
 ## Packs from other people
 
-`rank.py` never runs what a pack names. Which tensors a contract writes comes from the AKLR tree that you name with
+`rank.py` never runs what a pack names, and reads no file outside the pack for it, by a name or through a link. Which tensors a contract writes comes from the AKLR tree that you name with
 `--tree`, whose Python is run for it, or from a file made of such a tree:
 
 ```bash
