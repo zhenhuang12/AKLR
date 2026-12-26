@@ -55,18 +55,23 @@ kernel's `requires` names), and for each open hotspot an `answer` with `why`:
 - **`declined_by`:** for a call that was handed back or dispatched, `file`, `line` and `source` (the whole line) of AKLR's
   line that declines it. Check its condition against this call, not against the function in general. The line shows where a
   call can be handed back, not that this one was: `trace` is the line that a run with `AKLR_TRACE=all` logged for it,
-  `[aklr op] ...` or `[aklr plugin] ...` with `result=fallback`. Without it the answer is held. A line of the plugin names
-  the route and no sizes, and the log has each distinct call once: see that it is this call's.
-- **`numerics`:** `native` names the format in which the native side sums and then those it rounds to, with the lines read:
-  the precision that has to be kept.
+  `[aklr op] ...` or `[aklr plugin] ...` with `result=fallback`. Without it the answer is held. Its reason has to go with
+  the answer: of an op, `not_warmed` with `reuse`, `not_measured` with `measure`, one of `no_schema`, `no_workload`,
+  `not_qualified` and `inaccurate` with `kernel`, `no_schema` or `out_of_contract` with `contract`; of the plugin also
+  `out_of_contract` with each. A line of the plugin, and one with `point=-`, names no sizes, and the log has each distinct
+  call once: see that it is this call's.
+- **`numerics`:** `native` names the format in which the native side sums and those it rounds to, `aklr` the same of the
+  contract's reference or kernel, with the lines read. Different formats are held: a person accepts them or not.
 - **`errors`:** AKLR's validation holds a kernel to the error bounds of its contract, against a reference. It never compares
   with the native kernel, so a kernel that passes can still be less exact than what it replaces, and `determinism` only
   says that two runs give the same bytes. For a kernel that exists give the error of both on the same inputs: `native`,
-  `aklr`, `metric`, `inputs` (seed and distribution) and `source`. `metric` is one of `max_abs`, `mean_abs`, `rmse`,
+  `aklr`, `metric`, `inputs` (seed and distribution) and `source`; `native` and `aklr` give a number for
+  each output by its name, and for each input that the kernel writes in place (`mutable` in contract.py), or one number
+  where there is only one. `metric` is one of `max_abs`, `mean_abs`, `rmse`,
   `relative_l2`, `max_ulp` and `mismatches`, which all grow with the error. An SQNR of d dB is a `relative_l2` of
   10 ** (-d / 20). A `reuse` without them is held. A `measure` or `kernel` may start, on the condition in the report: the
-  kernel's error on the same inputs is not above the native one's. Only a contract whose source shows every bound as zero
-  is exempt.
+  kernel's error on the same inputs is not above the native one's. No contract is exempt: its bounds do not tell how its
+  reference compares.
 - **`attach`:** when the function only wraps one AITER call, what else it does. A route does not replace such a function:
   see step 2 of [`add-aklr-plugin`](../add-aklr-plugin/SKILL.md).
 
@@ -91,9 +96,9 @@ kernel's `requires` names), and for each open hotspot an `answer` with `why`:
   },
   "declined_by": {
     "file": "aklr/plugins/...", "line": 88, "source": "if window != (-1, -1):",
-    "trace": "[aklr op] pid=7 contract=unified_attention@1.0 scenario=... point=total_q=24,batch=3,... result=fallback kernel=- reason=no_workload"
+    "trace": "[aklr plugin] pid=7 framework=vllm target=<the hooked function> route=<name> result=fallback reason=out_of_contract"
   },
-  "numerics": {"native": "sums in float32, rounds to bfloat16 (<file>:<line>)"},
+  "numerics": {"native": "sums in float32, rounds to bfloat16 (<file>:<line>)", "aklr": "sums in float32, rounds to bfloat16 (<file>:<line>)"},
   "errors": {"native": 0.0012, "aklr": 0.0011, "metric": "relative_l2", "inputs": "seed 0, ...", "source": "..."}
 }
 ```

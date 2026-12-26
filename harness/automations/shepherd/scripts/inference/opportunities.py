@@ -44,6 +44,15 @@ METRICS = {
     "max_ulp": "the largest difference in units in the last place",
     "mismatches": "how many elements differ",
 }
+# The reasons of AKLR's log that go with each answer. Any other says the opposite, such as that no qualified kernel has the
+# Point of a reuse, or nothing of the cited line, as `disabled`. `out_of_contract` of an op is a call that no Point of the
+# contract describes; of a plugin's route it is one that the route did not ask about.
+FITTING = {
+    "reuse": {"not_warmed"},
+    "measure": {"not_measured"},
+    "kernel": {"no_schema", "no_workload", "not_qualified", "inaccurate"},
+    "contract": {"no_schema", "out_of_contract"},
+}
 # The outcomes in which AKLR was asked and did not serve.
 DECLINED = ("handed back", "dispatched without a kernel")
 EVIDENCE = ("stack", "shapes", "dtypes")
@@ -54,7 +63,8 @@ FRAME = re.compile(
 BETWEEN = re.compile(r"<built-in .+|nn\.Module: .+")
 # Files whose functions only pass a call on: module calls, decorators, and SGLang's wrapper around a hooked function.
 FORWARDS = re.compile(
-    r"(?:.*/)?(?:torch/nn/modules/module|torch/utils/_contextlib|contextlib|functools|sglang/srt/plugins/hook_registry)\.py"
+    r"(?:.*/)?(?:torch/nn/modules/module|torch/utils/_contextlib|sglang/srt/plugins/hook_registry)\.py"
+    r"|(?!.*\b(?:sglang|vllm|aiter|aklr)/)(?:.*/)?(?:contextlib|functools)\.py"
 )
 # A line of AKLR_TRACE, as `aklr/core/runtime/dispatch/_trace.py` writes it.
 TRACED = re.compile(
@@ -73,7 +83,9 @@ INSTALLED = re.compile(
     r"(?:.*?/)??(aklr/(?:core|plugins)/.*)|(?!aklr/|sglang/|vllm/|aiter/).*/((?:sglang|vllm|aiter)/.*)"
 )
 VERSION = re.compile(r"\S*(\d+\.\d+|[0-9a-f]{7,40})\S*")
-FORMAT = re.compile(r"(?i)(?<![a-z0-9])(bfloat|bf|float|fp|f|uint|int)(\d+)(?!\d)")
+FORMAT = re.compile(
+    r"(?i)(?<![a-z0-9])(?:(?P<kind>bfloat|bf|float|fp|f|uint|int|mxfp|nvfp)(?P<bits>\d+)(?!\d)|(?P<split>e\dm\d))"
+)
 COMMIT = re.compile(r"(?:.*\+g)?([0-9a-f]{7,40})")
 # What tells one Point of a contract from another: the dispatcher's key.
 POINT = ("axes", "attrs", "dtypes", "layout")
@@ -101,9 +113,11 @@ def table_of(entry, name):
 def formats_in(text):
     """The number formats that a text names, in its order: bf16 and bfloat16 are one."""
     short = {"bfloat": "bf", "float": "f", "fp": "f"}
-    return list(
-        dict.fromkeys(short.get(kind.lower(), kind.lower()) + bits for kind, bits in FORMAT.findall(text))
-    )
+    found = [
+        (found["split"] or short.get(kind := found["kind"].lower(), kind) + found["bits"]).lower()
+        for found in FORMAT.finditer(text)
+    ]
+    return list(dict.fromkeys(found))
 
 
 # The stack
@@ -270,49 +284,41 @@ def read_any_size(root):
     return found
 
 
-def read_exact(root):
-    """The contracts whose source shows that nothing they write may differ from the reference: every output and every
-    input that is written in place has an error bound that is a literal zero, or a name of the module for one. A tensor
-    or a bound that is made elsewhere is not read, and one that is missing is not shown: both count as allowing an
-    error. That two runs give the same bytes (`determinism`) says nothing of it."""
-    found = set()
+def read_written(root):
+    """{contract: the inputs that its kernel may write in place, such as a cache}: their errors count like an output's.
+    None instead of the names where the source does not show which."""
+    found = {}
     for path in sorted((root / "aklr/plugins").glob("**/contract.py")):
         tree = ast.parse(path.read_text())
-        named = {
-            node.targets[0].id: node.value
-            for node in tree.body
-            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-        }
+        named, helpers = {}, {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                named[node.targets[0].id] = node.value
+            elif isinstance(node, ast.FunctionDef):
+                helpers[node.name] = ast.unparse(node)
 
-        def is_zero(bound, named=named):
-            bound = named.get(getattr(bound, "id", None), bound)
-            if not isinstance(bound, ast.Call) or ast.unparse(bound.func) != "ToleranceBound" or bound.args:
-                return False
-            sizes = {word.arg: getattr(word.value, "value", None) for word in bound.keywords}
-            names = {"absolute_tolerance", "relative_tolerance"}
-            return set(sizes) == names and all(type(v) in (int, float) and v == 0 for v in sizes.values())
-
-        def is_exact(tensor, is_written, named=named):
+        def writes(tensor, named=named, helpers=helpers):
+            """True, False, or None where it does not show."""
             tensor = named.get(getattr(tensor, "id", None), tensor)
-            if not isinstance(tensor, ast.Call) or ast.unparse(tensor.func) != "TensorSpec" or tensor.args:
-                return False
+            if not isinstance(tensor, ast.Call):
+                return None
             given = {word.arg: word.value for word in tensor.keywords}
-            mutable = given.get("mutable")
-            is_read_only = mutable is None or getattr(mutable, "value", None) is False
-            if None in given or (is_written or not is_read_only) and "error_bounds" not in given:
-                return False
-            return "error_bounds" not in given or is_zero(given["error_bounds"])
+            if "mutable" in given:
+                return {True: True, False: False}.get(getattr(given["mutable"], "value", None))
+            maker = ast.unparse(tensor.func)
+            is_whole = None not in given and maker in ("TensorSpec", "ScalarSpec")
+            return False if is_whole or "mutable" not in helpers.get(maker, "mutable") else None
 
         for node in ast.walk(tree):
             given = {word.arg: word.value for word in getattr(node, "keywords", [])}
-            contract, inputs, outputs = (given.get(name) for name in ("contract_id", "inputs", "outputs"))
-            if isinstance(contract, ast.Constant) and all(
-                isinstance(held, ast.Dict)
-                and None not in held.keys
-                and all(is_exact(tensor, held is outputs) for tensor in held.values)
-                for held in (inputs, outputs)
-            ):
-                found.add(contract.value)
+            if isinstance(given.get("contract_id"), ast.Constant):
+                inputs = given.get("inputs")
+                is_read = isinstance(inputs, ast.Dict) and None not in inputs.keys
+                held = (
+                    {name.value: writes(t) for name, t in zip(inputs.keys, inputs.values)} if is_read else {}
+                )
+                is_read = is_read and None not in held.values()
+                found[given["contract_id"].value] = {n for n, w in held.items() if w} if is_read else None
     return found
 
 
@@ -366,7 +372,7 @@ class Checkout:
     def __init__(self, root):
         self.root = root
         self.routes, self.schemas = read_routes(root), read_schemas(root)
-        self.any_size, self.exact = read_any_size(root), read_exact(root)
+        self.any_size, self.written = read_any_size(root), read_written(root)
         self.dtypes = read_enum(root, "aklr/core/contract/semantics/_dtypes.py", "DType")
         self.reasons = read_enum(root, "aklr/core/runtime/dispatch/_dispatcher.py", "FallbackReason")
         self.bar, self.head = min_speedup(root), head_of(root)
@@ -629,6 +635,11 @@ def traced(entry, facts, checkout):
     need(line, "declined_by.trace is no line of AKLR_TRACE: `[aklr op] ... result=... reason=...`")
     need(line["result"] == "fallback", f"declined_by.trace says result={line['result']}, no fallback")
     need(line["reason"] in checkout.reasons, f"declined_by.trace: AKLR has no reason {line['reason']!r}")
+    fits = FITTING[entry["answer"]] | ({"out_of_contract"} if line["layer"] == "plugin" else set())
+    need(
+        line["reason"] in fits,
+        f"declined_by.trace: {line['reason']} contradicts the answer {entry['answer']!r}",
+    )
     words = dict(re.findall(r"(\w+)=(\S+)", line["said"]))
     if line["layer"] == "op":
         met = (
@@ -746,25 +757,40 @@ def unmet(schema, versions):
     return found
 
 
-def errors_against(entry):
+def errors_against(entry, schema, written):
     """Why a kernel that exists may not take the native one's place: both errors on the same inputs, or their absence.
     That the answer calls the two the same shows nothing."""
-    said = table_of(entry, "errors")
-    sizes = [said.get(side) for side in ("native", "aklr")]
-    if not all(type(size) in (int, float) and math.isfinite(size) and size >= 0 for size in sizes) or not all(
-        is_text(said.get(name)) for name in ("metric", "inputs", "source")
+    if written is None:
+        return [
+            "errors: contract.py does not show which inputs the kernel writes in place, whose errors count as well"
+        ]
+    said, outputs = (
+        table_of(entry, "errors"),
+        sorted({*schema["outputs"], *(written & set(schema["inputs"]))}),
+    )
+    sides = [said.get(side) for side in ("native", "aklr")]
+    if len(outputs) == 1:
+        sides = [side if isinstance(side, dict) else {outputs[0]: side} for side in sides]
+    sizes = [size for side in sides if isinstance(side, dict) for size in side.values()]
+    if (
+        not all(isinstance(side, dict) and sorted(side) == outputs for side in sides)
+        or not all(type(size) in (int, float) and math.isfinite(size) and size >= 0 for size in sizes)
+        or not all(is_text(said.get(name)) for name in ("metric", "inputs", "source"))
     ):
         return [
             "errors: AKLR's validation compares the kernel with its reference and not with the native one. Measure the "
-            "error of both on the same inputs, and give native, aklr, metric, inputs and source"
+            "error of both on the same inputs, and give native, aklr, metric, inputs and source, with a number for "
+            f"each of {', '.join(outputs)}"
         ]
     if said["metric"] not in METRICS:
         return [f"errors.metric is one that is smaller for the better kernel: {', '.join(METRICS)}"]
-    if sizes[1] > sizes[0]:
-        return [
-            f"another precision: the kernel's error {sizes[1]:g} is above the native {sizes[0]:g} ({said['metric']})"
-        ]
-    return []
+    native, aklr = sides
+    return [
+        f"another precision: the kernel's error {aklr[name]:g} of {name} is above the native {native[name]:g} "
+        f"({said['metric']})"
+        for name in outputs
+        if aklr[name] > native[name]
+    ]
 
 
 def notes_on(entry, facts, checkout):
@@ -773,7 +799,11 @@ def notes_on(entry, facts, checkout):
     found = []
     if facts["outcome"] in DECLINED and (reason := traced(entry, facts, checkout)):
         found.append(f"AKLR's log: {reason}. The cited line is a reading of the source")
-    if entry["answer"] != "reuse" and entry.get("contract") not in checkout.exact:
+        if "point=-" in str(entry["declined_by"]["trace"]) or "[aklr plugin]" in str(
+            entry["declined_by"]["trace"]
+        ):
+            found.append("That line names no sizes: see that it is this call's")
+    if entry["answer"] != "reuse":
         found.append(
             "Condition: on the same inputs the kernel's measured error is not above the native kernel's. Passing the "
             "contract's error bounds alone is not enough: they are against its reference"
@@ -807,10 +837,23 @@ def holds_of(entry, hotspot, facts, versions, checkout, missing):
         found.append("the checkout's AKLR is no commit: whether the workload was served from it is not shown")
     elif "aklr" not in absent and not checkout.is_served_by(versions["aklr"]):
         found.append(f"AKLR {versions['aklr']} served the workload: the checkout is not shown to be the same")
-    if not formats_in(str(table_of(entry, "numerics").get("native") or "")):
+    numerics = table_of(entry, "numerics")
+    native, aklr = (formats_in(str(numerics.get(side) or "")) for side in ("native", "aklr"))
+    if not native:
         found.append("numerics: native, the precision that has to be kept, is not named")
-    if entry["answer"] == "reuse" and entry["contract"] not in checkout.exact:
-        found += errors_against(entry)
+    elif entry["answer"] in ON_A_CONTRACT and not aklr:
+        found.append("numerics: aklr, what the contract's reference sums in and rounds to, is not named")
+    elif aklr and set(aklr) == set(native) and aklr != native:
+        found.append(
+            "numerics: name the formats of both sides in one order, of the sums and then of what is rounded"
+        )
+    elif aklr and aklr != native:
+        found.append(f"another format: native {numerics['native']}; AKLR {numerics['aklr']}")
+    if entry["answer"] == "reuse":
+        contract = entry["contract"]
+        found += errors_against(
+            entry, checkout.schemas[contract][entry["schema"]], checkout.written.get(contract)
+        )
     if facts["outcome"] in DECLINED and not traced(entry, facts, checkout):
         found.append(
             "declined_by: a line of the source does not show that this call took that branch. Run the workload once with "
