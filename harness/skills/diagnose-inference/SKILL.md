@@ -99,7 +99,9 @@ duration contains its wait: compare the same call on all ranks.
 For each large class name the function of the engine that causes it, with its file and line from the trace's stacks (where the
 function starts), its shapes with a dtype for each, the calls in a step and the time of one. Add the names of interfaces that
 stand in the stack around it, `<...>`. Copy the stack itself, from the engine's function down to the function that launches the
-kernel: whoever replaces the call has to know what really ran, which the source of another version does not show. Join the launches of one function with the same shapes into one hotspot, whatever calls it.
+kernel: whoever replaces the call has to know what really ran, which the source of another version does not show. Where
+frames of `aklr/` stand right above that function, start with them: they show that AKLR was asked. A stack of one function
+shows neither its caller nor the launch. Join the launches of one function with the same shapes into one hotspot, whatever calls it.
 
 ## 6. Explain, and try to refute it
 

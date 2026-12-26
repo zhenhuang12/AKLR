@@ -75,7 +75,15 @@ Every dispatch but the final acceptance is a step: set `step` to `"true"`.
    work only on hotspots that need none of them.
 3. **Look up every hotspot.** The diagnosis does not know AKLR. For each hotspot with `confidence` `confirmed` and a
    `max_gain` above the noise, find out whether AKLR has an interface for its call site, shapes and dtypes: step 1 of
-   `harness/skills/add-aklr-plugin/SKILL.md` says how, without its run of the workload. A `hypothesis` starts no work, because its
+   `harness/skills/add-aklr-plugin/SKILL.md` says how, without its run of the workload. Start from what the stacks settle:
+
+   ```bash
+   python3 harness/automations/shepherd/scripts/inference/opportunities.py report <hotspots.json> --checkout .
+   ```
+
+   Your checkout is `main`: a stack whose lines do not fit it reads as `not shown`.
+   `harness/skills/find-aklr-opportunities/SKILL.md` says how to settle the rest. Sizes that agree do not make a kernel fit:
+   the attrs, dtypes and layout of the Point have to agree too. A `hypothesis` starts no work, because its
    time may not be there. `why` is a lead for the kernel's author, and may be open.
    Where there is an interface, look for the Points of the hotspot in the op's files under `impls/` and in `schemas` of the
    first round.
