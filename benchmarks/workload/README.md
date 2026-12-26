@@ -53,3 +53,54 @@ Versions switch without a reinstall: each server gets a `PYTHONPATH` directory t
 | 3 | `invalid` | A new kernel was not served, so nothing was measured; `error` has the reasons |
 
 `results.json` holds the identity of the run (AKLR commits and digests, image, weights revision, hardware, launch) and every repetition with all the client's metrics. `comparison` gives, by concurrency, each version's mean total throughput, P90 TTFT and P90 TPOT, the change from the first version to the second, and the noise: the widest spread between repetitions of one version, `null` with a single repetition. `served.json` lists what each version served, and which of AKLR's routes the engine called. `profile` writes `traces/` and `manifest.json`, whose `traces/graph_capture_profile` is TraceLens's `--capture_folder`.
+
+## Dependency check before a server is started
+
+`preflight.py` says, without a GPU and before a job takes cards, whether the stack a server will run can do what the
+run is for: the image is pinned and its contents recorded, the recipe's AITER is the one verified on it, the switches
+that let AKLR serve are set, the recipe's launch command fits the request, the weights the server will load are there,
+and every AITER operator and framework route AKLR would take over fits that stack. It reads the sources and imports
+nothing of them. No other command calls it.
+
+```bash
+python3 benchmarks/workload/preflight.py check --request request.json --out preflight.json
+python3 benchmarks/workload/preflight.py verify --preflight preflight.json --request request.json
+python3 benchmarks/workload/preflight.py weights --request request.json --hub <hub cache>   # on the machine
+```
+
+```json
+{
+  "schema": "dependency-preflight-request/1",
+  "purpose": "capture",
+  "framework": {"name": "sglang", "version": "1.0.0"},
+  "image": "<name>:<tag>@sha256:<digest>, as in stack.json",
+  "recipe": "benchmarks/e2e_perf/recipes/<model>/<target>/<framework>/serving.<name>.json",
+  "stack": "stack.json",
+  "aiter": "stack, as the recipe says (image when it says nothing)",
+  "used": [],
+  "env": {"AKLR_SGLANG_PLUGIN": "1", "AKLR_AITER_PLUGIN": "1"},
+  "weights": {"repo": "<org>/<model>", "revision": "<commit, optional>"},
+  "hub": "<HF hub cache, when it is visible here>",
+  "accepted_licenses": []
+}
+```
+
+`purpose` is `capture` (sample with AKLR on, whatever it takes over), `takeover` (something has to be taken over),
+`control` (AKLR off) or `replay`. The exit code is 0 for `pass` and `partial`, 3 for `blocked`, and anything else,
+like a missing document, is to be taken as blocked.
+
+The document's `verified` holds four items, each `{"ok": ..., "why": ...}`: `image`, `aiter`, `plugin` and
+`server_params`. Any one that is not `ok` blocks. `partial` is only about paths AKLR cannot take, listed in
+`left_out`. `fixes` says what to do, by code; `upstream` (the dependency has to route the function first) is said only
+when every AITER that could have the route was read in full and none has it, `read_source` and `confirm_versions` when
+it could not be told. `request_file_sha256` is the hash of the request file the document answers.
+
+`preflight_images.json` records what each image digest holds; a new image needs its entry, or it is blocked. Without
+`sources` in the request, AITER is fetched from its public repository at the commit. A kept `AITER_JIT_DIR` named by
+the request is judged by `jit_cache.py` beside the check, and blocks where that file is missing.
+
+Weights are never downloaded. `weights.status` is `present`, `missing`, `restricted` (a gated model card that
+`accepted_licenses` does not name), `deferred` (the cache is not visible here) or `not_named`. The last two do not
+block the check, only warn: run the `weights` command on the machine before the server starts, and stop on any exit
+but 0. `present` means that the files, their sizes and the safetensors headers agree; no tensor data is read or
+hashed.
