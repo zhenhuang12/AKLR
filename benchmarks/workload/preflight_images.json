@@ -1,0 +1,57 @@
+{
+  "schema": "dependency-inventory/1",
+  "images": {
+    "sha256:d7a39c6a632637e2a058ee96125deda3bc2972596bb2639cc0d101f68f3b366e": {
+      "framework": {
+        "name": "sglang",
+        "version": "1.0.0"
+      },
+      "packages": {
+        "amd-aiter": "0.1.29.dev156+g581579ab5.d20261201",
+        "flydsl": "0.4.2",
+        "triton": "3.8.0+git4cff872c.rocm10.0.0",
+        "torch": "2.11.0+rocm10.0.0",
+        "sglang": "1.0.0",
+        "mori": "1.2.4"
+      },
+      "aiter_commit": "581579ab51ca26ddd4a08a6aa6aa983a78aaf276",
+      "prebuilt_modules": [
+        "module_aiter_core"
+      ]
+    },
+    "sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7": {
+      "image": "vllm/vllm-openai-rocm:v0.35.0-rocm101",
+      "framework": {
+        "name": "vllm",
+        "version": "0.35.0"
+      },
+      "packages": {
+        "amd-aiter": "0.1.30.post2",
+        "flydsl": "0.5.3",
+        "triton": "3.8.0+git669b31ac.rocm10.1.0",
+        "torch": "2.13.0+rocm10.1.0",
+        "vllm": "0.35.0+rocm101",
+        "mori": "1.2.4"
+      },
+      "aiter_commit": "1bba3f6fa03caf95ebc0001ecc570151de82b412",
+      "aiter_record_sha256": "593e2b67b0a24b0ae78f1f31aad924b899d87cfa1bf785e526b9f6dbe65e24ff",
+      "prebuilt_modules": [
+        "module_aiter_core"
+      ]
+    }
+  },
+  "aiter": {
+    "1bba3f6fa03caf95ebc0001ecc570151de82b412": {
+      "amd-aiter": "0.1.30.post2",
+      "flydsl": "0.5.3",
+      "import_builds": [
+        "module_aiter_core",
+        "module_deepgemm_opus"
+      ],
+      "import_build_seconds": {
+        "module_aiter_core": 18,
+        "module_deepgemm_opus": 166
+      }
+    }
+  }
+}
