@@ -158,3 +158,54 @@ def test_no_tree_or_code_that_a_sample_or_a_request_names_is_run(tmp_path):
     done = again(tmp_path, pack, True, capture, out, tmp_path / "written/answers", issue)
     assert done.returncode == 0, said(done)
     assert not ran.exists()
+
+
+# A second request for the same measurement, with one recorded answer gone. The kept sample is used again, so no machine
+# is asked for (none could be had here), and the pack of the first request stands in for packing it once more.
+SECOND = """
+import shutil, sys
+from pathlib import Path
+from discover import job, run
+from discover.demo import new
+first, second, tree = (Path(word) for word in sys.argv[1:4])
+job.pack_sample = lambda entry, out: shutil.copytree(first / "results/pack", out)
+run.index_contracts = lambda stage: False
+second.mkdir()
+shutil.copyfile(first / "samples.json", second / "samples.json")
+shutil.copytree(first / "answers", second / "answers")
+(second / "answers/decode/logs/analysis/g1.answer").unlink()
+config = new.settings(second, tree, "no-start") | {"keep": str(first / "kept")}
+sys.exit(new.request(second, tree, config=config))
+"""
+
+
+@pytest.fixture(scope="module")
+def taken(tmp_path_factory):
+    """One run of ``sample: new``, with the machine, the sampling and admission standing in."""
+    at = tmp_path_factory.mktemp("new")
+    done = python(at, "-m", "discover.demo.new", "--out", at / "first")
+    assert done.returncode == 0, said(done)
+    return at / "first"
+
+
+def test_a_request_for_a_new_sample_becomes_a_reply(taken):
+    reply = (taken / "issue/comment-1.md").read_text()
+    assert "sample source: taken by this run. The machine was stopped and checked to be gone." in reply
+    assert "### To hand out (2)" in reply
+    (entry,) = json.loads((taken / "samples.json").read_text())["samples"]
+    assert entry["id"] in reply and Path(entry["capture"]).is_relative_to(taken / "kept")
+    assert json.loads((taken / "results/new/machine.json").read_text())["gone_verified"]
+    assert "stand-in" in (taken / "steps.md").read_text()
+    for text in (
+        path.read_text() for path in [taken / "results/reply.json", *(taken / "issue").glob("*.md")]
+    ):
+        assert str(taken.parent) not in text and str(REPOSITORY) not in text
+
+
+def test_the_same_request_again_uses_the_kept_sample_and_a_failed_analysis_posts_no_list(taken, tmp_path):
+    done = python(tmp_path, "-c", SECOND, taken, tmp_path / "second", REPOSITORY)
+    assert done.returncode == 1, said(done)
+    (reply,) = (path.read_text() for path in (tmp_path / "second/issue").glob("*.md"))
+    assert "**Not completed.**" in reply and "decode/logs/analysis/g1.answer" in reply
+    assert not (tmp_path / "second/results/new/machine.json").exists()
+    assert json.loads((tmp_path / "second/results/reply.json").read_text())["phases"] == {}

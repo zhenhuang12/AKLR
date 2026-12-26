@@ -31,7 +31,7 @@ PARTS = (
     "campaign/check/check.py",
     "campaign/rank/rank.py",
 )
-MODULES = ("torch", "pydantic", "yaml")
+MODULES = job.MODULES
 
 
 def missing():

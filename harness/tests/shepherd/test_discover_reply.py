@@ -194,15 +194,15 @@ def minimal(tmp_path):
     return ["--plan", str(tmp_path / "p"), "--samples", str(tmp_path / "s"), "--out", str(tmp_path / "o")]
 
 
-def test_a_new_sample_is_said_not_to_be_supported_yet():
-    request = "/aklr-discover\nworkload: a/b/c/d\nconcurrency: 48\nsample: new\n"
-    assert intake.read_request(request, None)[1] == [intake.NOT_YET]
-    assert intake.sample_fault([], "a/b/c/d", 48, "new") == intake.NOT_YET
+def test_a_new_sample_that_is_not_turned_on_is_not_said_to_be_unknown():
+    request = "/aklr-discover\nworkload: a/b/sglang/d\nconcurrency: 48\nsample: new\n"
+    assert intake.read_request(request, None)[1] == []
+    assert intake.sample_fault([], "a/b/sglang/d", 48, "new") == intake.NOT_ENABLED
     github = GitHub()
-    event = {"issue": {"number": 7, "body": request}}
+    event = {"issue": {"number": 7, "body": request}, "sender": {"login": "who"}}
     assert intake.intake(github, event, [], "1") is None
     body = github.comments[0]["body"]
-    assert "not supported yet" in body and "There is no sample" not in body
+    assert "not enabled" in body and "There is no sample" not in body
 
 
 # What ranked() puts into a list and a report.

@@ -21,17 +21,20 @@ beside it, and they stay on the runner: out/reply.json is what the reply is writ
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-from discover import endpoint, intake, reply, run
+from discover import endpoint, intake, new_sample, registry, reply, run
 
 HERE = Path(__file__).resolve().parent
 PACK = HERE / "evidence/pack.py"
 CAMPAIGN = HERE / "campaign"
+# What packing and checking a sample import, AKLR's contracts among it.
+MODULES = ("torch", "pydantic", "yaml")
 
 
 class Failed(Exception):
@@ -57,7 +60,13 @@ def check_parts():
 
 
 def check_sample(entry):
-    """Every file of the retained sample is the one its list of sums names, and the list names the files there."""
+    """Every file of the retained sample is the one its list of sums names, and the list names the files there. A sample
+    taken here is also held to what was sealed beside its files: the step times and admission's record."""
+    if "capture_sums_sha256" in entry:
+        try:
+            registry.verify(entry)
+        except registry.Refused as error:
+            raise said_as_is("sample", str(error)) from error
     capture = Path(entry["capture"])
     sums = Path(entry["sha256"])
     if not (capture.is_dir() and sums.is_file()):
@@ -146,23 +155,47 @@ def places_of(entry):
     return [(path, what) for path, what in found if path]
 
 
+def missing_modules():
+    return [name for name in MODULES if not importlib.util.find_spec(name)]
+
+
+def taken(target, out, args):
+    """``(entry, how it was had)`` of the new sample a request asks for."""
+    # a sample that could not be analysed here is not worth a machine
+    if lacking := missing_modules():
+        said = (
+            f"The analysis cannot run on this runner, so no sample was taken: it lacks {', '.join(lacking)}."
+        )
+        raise said_as_is("setup", said)
+    try:
+        return new_sample.take(target, args.new_samples, out, args.samples)
+    except new_sample.Stop as stop:
+        raise Failed(stop.stage, stop.why, stop.public) from stop
+
+
 def job(plan, samples, out, args, places):
     """``places`` is filled with those of the sample once it is known."""
     check_parts()
     check_model(args.replay)
     target = plan["targets"][0]
     sample = target.get("sample")
-    if why := intake.sample_fault(samples, target["workload"], target["concurrency"], sample):
+    # the runner's own configuration, not the request, says that new samples are taken here
+    enabled = args.new_samples is not None
+    if why := intake.sample_fault(samples, target["workload"], target["concurrency"], sample, enabled):
         # which samples the runner keeps is not for the issue
         unknown = f"There is no sample `{sample}` of this workload on the runner."
         raise Failed("sample", why, why if why in intake.SAID_AS_IS else unknown)
-    entry, _ = intake.choose(samples, target["workload"], target["concurrency"], sample)
+    about = {}
+    if sample == intake.NEW:
+        entry, about["sample source"] = taken(target, out, args)
+    else:
+        entry, _ = intake.choose(samples, target["workload"], target["concurrency"], sample)
     places += places_of(entry)
     check_sample(entry)
     if target.get("aiter_stack"):
         entry = entry | {"aiter_stack": target["aiter_stack"]}
     pack_sample(entry, out / "pack")
-    about = {"load": f"{target['workload']}, concurrency {target['concurrency']}", "sample": entry["id"]}
+    about |= {"load": f"{target['workload']}, concurrency {target['concurrency']}", "sample": entry["id"]}
     analyse(about, entry, out, args)
     return entry
 
@@ -174,6 +207,11 @@ def arguments(argv):
     parser.add_argument("--plan", required=True, type=Path)
     parser.add_argument("--samples", required=True, type=Path, help="the retained samples of this runner")
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument(
+        "--new-samples",
+        type=Path,
+        help="the runner's configuration for taking new samples (new_sample.py); without it such a request is turned away",
+    )
     parser.add_argument("--replay", type=Path, help="recorded answers to read instead of asking a model")
     parser.add_argument("--nature", default="assisted", choices=run.NATURES)
     parser.add_argument(

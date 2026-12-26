@@ -33,6 +33,7 @@ ABOUT = (
     "what people did",
     "analysis model and use",
     "sample",
+    "sample source",
     "not covered",
     "resumed",
 )

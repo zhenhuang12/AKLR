@@ -4,14 +4,14 @@ say on the issue what is wrong with it.
     /aklr-discover
     workload: <model>/<target>/<framework>/<workload>
     concurrency: 48
-    sample: <id>             (a sample the runner keeps)
+    sample: <id> | new       (a sample the runner keeps, or one to be taken)
     aiter_stack: image       (only for a sample taken with the image's own AITER)
+    again: yes               (only with sample: new, to take one although the same measurement is kept)
 
-The fields are read from the comment that asked, else from the issue. Only the lines of these four names count, each
-with its colon; every other line is left alone, so a request cannot name a path, a tree or a program. Taking a new
-sample on a GPU is not built yet: a request names a sample that is already there, and ``sample: new`` is answered with
-that. Run by the workflow with
-GITHUB_EVENT_PATH and GITHUB_REPOSITORY; who may ask is checked before anything is read.
+The fields are read from the comment that asked, else from the issue. Only the lines of these names count, each with
+its colon; every other line is left alone, so a request cannot name a path, a tree or a program. ``sample: new`` is
+turned away unless the repository turns it on (DISCOVER_NEW_SAMPLES=true), and for a framework whose sampling is not
+built. Run by the workflow with GITHUB_EVENT_PATH and GITHUB_REPOSITORY; who may ask is checked before anything is read.
 """
 
 import argparse
@@ -30,13 +30,20 @@ FIELDS = {
     "concurrency": r"[1-9][0-9]{0,4}",
     "sample": r"[a-z0-9][a-z0-9_-]{0,63}",
     "aiter_stack": r"stack|image",
+    "again": r"yes",
 }
 REQUIRED = ("workload", "concurrency", "sample")
-# ``sample: new`` asks for a new sample to be taken, which is not built yet: the name is kept for it.
+# ``sample: new`` asks for a new sample to be taken.
 NEW = "new"
-NOT_YET = "Taking a new sample from an issue (`sample: new`) is not supported yet: name a sample the runner keeps by its id."
+# The frameworks a new sample can be taken of.
+CAPTURED = ("sglang",)
+NOT_ENABLED = "Taking a new sample (`sample: new`) is not enabled in this repository: name a sample the runner keeps by its id."
+NOT_YET = (
+    "Taking a new sample (`sample: new`) is not supported yet for this framework: name a sample the runner keeps by "
+    "its id."
+)
 # Reasons of sample_fault that name nothing the runner keeps.
-SAID_AS_IS = ("Missing: sample.", NOT_YET)
+SAID_AS_IS = ("Missing: sample.", NOT_ENABLED, NOT_YET)
 # A field's line: its name as written above, a colon and the value, at most behind a list mark. A full-width colon is
 # taken too.
 FIELD = re.compile(rf"\s*(?:[-*]\s*)?({'|'.join(FIELDS)})\s*[:\uff1a](.*)")
@@ -64,7 +71,6 @@ def read_request(issue, comment):
     (of_issue, twice), (of_comment, twice_there) = fields_of(issue), fields_of(comment)
     asked = of_issue | of_comment
     faults = [f"The field `{name}` has two different values." for name in dict.fromkeys(twice + twice_there)]
-    faults += [NOT_YET] if asked.get("sample") == NEW else []
     if missing := [name for name in REQUIRED if name not in asked]:
         faults.append(f"Missing: {', '.join(missing)}.")
     faults += [
@@ -89,12 +95,16 @@ def listing(samples):
     )
 
 
-def sample_fault(samples, workload, concurrency, sample):
-    """Why a run does not go for this ``sample``, or None: the one rule of the request and of the analysis."""
+def sample_fault(samples, workload, concurrency, sample, new_samples=False):
+    """Why a run does not go for this ``sample``, or None: the one rule of the request and of the analysis.
+    ``new_samples`` says whether taking one is turned on."""
     if not sample:
         return "Missing: sample."
     if sample == NEW:
-        return NOT_YET
+        if not new_samples:
+            return NOT_ENABLED
+        parts = workload.split("/")
+        return None if len(parts) == 4 and parts[2] in CAPTURED else NOT_YET
     return choose(samples, workload, concurrency, sample)[1]
 
 
@@ -103,15 +113,15 @@ def permitted(repository, user):
     return repository.get(f"collaborators/{user}/permission")["permission"] in ("admin", "write")
 
 
-def intake(repository, event, samples, run_id):
+def intake(repository, event, samples, run_id, new_samples=False):
     """Start the analysis of the event's request, or say what it lacks. Returns the targets it started, or None.
     ``samples`` is None where the workflow does not know them: the runner checks the id then."""
     issue, comment = event["issue"]["number"], event.get("comment")
     request = f"comment-{comment['id']}" if comment else f"run-{run_id}"
     asked, faults = read_request(event["issue"].get("body"), comment and (comment.get("body") or ""))
     sample = asked.get("sample")
-    if not faults and samples is not None:
-        why = sample_fault(samples, asked["workload"], int(asked["concurrency"]), sample)
+    if not faults and (samples is not None or sample == NEW):
+        why = sample_fault(samples or [], asked["workload"], int(asked["concurrency"]), sample, new_samples)
         faults = [why] if why else []
     if faults:
         why = "".join(f"\n- {fault}" for fault in faults)
@@ -124,6 +134,9 @@ def intake(repository, event, samples, run_id):
         return None
     target = {"id": "discover", "workload": asked["workload"], "concurrency": int(asked["concurrency"])}
     target["sample"] = sample
+    if sample == NEW:
+        # what the run writes to request.json
+        target |= {"again": "again" in asked, "requested_by": event["sender"]["login"], "request": request}
     targets = [target | ({"aiter_stack": asked["aiter_stack"]} if "aiter_stack" in asked else {})]
     dispatch(repository, WORKFLOW, {"issue": str(issue), "targets": json.dumps(targets), "request": request})
     said = (
@@ -150,7 +163,8 @@ def main(argv=None, repository=None):
         print(f"{user} cannot write to the repository: nothing was done")
         return 0
     samples = json.loads(args.samples.read_text())["samples"] if args.samples else None
-    intake(repository, event, samples, os.environ["GITHUB_RUN_ID"])
+    new_samples = os.environ.get("DISCOVER_NEW_SAMPLES") == "true"
+    intake(repository, event, samples, os.environ["GITHUB_RUN_ID"], new_samples)
     return 0
 
 

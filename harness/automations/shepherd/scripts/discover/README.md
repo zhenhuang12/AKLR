@@ -111,7 +111,7 @@ python3 -m discover.simulate --issue issue.md --capture <sample> --framework-sou
 To turn it on in a repository (`workflows/discover-campaign.yml`, off by default):
 
 1. A self-hosted runner that meets the needs above and keeps the samples.
-2. A file on that runner that lists them. A request names a sample by its id and can name no path (`new` is not an id: it is kept for later):
+2. A file on that runner that lists them. A request names a sample by its id and can name no path (`new` is not an id: see below):
 
    ```json
    {"samples": [{"id": "glm-sglang-1", "workload": "<model>/<target>/<framework>/<workload>", "concurrency": 48,
@@ -137,12 +137,61 @@ sample: <id>
 
 Only someone who can write to the repository gets a run. A request from a pull request or a fork gets none.
 
+## A new sample (`sample: new`)
+
+A request can ask for the sample to be taken: `sample: new`, and `again: yes` to take one although the same measurement
+is kept. It is off. Turning it on needs the repository variables `DISCOVER_NEW_SAMPLES=true` and
+`DISCOVER_NEW_SAMPLE_CONFIG`, a file on the runner (its form is at the head of `new_sample.py`) that names the AKLR
+checkout the server is built from, the directory of the kept samples, a provider of machines (`provider.py`) and three
+programs: the dependency preflight, the sampling and admission. The list of `DISCOVER_SAMPLES` has to be writable by the
+job.
+
+The run plans from the recipe in the tree and uses a kept sample where there is one. Otherwise it runs the preflight,
+asks for one machine, samples on it, stops it and looks that it is gone, runs admission, keeps the sample read-only and
+analyses it. A step that does not pass ends the run: nothing is kept of a sample that admission turned down, and no part
+of a result is posted. The reply says where it stopped and whether the machine was seen to be gone; where it was not, it
+says so and does not say "deleted". The job's time limit (`limits_s.total` of the configuration) has to stay below the
+workflow job's.
+
+**What has to be shown** is listed in `verdicts.py`, and nowhere else. The preflight and admission pass only where the
+program ends with 0 and its document holds all of it; a missing, repeated or unnamed check, an `ok` that is not `true`,
+a document of another shape, or one that does not name the files of this run by their sums, is a stop.
+
+- Preflight (`dependency-preflight/1`): `verdict` pass or partial, `verified.{image,aiter,plugin,server_params}.ok`, and
+  `request_file_sha256` of the request this run wrote. No machine is asked for otherwise.
+- Admission (placeholder names, see below): `verdict` pass, the checks `sample_present`, `baseline_present`,
+  `disturbance_gate` and `lost_kernels` once each, and `capture_sums_sha256`, the sum of the list of sums of `capture/`.
+  With it `step_time.json`: `usable` true and `share_denominator_ms` (and `prefill_denominator_ms`, where given) a
+  positive time.
+
+**A kept sample** has an id computed from the workload, the concurrency, the AKLR commit, the image's digest, the AITER
+stack, the recipe's sum and the sums of the capture, of `step_time.json` and of `admission.json`. The same capture with
+any of these different is kept as another sample, with its own record; an earlier record is never handed out for it. A
+request is answered from a kept sample only where the first six are the same as the plan's (the newest such one), and
+only after its sums have been taken again: a sample changed since it was sealed stops the run, for the runner's owner to
+look at.
+
+A run that was killed could not give its machine back. The provider ends every machine at its own deadline, and
+`python3 -m discover.new_sample reap --config <file> --machine <out>/new/machine.json` stops it and looks for it.
+
+**Not connected: admission of a sample from a real machine.** No admission program is in this tree, and the four names of
+checks above are placeholders in `verdicts.py`, to be replaced by the names that program writes. This repository holds no
+provider of real machines either. The preflight is `benchmarks/workload/preflight.py` where the tree has it; the
+rehearsal does not run it. What is here rehearses the flow with stand-ins (`standins/`, `fake_machine.py`), and no GPU
+sample has been taken this way:
+
+```bash
+python3 -m discover.demo.new --out /tmp/discover-new            # to the reply
+python3 -m discover.demo.new --out /tmp/discover-new-2 --fail timeout
+```
+
+`--fail` takes `preflight`, `no-start`, `never-ready`, `timeout`, `job`, `stop`, `unverified`, `admission` or `analysis`.
+`steps.md` says of each step whether it ran for real.
+
 ## Limits
 
 - Every gain is an upper bound from the sample. None was measured.
-- **No sampling from an issue yet.** A request can only name a sample the runner already keeps. `sample: new`, taking
-  one from the request, is planned and not built: it is answered with just that. Taking a sample needs a GPU machine, the
-  right to use it and its scheduling, which differ from place to place.
+- **Sampling from an issue is rehearsed only** (above): off by default, SGLang only, and no run has used a GPU.
 - **The agents' confinement has not been independently verified.** Each agent runs with its inputs read-only, one
   directory to write, no network but the model, and no key in its environment (`sandbox.py`, `netns.py`,
   `endpoint.py`). Do not take that for a security boundary: use a runner on which anyone who can write to the repository
@@ -160,6 +209,8 @@ Only someone who can write to the repository gets a run. A request from a pull r
 |---|---|
 | `local.py`, `simulate.py`, `demo/` | the three ways to run it by hand |
 | `intake.py`, `job.py`, `publish.py` | the steps of the workflow |
+| `new_sample.py`, `registry.py`, `verdicts.py` | taking a new sample, keeping it, and what it has to show |
+| `provider.py`, `fake_machine.py`, `standins/` | the machine a sample is taken on, and what rehearses it |
 | `reply.py` | what a run may say outside its runner |
 | `run.py`, `review.py`, `review_task.md`, `agents.py` | the analysis, the review and the second round |
 | `sandbox.py`, `netns.py`, `watch.py`, `endpoint.py`, `budget.json` | where the agents run and what they may spend |
