@@ -81,12 +81,12 @@
   "doubted": "the answerer wrote a reservation of their own"
  },
  "reservations": {
-  "gain": "there is little to gain, or other work is worth more",
+  "gain": "there is little to gain, or other work is worth more, such as a larger kernel that takes this call in too",
   "speed": "AKLR's kernel may be no faster than the native one",
   "accuracy": "whether AKLR's kernel is as exact as the native one is not shown yet",
   "plugin_rule": "it replaces an AITER function, or its function only wraps one AITER call",
   "rule": "the way to attach it breaks another rule, such as a change of number format or a copy it would need",
-  "unneeded": "the call should not be there, or a change elsewhere makes the work pointless",
+  "unneeded": "the call should not be there: it goes by a change that has nothing to do with AKLR taking it over",
   "unknown": "a fact is missing that may change the verdict"
  }
 }

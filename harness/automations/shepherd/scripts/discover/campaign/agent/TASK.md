@@ -116,12 +116,12 @@ What happens once the interface is attached, one of two:
 
 | `kind` | What it says | What becomes of the entry |
 |---|---|---|
-| `gain` | there is little to gain, or other work is worth more | handed out, the reservation goes along: the program bounds the gain itself |
+| `gain` | there is little to gain, or other work is worth more, such as a larger kernel, not written yet, that takes this call in too | handed out, the reservation goes along: the program bounds the gain itself |
 | `speed` | AKLR's kernel may be no faster than the native one | the same: a kernel is measured before it serves |
 | `accuracy` | whether AKLR's kernel is as exact as the native one is not shown yet | the same: both errors are compared before it serves |
 | `plugin_rule` | it replaces an AITER function, or its function only wraps one AITER call | the program reads this itself: held where it finds so, handed out with the reservation where it does not |
 | `rule` | the way to attach it breaks another rule: it changes a number format or quantizes, or it only fits after a copy or as several calls | held |
-| `unneeded` | the call should not be there, or a change elsewhere makes the work pointless | held |
+| `unneeded` | the call should not be there: it goes by a change that has nothing to do with AKLR taking it over | held |
 | `unknown` | a fact is missing that may change the verdict; name it in `why` | held |
 
   A reviewer reads the text of the reservation and says for itself what it is about. Only when both say one of the first four is the entry handed out; without a `kind` it is held.

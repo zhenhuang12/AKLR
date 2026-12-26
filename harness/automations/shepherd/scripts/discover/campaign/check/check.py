@@ -2966,12 +2966,12 @@ HOLDS = {
 # ranking bounds the gain, a kernel is measured to be no slower and no less exact than the native one before it serves,
 # and this program reads the plugin rule itself. The others say that the work may be wrong to do.
 RESERVATIONS = {
-    "gain": "there is little to gain, or other work is worth more",
+    "gain": "there is little to gain, or other work is worth more, such as a larger kernel that takes this call in too",
     "speed": "AKLR's kernel may be no faster than the native one",
     "accuracy": "whether AKLR's kernel is as exact as the native one is not shown yet",
     "plugin_rule": "it replaces an AITER function, or its function only wraps one AITER call",
     "rule": "the way to attach it breaks another rule, such as a change of number format or a copy it would need",
-    "unneeded": "the call should not be there, or a change elsewhere makes the work pointless",
+    "unneeded": "the call should not be there: it goes by a change that has nothing to do with AKLR taking it over",
     "unknown": "a fact is missing that may change the verdict",
 }
 SETTLED_ELSEWHERE = ("gain", "speed", "accuracy", "plugin_rule")
@@ -3120,8 +3120,9 @@ def could_remove(pack, answer, item, verdicts):
 
 
 def tensors_taken(pack, answer, item, cited):
-    """(how many of a launch's tensors the arguments are, how many it has), of the recorded launch they take most of. An
-    argument stands for one tensor, however many have its shape. ``cited``: only the arguments said to be of that item."""
+    """(how many of a launch's tensors the arguments are, how many it has, how many of those taken are left over once the
+    launches that the entry covers have theirs), of the recorded launch they take most of. An argument stands for one
+    tensor, however many have its shape. ``cited``: only the arguments said to be of that item."""
 
     def tensors(args):
         held = (one for a in args if isinstance(a, dict) for one in members(a))
@@ -3133,15 +3134,26 @@ def tensors_taken(pack, answer, item, cited):
 
     args = [a for a in answer.get("args") or [] if isinstance(a, dict)]
     passed = [key for key, _ in tensors(a for a in args if not cited or a.get("item") == item) if key[1]]
-    most = (0, 0)
+    own = [
+        [tensors(op.get("args", [])) for op in pack.items[i].get("native_args", [])] for i in answer["covers"]
+    ]
+    every = [key for key, _ in tensors(args)]
+
+    def left_over(key):
+        fits = [[sum(key == t[0] or key in behind_views([t]) for t in op) for op in ops] for ops in own]
+        return every.count(key) > sum(max(ops, default=0) for ops in fits)
+
+    most = (0, 0, 0)
     for op in pack.items[item].get("native_args", []):
         left = tensors(op.get("args", []))
-        size = len(left)
+        size, apart = len(left), 0
         for key in passed:
             same = [t for t in left if t[0] == key] or [t for t in left if key in behind_views([t])]
             if same:
                 left.remove(same[0])
-        most = max(most, (size - len(left), size), key=lambda n: (n[0] / n[1] if n[1] else 0, n[0]))
+                apart += left_over(key)
+        found = (size - len(left), size, apart)
+        most = max(most, found, key=lambda n: (n[2] > 0, n[0] / n[1] if n[1] else 0, n[0]))
     return most
 
 
@@ -3149,9 +3161,11 @@ def takes_its_inputs(pack, answer, item, implied=False):
     """A call that does the work of another launch takes what that launch took. One that only reads its result has that
     result among its arguments, and little else of it. The launch's own list may name the result as well, so most of it
     is enough where the answer says that the launch goes. Where it does not say so, nothing may be missing, and one
-    tensor alone is not enough: it may as well be the result."""
-    taken, size = tensors_taken(pack, answer, item, cited=implied)
-    return taken == size > 1 if implied else 2 * taken > size
+    tensor alone is not enough: it may as well be the result. A launch can have several results, most of its list. What
+    it hands to the launches that the entry covers is in their lists too, so one tensor at least has to be left over
+    once these have theirs."""
+    taken, size, apart = tensors_taken(pack, answer, item, cited=implied)
+    return apart > 0 and (taken == size > 1 if implied else 2 * taken > size)
 
 
 def stacks_pass(pack, answer, item):
