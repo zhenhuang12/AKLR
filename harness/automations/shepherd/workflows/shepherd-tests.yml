@@ -48,7 +48,9 @@ jobs:
         run: python -m pytest -v harness/automations/shepherd/scripts/discover/evidence/tests
       - name: Exercise the offline issue path on synthetic samples
         if: >-
-          hashFiles('harness/tests/shepherd/test_discover_demo.py') != '' &&
+          hashFiles('harness/tests/shepherd/test_discover_chain.py') != '' &&
           hashFiles('harness/automations/shepherd/scripts/discover/evidence/pack.py') != '' &&
           hashFiles('harness/automations/shepherd/scripts/discover/campaign/rank/rank.py') != ''
-        run: python -m pytest -v harness/tests/shepherd/test_discover_demo.py
+        run: |
+          python -c "import pydantic, torch"
+          python -m pytest -v harness/tests/shepherd/test_discover_chain.py
