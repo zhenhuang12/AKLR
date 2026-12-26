@@ -9,16 +9,26 @@ sample it returns. The runner's owner describes the runner in a file, never a re
 
     {"tree": "<the AKLR checkout the server is built from>", "keep": "<directory of the kept samples>",
      "provider": "<fake, or a Python file (provider.py)>", "provider_settings": {},
-     "programs": {"preflight": [...], "capture": [...], "admission": [...]},
+     "programs": {"preflight": [...], "capture": [...], "admission": [...], "weights": [...]},
      "limits_s": {"total": 14400, "preflight": 900, "start": 1800, "capture": 10800, "admission": 900}}
+
+``"rehearsal": true`` marks a runner that only tries the flow. The stand-ins (``fake``, discover/standins) are taken on
+such a runner and nowhere else, whatever it keeps is listed as made by stand-ins and every reply about it says that it
+is a rehearsal, and neither kind of runner is answered with a sample the other kind kept.
 
 In a program's arguments {python}, {tree}, {plan}, {preflight_request}, {preflight}, {out} and {admission} stand for the
 interpreter, the checkout and the files of this run. ``capture`` runs on the machine and writes {out}/capture/;
 ``admission`` writes {admission} and {out}/step_time.json. "preflight_request" may add to the preflight's request what
-only the runner knows: inventory, sources, jit, hub, accepted_licenses. The dependency check of the tree is run with
+only the runner knows: inventory, sources, jit, hub, accepted_licenses. The dependency check of the tree and admission are
 
-    ["{python}", "-B", "{tree}/benchmarks/workload/preflight.py", "check", "--request", "{preflight_request}",
-     "--out", "{preflight}"]
+    preflight: ["{python}", "-B", "{tree}/benchmarks/workload/preflight.py", "check", "--request",
+                "{preflight_request}", "--out", "{preflight}"]
+    weights:   ["{python}", "-B", "{tree}/benchmarks/workload/preflight.py", "weights", "--request",
+                "{preflight_request}"]
+    admission: ["{python}", "-B", "-m", "discover.admission", "{plan}", "{out}", "{admission}"]
+
+``weights`` is run on the machine, before the sampling, where the preflight could not see the weight cache; a runner
+whose preflight can see it needs none.
 
     python3 -m discover.new_sample reap --config config.json --machine out/new/machine.json
 
@@ -38,6 +48,7 @@ from pathlib import Path
 
 from discover import provider, registry, run, verdicts
 
+HERE = Path(__file__).resolve().parent
 LIMITS = {"total": 14400, "preflight": 900, "start": 1800, "capture": 10800, "admission": 900}
 PROGRAMS = ("preflight", "capture", "admission")
 # What the runner may add to the preflight's request: where things are on it, and the licenses its owner accepted.
@@ -84,6 +95,7 @@ def settings_of(path):
         said["keep"] = str(Path(said["keep"]).resolve())
         said["limits_s"] = LIMITS | said.get("limits_s", {})
         said.setdefault("preflight_request", {})
+        said.setdefault("rehearsal", False)
         missing = [name for name in PROGRAMS if not words(said["programs"].get(name))]
         wrong = [
             f"limits_s.{name}"
@@ -94,6 +106,16 @@ def settings_of(path):
             f"preflight_request.{name}" for name in said["preflight_request"] if name not in OF_THE_RUNNER
         ]
         wrong += [] if isinstance(said["provider"], str) else ["provider"]
+        wrong += [] if words(said["programs"].get("weights", ["none"])) else ["programs.weights"]
+        wrong += [] if type(said["rehearsal"]) is bool else ["rehearsal"]
+        accepted = said["preflight_request"].get("accepted_licenses", [])
+        wrong += [] if isinstance(accepted, list) else ["preflight_request.accepted_licenses"]
+        stand_ins = ["provider"] if said["provider"] == "fake" else []
+        stand_ins += [
+            f"programs.{name}"
+            for name, command in said["programs"].items()
+            if words(command) and any("discover.standins" in word for word in command)
+        ]
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         raise Stop(
             "setup", "The runner's configuration for new samples cannot be read.", str(error)
@@ -103,7 +125,22 @@ def settings_of(path):
     if wrong:
         public = "The runner's configuration for new samples is wrong."
         raise Stop("setup", public, f"wrong in the configuration: {', '.join(wrong)}")
+    if stand_ins and not said["rehearsal"]:
+        public = "The runner's configuration names a stand-in and is not marked as a rehearsal."
+        raise Stop("setup", public, f"stand-ins in the configuration: {', '.join(stand_ins)}")
     return said
+
+
+def provider_of(settings):
+    """What names the provider of machines: "fake", or its file."""
+    name = settings["provider"]
+    return name if name == "fake" else str(Path(name).resolve())
+
+
+def rehearses(config):
+    """Whether the configuration ``config`` is marked as a rehearsal; False where it cannot be read."""
+    said = verdicts.read(config)
+    return isinstance(said, dict) and said.get("rehearsal") is True
 
 
 def version_of(image):
@@ -152,15 +189,23 @@ def plan_of(request, settings):
         "gpus": said["recipe"]["gpus"],
         "weights": said["weights"],
         "limits_s": settings["limits_s"],
+        "provider": provider_of(settings),
+        "stand_in": settings["rehearsal"],
     }
+
+
+def command_of(settings, name, values):
+    """The command the runner names for ``name``, with the files of this run in it."""
+    command = settings["programs"][name]
+    for key, value in values.items():
+        command = [word.replace(f"{{{key}}}", str(value)) for word in command]
+    return command
 
 
 def run_program(settings, name, values, log, seconds):
     """Run the program the runner names for ``name``, in a process group of its own that ends with it. ``(exit code, "",
     "")``, or ``(None, what became of it, more for the log)`` where it has none."""
-    command = settings["programs"][name]
-    for key, value in values.items():
-        command = [word.replace(f"{{{key}}}", str(value)) for word in command]
+    command = command_of(settings, name, values)
     with Path(log).open("ab") as held:
         try:
             process = subprocess.Popen(
@@ -204,16 +249,26 @@ def clear(path):
         path.unlink(missing_ok=True)
 
 
-def sample_on_a_machine(settings, plan, work, deadline):
-    """Step 4 and 5. Returns the sentence on what became of the machine."""
+def sample_on_a_machine(settings, plan, work, deadline, values, look):
+    """Step 4 and 5; ``look``: look for the weights on the machine before sampling. Returns the sentence on what became of
+    the machine."""
     try:
         machines = provider.load(settings["provider"], settings.get("provider_settings", {}))
     except Exception as error:
         raise Stop("machine", "The runner's provider of machines cannot be loaded.", str(error)) from error
-    values = {"python": sys.executable, "tree": settings["tree"], "plan": work / "plan.json", "out": work}
-    command = settings["programs"]["capture"]
-    for key, value in values.items():
-        command = [word.replace(f"{{{key}}}", str(value)) for word in command]
+    command = command_of(settings, "capture", values)
+    looked = work / "weights.json"
+    if look:
+        first = command_of(settings, "weights", values)
+        command = [sys.executable, "-B", str(HERE / "weights_first.py"), str(looked)] + [
+            json.dumps(first),
+            json.dumps(command),
+        ]
+
+    def not_found():
+        said = verdicts.read(looked) if look else None
+        return isinstance(said, dict) and said.get("exit") != 0
+
     job = {
         "name": plan["request"],
         "command": command,
@@ -221,16 +276,26 @@ def sample_on_a_machine(settings, plan, work, deadline):
         "plan": str(work / "plan.json"),
         "deadline": min(deadline, time.time() + plan["limits_s"]["capture"]),
     }
-    record, path = {"provider": settings["provider"]}, work / "machine.json"
+    record, path = {"provider": settings["provider"], "stand_in": plan["stand_in"]}, work / "machine.json"
     try:
         provider.run_on(machines, job, record, path, plan["limits_s"]["start"], settings.get("poll_s", 5.0))
     except provider.MachineError as error:
-        raise Stop("machine", f"{error} {provider.said_of(record)}") from error
+        said = (
+            "The model's weights were not found on the machine, so nothing was sampled."
+            if not_found()
+            else error
+        )
+        raise Stop("machine", f"{said} {provider.said_of(record)}", str(error)) from error
     except (provider.Interrupted, KeyboardInterrupt) as error:
         raise Stop("machine", f"Sampling was interrupted. {provider.said_of(record)}") from error
     except Exception as error:
         public = f"The provider of machines failed. {provider.said_of(record)}"
         raise Stop("machine", public, f"{type(error).__name__}: {error}") from error
+    if look and verdicts.read(looked) != {"exit": 0}:
+        public = (
+            f"The weights were not looked for on the machine, so nothing is kept. {provider.said_of(record)}"
+        )
+        raise Stop("machine", public)
     if not (work / "capture/manifest.json").is_file():
         public = f"Sampling ended without a sample. {provider.said_of(record)}"
         raise Stop("machine", public)
@@ -253,18 +318,22 @@ def take(target, config, out, listed):
     write(work / "request.json", request)
     plan = plan_of(request, settings)
     write(work / "plan.json", plan)
+    passed_over = ""
     if not request["again"]:
         try:
-            found = registry.find(listed, plan)
+            found, lacking = registry.find(listed, plan)
         except registry.Refused as error:
             raise Stop("reuse", str(error)) from error
+        if lacking:
+            passed_over = f" A kept sample was not used again, as it does not meet: {', '.join(lacking)}."
+            print(passed_over.strip(), flush=True)
         if found:
             # the checkout this runner has now is at that commit; where it was when the sample was taken does not matter
             found = found | {"tree": {"path": settings["tree"]}}
-            return (
-                found,
-                "kept from an earlier run of the same workload, commit, image, recipe and AITER stack",
-            )
+            kept = "kept from an earlier run of the same workload, commit, image, recipe and AITER stack"
+            if plan["stand_in"]:
+                kept = f"a rehearsal's, made by stand-ins and {kept}: nothing in it was measured"
+            return found, kept + (f".{passed_over}" if passed_over else "")
 
     deadline = time.time() + plan["limits_s"]["total"]
     values = {
@@ -295,24 +364,45 @@ def take(target, config, out, listed):
     of_request = verdicts.digest(values["preflight_request"].read_bytes())
     seconds = min(plan["limits_s"]["preflight"], deadline - time.time())
     ran = run_program(settings, "preflight", values, work / "preflight.log", seconds)
-    hold_to("preflight", ran, verdicts.preflight_fault(verdicts.read(values["preflight"]), of_request, plan))
+    answer = verdicts.read(values["preflight"])
+    accepted = settings["preflight_request"].get("accepted_licenses") or []
+    fault = verdicts.preflight_fault(answer, of_request, plan, accepted)
+    if isinstance(answer, dict) and answer.get("stand_in") and not plan["stand_in"]:
+        fault = (["stand-in"], "the preflight says it is a stand-in")
+    hold_to("preflight", ran, fault)
+    look = answer["weights"]["status"] in verdicts.WEIGHTS_UNSEEN
+    if look and "weights" not in settings["programs"]:
+        public = (
+            "The dependency preflight could not see the model's weights, and the runner names no program to look for "
+            "them on the machine, so no machine was asked for."
+        )
+        raise Stop("preflight", public)
 
-    machine = sample_on_a_machine(settings, plan, work, deadline)
+    machine = sample_on_a_machine(settings, plan, work, deadline, values, look)
 
     for path in (values["admission"], work / "step_time.json"):
         clear(path)  # only admission writes these
     seconds = min(plan["limits_s"]["admission"], deadline - time.time())
     ran = run_program(settings, "admission", values, work / "admission.log", seconds)
     try:
-        sums = registry.digest_of(work / "capture")
-        hold_to("admission", ran, verdicts.admission_fault(verdicts.read(values["admission"]), sums), machine)
+        sums, step = registry.digest_of(work / "capture"), work / "step_time.json"
+        of_step = verdicts.digest(step.read_bytes()) if step.is_file() and not step.is_symlink() else None
+        admitted = verdicts.read(values["admission"])
+        fault = verdicts.admission_fault(admitted, sums, of_step)
+        if isinstance(admitted, dict) and admitted.get("stand_in") and not plan["stand_in"]:
+            fault = (["stand-in"], "admission says it is a stand-in")
+        hold_to("admission", ran, fault, machine)
         entry = registry.add(listed, settings["keep"], work, plan, settings["tree"])
     except registry.Refused as error:
         raise Stop("keeping", f"{error} {machine}") from error
     except OSError as error:
         public = f"The sample could not be kept. {machine}"
         raise Stop("keeping", public, f"{type(error).__name__}: {error}") from error
-    return entry, f"taken by this run. {machine}"
+    if plan["stand_in"]:
+        had = f"made by stand-ins in a rehearsal: nothing was sampled on a GPU or measured. {machine}"
+    else:
+        had = f"taken by this run. {machine}"
+    return entry, had + passed_over
 
 
 def main(argv=None):

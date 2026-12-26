@@ -12,13 +12,24 @@ import math
 from pathlib import Path
 
 PREFLIGHT = "dependency-preflight/1"
+ADMITTED = "sample-admission/1"
 # What the preflight has to have verified before a machine is asked for. A path AKLR cannot take is only recorded.
 VERIFIED = ("image", "aiter", "plugin", "server_params")
 # The checks of the preflight that its own verdict does not count.
 EXCUSED = ("interface", "enabled")
-# What admission has to have checked, each once and passed. PLACEHOLDER names: no admission program is in this tree yet,
-# and these are to be replaced by the names it writes. Until then only the stand-in can admit a sample.
-ADMISSION = ("sample_present", "baseline_present", "disturbance_gate", "lost_kernels")
+# What it may say of the weights where it lets a run go on; where it did not see them, they are looked for on the machine.
+WEIGHTS_SEEN = ("present",)
+WEIGHTS_UNSEEN = ("deferred", "not_named")
+# What admission has to have checked, each once and passed.
+ADMISSION = (
+    "sample_present",
+    "baseline_present",
+    "capture_check",
+    "lost_kernels",
+    "disturbance_gate",
+    "step_time",
+    "route_record",
+)
 
 
 def read(path):
@@ -59,9 +70,23 @@ def checks_of(said):
     return held, problems
 
 
-def preflight_fault(said, request_sha256, plan):
+def licence_faults(weights, accepted):
+    """What keeps weights the preflight says are there from being taken: each repository has to name its licence, or be
+    one the runner's owner accepted."""
+    repos = weights.get("repos")
+    if not isinstance(repos, list) or not repos or not all(isinstance(repo, dict) for repo in repos):
+        return ["it says the weights are there and lists none"]
+    return [
+        f"the licence of {shown(repo.get('repo'))} was not read"
+        for repo in repos
+        if not (isinstance(repo.get("license"), str) and repo["license"]) and repo.get("repo") not in accepted
+    ]
+
+
+def preflight_fault(said, request_sha256, plan, accepted=()):
     """Why the preflight's document asks for no machine, or None. ``request_sha256`` is that of the file this run gave
-    the preflight; ``plan`` is what it is to have looked at."""
+    the preflight; ``plan`` is what it is to have looked at; ``accepted`` the repositories whose licence the runner's
+    owner accepted."""
     if not isinstance(said, dict):
         return list(VERIFIED), "no readable preflight document"
     held, problems = checks_of(said)
@@ -84,6 +109,13 @@ def preflight_fault(said, request_sha256, plan):
         if name not in EXCUSED and not all(ok is True for ok in oks)
     ]
 
+    weights = said.get("weights") if isinstance(said.get("weights"), dict) else {}
+    if weights.get("status") not in WEIGHTS_SEEN + WEIGHTS_UNSEEN:
+        problems.append(f"what it says of the weights is {shown(weights.get('status'))}")
+    elif weights["status"] in WEIGHTS_SEEN and (unread := licence_faults(weights, accepted)):
+        missing.append("licence")
+        problems += unread
+
     inputs = said.get("inputs") if isinstance(said.get("inputs"), dict) else {}
     looked_at = {"image": "image", "aklr_commit": "commit", "recipe_json_sha256": "recipe_sha256"}
     problems += [
@@ -92,8 +124,9 @@ def preflight_fault(said, request_sha256, plan):
     return (missing, "; ".join(problems)[:600]) if missing or problems else None
 
 
-def admission_fault(said, sums_sha256):
-    """Why admission's record does not admit the sample whose list of sums has the sum ``sums_sha256``, or None."""
+def admission_fault(said, sums_sha256, step_time_sha256):
+    """Why admission's record does not admit the sample, or None. The two sums are of the sample's list of sums and of
+    its step_time.json (None where there is none)."""
     if not isinstance(said, dict):
         return list(ADMISSION), "no readable admission record"
     held, problems = checks_of(said)
@@ -103,10 +136,14 @@ def admission_fault(said, sums_sha256):
         for name, oks in held.items()
         if name not in ADMISSION and not all(ok is True for ok in oks)
     ]
+    if said.get("schema") != ADMITTED:
+        problems.append(f"its schema is {shown(said.get('schema'))}")
     if said.get("verdict") != "pass":
         problems.append(f"its verdict is {shown(said.get('verdict'))}")
     if said.get("capture_sums_sha256") != sums_sha256:
         problems.append("it is not the record of this sample")
+    if step_time_sha256 is None or said.get("step_time_sha256") != step_time_sha256:
+        problems.append("it is not the record of these step times")
     return (missing, "; ".join(problems)[:600]) if missing or problems else None
 
 

@@ -83,13 +83,14 @@ def release(provider, record, path, between=BETWEEN):
 
 def said_of(record):
     """The sentence on what became of the machine, for whoever reads the reply."""
+    machine = "stand-in machine" if record.get("stand_in") else "machine"
     if record.get("handle") is None:
         if record.get("state") == "not made":
-            return "No machine was made."
-        return "Whether a machine was made is not known: the owner of the runner has to look."
+            return f"No {machine} was made."
+        return f"Whether a {machine} was made is not known: the owner of the runner has to look."
     if record.get("gone_verified"):
-        return "The machine was stopped and checked to be gone."
-    return "The deletion of the machine was not verified: the owner of the runner has to look."
+        return f"The {machine} was stopped and checked to be gone."
+    return f"The deletion of the {machine} was not verified: the owner of the runner has to look."
 
 
 def run_on(provider, job, record, path, start_s, poll=1.0, between=BETWEEN):

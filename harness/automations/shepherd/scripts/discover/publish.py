@@ -21,6 +21,10 @@ PHASE_MARKER = "<!-- aklr-discover phase {} -->"
 PHASE_COMMENT = re.compile(r"<!-- aklr-discover phase ([\w.-]*) -->\n")
 WITHDRAWN = "**Withdrawn.**"
 TITLE = "## AKLR framework opportunities"
+REHEARSAL = (
+    "> **Rehearsal, not a result.** Stand-ins had a part in this run: no GPU sample was taken for it and nothing was "
+    "measured."
+)
 # GitHub takes 65536 characters in one comment.
 LIMIT = 64_000
 READY = {"reuse": "interface reuse", "kernel": "kernel needed"}
@@ -175,14 +179,28 @@ def publish(repository, issue, results, outcome, run_url):
         {phase: part["report"] for phase, part in said["phases"].items() if part["report"]} if done else {}
     )
     withdraw(repository, issue, reports, run_url)
+    marked = [REHEARSAL, ""] if said and said.get("rehearsal") else []
     if not done:
         why = stopped(said, outcome)
-        body = [TITLE, "", "**Not completed.** This run produced no list.", "", *why, "", f"Run: {run_url}"]
+        body = [
+            TITLE,
+            "",
+            *marked,
+            "**Not completed.** This run produced no list.",
+            "",
+            *why,
+            "",
+            f"Run: {run_url}",
+        ]
         upsert(repository, issue, MARKER, "\n".join(body) + "\n")
         return False
-    upsert(repository, issue, MARKER, "\n".join([*summary(said["phases"]), "", f"Run: {run_url}"]) + "\n")
+    title, *rest = summary(said["phases"])
+    body = [title, "", *marked, *rest[1:], "", f"Run: {run_url}"]
+    upsert(repository, issue, MARKER, "\n".join(body) + "\n")
     for phase, report in reports.items():
-        upsert(repository, issue, PHASE_MARKER.format(phase), f"Run: {run_url}\n\n{report}")
+        upsert(
+            repository, issue, PHASE_MARKER.format(phase), "\n".join([*marked, f"Run: {run_url}", "", report])
+        )
     return True
 
 

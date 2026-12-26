@@ -190,7 +190,12 @@ def taken(tmp_path_factory):
 
 def test_a_request_for_a_new_sample_becomes_a_reply(taken):
     reply = (taken / "issue/comment-1.md").read_text()
-    assert "sample source: taken by this run. The machine was stopped and checked to be gone." in reply
+    assert (
+        "sample source: made by stand-ins in a rehearsal: nothing was sampled on a GPU or measured." in reply
+    )
+    assert "The stand-in machine was stopped and checked to be gone." in reply
+    for comment in (taken / "issue").glob("*.md"):
+        assert "> **Rehearsal, not a result.**" in comment.read_text()
     assert "### To hand out (2)" in reply
     (entry,) = json.loads((taken / "samples.json").read_text())["samples"]
     assert entry["id"] in reply and Path(entry["capture"]).is_relative_to(taken / "kept")

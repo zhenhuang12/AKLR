@@ -158,6 +158,7 @@ def build(results, places=(), environ=None):
         "problems": [{k: scrub(p.get(k)) for k in ("id", "what", "how")} for p in problems],
         "phases": {},
         "unread": [],
+        "rehearsal": job.get("rehearsal") is True,
     }
     for directory in sorted(results.glob("run/*/rank")):
         phase = directory.parent.name

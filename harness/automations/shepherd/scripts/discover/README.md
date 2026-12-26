@@ -157,28 +157,36 @@ workflow job's.
 program ends with 0 and its document holds all of it; a missing, repeated or unnamed check, an `ok` that is not `true`,
 a document of another shape, or one that does not name the files of this run by their sums, is a stop.
 
-- Preflight (`dependency-preflight/1`): `verdict` pass or partial, `verified.{image,aiter,plugin,server_params}.ok`, and
-  `request_file_sha256` of the request this run wrote. No machine is asked for otherwise.
-- Admission (placeholder names, see below): `verdict` pass, the checks `sample_present`, `baseline_present`,
-  `disturbance_gate` and `lost_kernels` once each, and `capture_sums_sha256`, the sum of the list of sums of `capture/`.
-  With it `step_time.json`: `usable` true and `share_denominator_ms` (and `prefill_denominator_ms`, where given) a
-  positive time.
+- Preflight (`dependency-preflight/1`): `verdict` pass or partial, `verified.{image,aiter,plugin,server_params}.ok`,
+  `request_file_sha256` of the request this run wrote, and `weights.status` present, deferred or not_named. No machine is
+  asked for otherwise. Where it says they are present, `weights.repos` has to name each repository's licence, or the
+  runner's owner to have accepted it (`preflight_request.accepted_licenses`). Where the weights were deferred or not
+  named, the runner's `weights` program looks for them on the machine before anything is sampled, and only its exit code
+  0 goes on: that program answers for their licence there.
+- Admission (`sample-admission/1`): `verdict` pass; the checks `sample_present`, `baseline_present`, `capture_check`,
+  `lost_kernels`, `disturbance_gate`, `step_time` and `route_record` once each; `capture_sums_sha256`, the sum of the list
+  of sums of `capture/`; and `step_time_sha256` of `step_time.json`, whose `usable` is true and whose
+  `share_denominator_ms` (and `prefill_denominator_ms`, where given) is a positive time.
 
 **A kept sample** has an id computed from the workload, the concurrency, the AKLR commit, the image's digest, the AITER
-stack, the recipe's sum and the sums of the capture, of `step_time.json` and of `admission.json`. The same capture with
+stack, the recipe's sum, the provider of machines, whether it is a rehearsal's and the sums of the capture, of `step_time.json` and of `admission.json`. The same capture with
 any of these different is kept as another sample, with its own record; an earlier record is never handed out for it. A
-request is answered from a kept sample only where the first six are the same as the plan's (the newest such one), and
-only after its sums have been taken again: a sample changed since it was sealed stops the run, for the runner's owner to
-look at.
+request is answered from a kept sample only where all but the sums are the same as the plan's (the newest such one), only
+after its sums have been taken again (a sample changed since it was sealed stops the run, for the runner's owner to look
+at), and only while its sealed admission record still holds every check listed now: one that does not is passed over,
+and the reply names what it lacks. A sample asked for by its id is held to the same.
+
+**A rehearsal** is marked in the runner's configuration, `"rehearsal": true`. The stand-ins (`fake`, `standins/`) are
+taken on such a runner and nowhere else, a document that says `stand_in` passes nowhere else, and neither kind of runner
+is answered with a sample the other kept. Every reply about a rehearsal or about a sample that stand-ins made says so.
 
 A run that was killed could not give its machine back. The provider ends every machine at its own deadline, and
 `python3 -m discover.new_sample reap --config <file> --machine <out>/new/machine.json` stops it and looks for it.
 
-**Not connected: admission of a sample from a real machine.** No admission program is in this tree, and the four names of
-checks above are placeholders in `verdicts.py`, to be replaced by the names that program writes. This repository holds no
-provider of real machines either. The preflight is `benchmarks/workload/preflight.py` where the tree has it; the
-rehearsal does not run it. What is here rehearses the flow with stand-ins (`standins/`, `fake_machine.py`), and no GPU
-sample has been taken this way:
+**Not connected: admission of a sample from a real machine.** The admission program (`python3 -m discover.admission`) is
+not in this tree yet, and this repository holds no provider of real machines. The preflight is
+`benchmarks/workload/preflight.py` where the tree has it; the rehearsal does not run it. What is here rehearses the flow
+with stand-ins (`standins/`, `fake_machine.py`), and no GPU sample has been taken this way:
 
 ```bash
 python3 -m discover.demo.new --out /tmp/discover-new            # to the reply
@@ -209,7 +217,7 @@ python3 -m discover.demo.new --out /tmp/discover-new-2 --fail timeout
 |---|---|
 | `local.py`, `simulate.py`, `demo/` | the three ways to run it by hand |
 | `intake.py`, `job.py`, `publish.py` | the steps of the workflow |
-| `new_sample.py`, `registry.py`, `verdicts.py` | taking a new sample, keeping it, and what it has to show |
+| `new_sample.py`, `registry.py`, `verdicts.py`, `weights_first.py` | taking a new sample, keeping it, and what it has to show |
 | `provider.py`, `fake_machine.py`, `standins/` | the machine a sample is taken on, and what rehearses it |
 | `reply.py` | what a run may say outside its runner |
 | `run.py`, `review.py`, `review_task.md`, `agents.py` | the analysis, the review and the second round |

@@ -63,10 +63,16 @@ def check_sample(entry):
     """Every file of the retained sample is the one its list of sums names, and the list names the files there. A sample
     taken here is also held to what was sealed beside its files: the step times and admission's record."""
     if "capture_sums_sha256" in entry:
+        if "stand_in" not in entry:
+            said = "the sample was kept by an earlier version of this program: it has to be taken again"
+            raise said_as_is("sample", said)
         try:
             registry.verify(entry)
         except registry.Refused as error:
             raise said_as_is("sample", str(error)) from error
+        if lacks := registry.shortfall(entry):
+            said = f"the sample does not meet what admission has to hold now: {', '.join(lacks)}"
+            raise said_as_is("sample", said)
     capture = Path(entry["capture"])
     sums = Path(entry["sha256"])
     if not (capture.is_dir() and sums.is_file()):
@@ -173,8 +179,10 @@ def taken(target, out, args):
         raise Failed(stop.stage, stop.why, stop.public) from stop
 
 
-def job(plan, samples, out, args, places):
-    """``places`` is filled with those of the sample once it is known."""
+def job(plan, samples, out, args, places, marks=None):
+    """``places`` is filled with those of the sample once it is known, ``marks`` with what every record of the run has to
+    carry, however it ends."""
+    marks = {} if marks is None else marks
     check_parts()
     check_model(args.replay)
     target = plan["targets"][0]
@@ -186,10 +194,18 @@ def job(plan, samples, out, args, places):
         unknown = f"There is no sample `{sample}` of this workload on the runner."
         raise Failed("sample", why, why if why in intake.SAID_AS_IS else unknown)
     about = {}
+    rehearsing = enabled and new_sample.rehearses(args.new_samples)
     if sample == intake.NEW:
+        if rehearsing:
+            marks["rehearsal"] = True
         entry, about["sample source"] = taken(target, out, args)
     else:
         entry, _ = intake.choose(samples, target["workload"], target["concurrency"], sample)
+        if entry.get("stand_in"):
+            marks["rehearsal"] = True
+            if not rehearsing:
+                said = "the sample was made by stand-ins in a rehearsal, and this runner is not marked as one"
+                raise said_as_is("sample", said)
     places += places_of(entry)
     check_sample(entry)
     if target.get("aiter_stack"):
@@ -220,7 +236,7 @@ def arguments(argv):
     return parser.parse_args(argv)
 
 
-def concluded(out, steps, then=None):
+def concluded(out, steps, then=None, marks=None):
     """Run ``steps()``, which returns what else to record, and write out/job.json on where it got; ``then()`` follows,
     however it ended. The exit code. ``out`` has to be new or empty: what an earlier run left there is never written
     over."""
@@ -240,6 +256,7 @@ def concluded(out, steps, then=None):
         }
         raise
     finally:
+        said |= marks or {}
         (out / "job.json").write_text(json.dumps(said, ensure_ascii=False, indent=1))
         if then:
             then()
@@ -260,9 +277,10 @@ def main(argv=None):
     def steps():
         plan = json.loads(args.plan.read_text())
         samples = json.loads(args.samples.read_text())["samples"]
-        return {"sample": job(plan, samples, out, args, places)["id"]}
+        return {"sample": job(plan, samples, out, args, places, marks)["id"]}
 
-    return concluded(out, steps, lambda: reply.write(out, places))
+    marks = {}
+    return concluded(out, steps, lambda: reply.write(out, places), marks)
 
 
 if __name__ == "__main__":

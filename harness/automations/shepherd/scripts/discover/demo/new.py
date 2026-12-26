@@ -49,8 +49,9 @@ def settings(out, tree, fail):
     if fail in ("timeout", "stop"):
         limits["capture"] = 5
     return {
+        "rehearsal": True,
         "tree": str(tree),
-        "uncommitted_tree": True,  # a rehearsal on whatever checkout this is
+        "uncommitted_tree": True,  # on whatever checkout this is
         "keep": str(out / "kept"),
         "provider": "fake",
         "provider_settings": {"state": str(out / "machine"), "mode": FAILURES.get(fail, "ok")},

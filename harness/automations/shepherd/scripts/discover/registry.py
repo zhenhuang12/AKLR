@@ -1,6 +1,10 @@
 """The samples a runner keeps that were taken here: each sealed in a directory of its own and listed in the runner's
 samples.json, which discover.job reads. Only a sample that passed admission is kept.
 
+Each entry says which provider of machines made it and whether stand-ins had a part in it. A runner that rehearses and
+one that samples never answer each other's requests with a kept sample, and a kept sample is used again only while its
+sealed record still holds everything admission has to have checked now.
+
 A sample's id is computed from what it is (IDENTITY): the measurement that was asked for, and the sums of the files that
 were sampled, of the step times and of admission's record. The same files with any of these different are another
 sample, with another id and another record. A kept sample answers a request only where everything a request settles
@@ -16,7 +20,16 @@ from pathlib import Path
 
 from discover import verdicts
 
-SAME = ("workload", "concurrency", "commit", "image_digest", "aiter_stack", "recipe_sha256")
+SAME = (
+    "workload",
+    "concurrency",
+    "commit",
+    "image_digest",
+    "aiter_stack",
+    "recipe_sha256",
+    "provider",
+    "stand_in",
+)
 IDENTITY = (*SAME, "capture_sums_sha256", "step_time_sha256", "admission_sha256")
 CHANGED = "A kept sample was changed after it was sealed: the runner's owner has to look."
 
@@ -88,10 +101,25 @@ def verify(entry):
         raise Refused(CHANGED)
 
 
+def shortfall(entry):
+    """What the sealed records of a verified entry do not meet of what has to hold now: the names to say, or None."""
+    kept = Path(entry["sha256"]).parent
+    admission, step_time = verdicts.read(kept / "admission.json"), verdicts.read(kept / "step_time.json")
+    if fault := verdicts.admission_fault(admission, entry["capture_sums_sha256"], entry["step_time_sha256"]):
+        return fault[0] or ["its admission record"]
+    if verdicts.step_time_fault(step_time):
+        return ["its step times"]
+    if admission.get("stand_in") and entry.get("stand_in") is not True:
+        return ["a record that is not a stand-in's"]
+    return None
+
+
 def find(listed, plan):
-    """The newest kept sample of the measurement ``plan`` settles, verified, or None."""
+    """``(entry, lacking)``: the newest kept sample of the measurement ``plan`` settles that is verified and still passes,
+    or None; and what the newer ones that do not pass lack."""
     wanted = {name: plan[name] for name in SAME if name != "image_digest"}
     wanted["image_digest"] = image_digest(plan["image"])
+    lacking = []
     for entry in reversed(samples_of(listed)):
         if not all(entry.get(name) == wanted[name] for name in SAME):
             continue
@@ -99,8 +127,11 @@ def find(listed, plan):
         if not isinstance(sums, str) or not Path(sums).parent.is_dir():
             continue  # the owner took the whole sample away
         verify(entry)
-        return entry
-    return None
+        if lacks := shortfall(entry):
+            lacking += [name for name in lacks if name not in lacking]
+            continue
+        return entry, lacking
+    return None, lacking
 
 
 def seal(directory):
@@ -124,7 +155,7 @@ def checked(made, plan):
         raise Refused("The sample's admission record or step times cannot be read.") from error
 
     sums = digest_of(made / "capture")
-    if verdicts.admission_fault(admission, sums):
+    if verdicts.admission_fault(admission, sums, verdicts.digest(records["step_time.json"])):
         raise Refused("The sample did not pass admission.")
     if verdicts.step_time_fault(step_time):
         raise Refused("The sample's step times cannot be used.")

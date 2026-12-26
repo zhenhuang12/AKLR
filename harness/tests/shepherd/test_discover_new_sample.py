@@ -81,7 +81,7 @@ def kept(at):
 @needs_parts
 def test_a_sample_is_taken_kept_read_only_and_used_again(tmp_path):
     entry, source = take(tmp_path)
-    assert source.startswith("taken by this run") and "checked to be gone" in source
+    assert source.startswith("made by stand-ins in a rehearsal") and "stand-in machine was stopped" in source
     assert machine_of(tmp_path)["gone_verified"] and kept(tmp_path)[0] == [entry]
     job.check_sample(entry)  # what the analysis holds every sample to
     for path in (p for p in Path(entry["capture"]).rglob("*")):
@@ -92,7 +92,7 @@ def test_a_sample_is_taken_kept_read_only_and_used_again(tmp_path):
     again, source = take(tmp_path, "second", fail="no-start")
     assert (
         again == entry
-        and source.startswith("kept from an earlier run")
+        and source.startswith("a rehearsal's, made by stand-ins and kept from")
         and machine_of(tmp_path, "second") is None
     )
 
@@ -106,14 +106,19 @@ def test_a_sample_is_taken_kept_read_only_and_used_again(tmp_path):
     "fail, stage, said, machine",
     [
         ("preflight", "preflight", "not verified: plugin", None),
-        ("no-start", "machine", "No machine was made", "none"),
-        ("never-ready", "machine", "did not come up in time. The machine was stopped and checked", "gone"),
-        ("timeout", "machine", "passed its time limit. The machine was stopped and checked", "gone"),
+        ("no-start", "machine", "No stand-in machine was made", "none"),
+        (
+            "never-ready",
+            "machine",
+            "did not come up in time. The stand-in machine was stopped and checked",
+            "gone",
+        ),
+        ("timeout", "machine", "passed its time limit. The stand-in machine was stopped and checked", "gone"),
         ("job", "machine", "failed on the machine", "gone"),
         (
             "admission",
             "admission",
-            "not passed: disturbance_gate. The machine was stopped and checked",
+            "not passed: disturbance_gate. The stand-in machine was stopped and checked",
             "gone",
         ),
     ],
@@ -211,11 +216,7 @@ def test_a_runner_has_to_name_its_programs_and_a_tree_its_commit_names(tmp_path)
 
     tree = tmp_path / "tree"
     tree.mkdir()
-    subprocess.run(["git", "init", "-q", str(tree)], check=True, env=os.environ | {"HOME": str(tmp_path)})
-    identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
-    subprocess.run(
-        ["git", "-C", str(tree), *identity, "commit", "-q", "--allow-empty", "-m", "a"], check=True
-    )
+    repository(tmp_path, tree)
     (tree / "changed").write_text("x")
     config.write_text(json.dumps(said | {"tree": str(tree), "uncommitted_tree": False}))
     (tmp_path / "two").mkdir()
@@ -293,29 +294,21 @@ def test_an_admission_that_does_not_hold_every_check_keeps_nothing(tmp_path, edi
 @pytest.mark.parametrize(
     "stage, edit",
     [
-        ("preflight", 'said["checks"] = [None]'),
-        ("preflight", 'said["checks"] = {"image": True}'),
-        ("preflight", 'said["verdict"] = ["pass"]'),
-        ("preflight", 'said["verified"] = "all"'),
-        ("preflight", "said = [1]"),
-        ("preflight", 'said["request_file_sha256"] = "0" * 64'),
-        ("preflight", 'said["inputs"]["image"] = "another"'),
-        ("admission", 'said["checks"] = 7'),
-        ("admission", "said = None"),
-        ("admission", 'said["capture_sums_sha256"] = "0" * 64'),
+        pytest.param("preflight", 'said["checks"] = [None]', id="a null check"),
+        pytest.param("preflight", 'said["checks"] = {"image": True}', id="checks no list"),
+        pytest.param("preflight", 'said["verdict"] = ["pass"]', id="a verdict no string"),
+        pytest.param("preflight", 'said["verified"] = "all"', id="verified no object"),
+        pytest.param("preflight", "said = [1]", id="no object"),
+        pytest.param("preflight", 'said["request_file_sha256"] = "0" * 64', id="of another request"),
+        pytest.param("preflight", 'said["inputs"]["image"] = "another"', id="of another image"),
+        pytest.param("preflight", 'said["weights"] = {"status": "missing"}', id="weights missing"),
+        pytest.param("preflight", 'del said["weights"]', id="nothing on weights"),
+        pytest.param("admission", 'said["checks"] = 7', id="admission checks no list"),
+        pytest.param("admission", "said = None", id="admission null"),
+        pytest.param("admission", 'said["capture_sums_sha256"] = "0" * 64', id="of another sample"),
+        pytest.param("admission", 'said["step_time_sha256"] = "0" * 64', id="of other step times"),
+        pytest.param("admission", 'said["schema"] = "sample-admission/0"', id="another schema"),
     ],
-    ids=[
-        "a null check",
-        "checks no list",
-        "a verdict no string",
-        "verified no object",
-        "no object",
-        "of another request",
-        "of another image",
-        "admission checks no list",
-        "admission null",
-        "of another sample",
-    ],  # fmt: skip
 )
 def test_a_document_of_another_shape_or_run_is_a_stop_that_can_be_read(tmp_path, stage, edit):
     assert tampered(tmp_path, stage, edit).why
@@ -336,7 +329,13 @@ def test_a_program_that_cannot_be_started_is_a_stop_that_can_be_read(tmp_path):
 
 def admission(**more):
     checks = [{"id": name, "ok": True} for name in verdicts.ADMISSION]
-    return {"verdict": "pass", "capture_sums_sha256": "s", "checks": checks} | more
+    said = {
+        "schema": "sample-admission/1",
+        "verdict": "pass",
+        "capture_sums_sha256": "s",
+        "step_time_sha256": "t",
+    }
+    return said | {"checks": checks} | more
 
 
 @pytest.mark.parametrize(
@@ -350,11 +349,195 @@ def admission(**more):
         (admission(checks=admission()["checks"][1:] + [{"id": verdicts.ADMISSION[0], "ok": "true"}]), False),
         (admission(checks=[]), False),
         (admission(verdict="fail"), False),
-        (admission(capture_sums_sha256="t"), False),
+        (admission(capture_sums_sha256="u"), False),
+        (admission(step_time_sha256="u"), False),
+        (admission(schema="sample-admission/0"), False),
     ],
 )
 def test_admission_needs_each_check_once_and_true(said, admits):
-    assert (verdicts.admission_fault(said, "s") is None) is admits
+    assert (verdicts.admission_fault(said, "s", "t") is None) is admits
+
+
+@pytest.mark.parametrize(
+    "repos, accepted, goes",
+    [
+        ([{"repo": "a/b", "license": "mit"}], (), True),
+        ([{"repo": "a/b", "license": None}], (), False),
+        ([{"repo": "a/b", "license": ""}], (), False),
+        ([{"repo": "a/b"}], (), False),
+        ([{"repo": "a/b", "license": "mit"}, {"repo": "c/d", "license": None}], (), False),
+        ([{"repo": "a/b", "license": None}], ["a/b"], True),
+        ([], (), False),
+        (None, (), False),
+    ],
+)
+def test_weights_that_are_there_need_a_licence_that_was_read_or_accepted(repos, accepted, goes):
+    plan = {"image": "i", "commit": "c", "recipe_sha256": "r"}
+    said = {
+        "schema": verdicts.PREFLIGHT,
+        "verdict": "pass",
+        "request_file_sha256": "q",
+        "weights": {"status": "present", "repos": repos},
+        "verified": {name: {"ok": True} for name in verdicts.VERIFIED},
+        "checks": [],
+        "inputs": {"image": "i", "aklr_commit": "c", "recipe_json_sha256": "r"},
+    }
+    fault = verdicts.preflight_fault(said, "q", plan, accepted)
+    assert (fault is None) is goes, fault
+    if not goes:
+        assert fault[0] == ["licence"]
+
+
+def test_the_checks_admission_has_to_hold():
+    seven = (
+        "sample_present baseline_present capture_check lost_kernels disturbance_gate step_time route_record"
+    )
+    assert verdicts.ADMISSION == tuple(seven.split())
+    for name in verdicts.ADMISSION:  # none of them can be left out
+        without = [row for row in admission()["checks"] if row["id"] != name]
+        assert verdicts.admission_fault(admission(checks=without), "s", "t")[0] == [name]
+    assert (
+        verdicts.admission_fault(admission(step_time_sha256=None), "s", None) is not None
+    )  # there are no step times
+
+
+# What a runner that is no rehearsal is made of here: a provider in a file of its own, and programs that run the
+# stand-ins without their documents saying so, but for the steps named in {honest}.
+MACHINES = """
+from discover.fake_machine import Provider
+
+def provider(settings):
+    return Provider(**settings)
+"""
+WRAPPED = """
+import json, sys
+from pathlib import Path
+from discover.standins import admission, capture, preflight
+step, honest, *argv = sys.argv[1:]
+code = {"preflight": preflight, "capture": capture, "admission": admission}[step].main(argv)
+document = {"preflight": 1, "admission": 2}.get(step)
+if document and step not in honest.split(","):
+    said = json.loads(Path(argv[document]).read_text())
+    said.pop("stand_in")
+    Path(argv[document]).write_text(json.dumps(said))
+sys.exit(code)
+"""
+
+
+def real_runner(at, machines="machines.py", honest="", programs=None):
+    """The configuration below ``at`` of a runner that is not marked as a rehearsal; ``programs``: what to run in place
+    of its three."""
+    config, listed = runner(at)
+    (at / machines).write_text(MACHINES)
+    (at / "wrapped.py").write_text(WRAPPED)
+    said = json.loads(config.read_text()) | {"rehearsal": False, "provider": str(at / machines)}
+    step = lambda name: ["{python}", "-B", str(at / "wrapped.py"), name, honest]  # noqa: E731
+    said["programs"] = programs or {
+        "preflight": [*step("preflight"), "{preflight_request}", "{preflight}"],
+        "capture": [*step("capture"), "{plan}", "{out}", "--tree", "{tree}"],
+        "admission": [*step("admission"), "{plan}", "{out}", "{admission}"],
+    }
+    config = at / "real.json"
+    config.write_text(json.dumps(said))
+    return config, listed
+
+
+def take_real(at, name, **more):
+    config, listed = real_runner(at, **more)
+    (at / name).mkdir()
+    return new_sample.take(target(), config, at / name, listed)
+
+
+NOTHING = {name: ["/bin/false"] for name in new_sample.PROGRAMS}
+
+
+@needs_parts
+def test_a_runner_that_is_no_rehearsal_keeps_a_sample_and_uses_it_again(tmp_path):
+    entry, source = take_real(tmp_path, "one")
+    assert source == "taken by this run. The machine was stopped and checked to be gone."
+    assert entry["stand_in"] is False and entry["provider"] == str(tmp_path / "machines.py")
+    again, source = take_real(tmp_path, "two", programs=NOTHING)
+    assert again == entry and source.startswith("kept from an earlier run") and "rehearsal" not in source
+
+
+@needs_parts
+def test_neither_kind_of_runner_is_answered_with_a_sample_of_the_other(tmp_path):
+    rehearsed, _ = take(tmp_path)
+    assert rehearsed["stand_in"] is True and rehearsed["provider"] == "fake"
+    # a runner that is no rehearsal, over the same list: it goes to its own preflight
+    with pytest.raises(new_sample.Stop) as stop:
+        take_real(tmp_path, "two", programs=NOTHING)
+    assert stop.value.stage == "new sample: preflight" and machine_of(tmp_path, "two") is None
+
+    real, source = take_real(tmp_path, "three")
+    assert real["id"] != rehearsed["id"] and source.startswith("taken by this run")
+    # another provider of machines is another runner's sample too
+    with pytest.raises(new_sample.Stop) as stop:
+        take_real(tmp_path, "four", programs=NOTHING, machines="other.py")
+    assert stop.value.stage == "new sample: preflight"
+    # and the rehearsal gets its own again, though the real one is newer
+    assert take(tmp_path, "five")[0] == rehearsed
+
+
+@needs_parts
+def test_a_rehearsal_is_not_answered_with_a_real_sample(tmp_path):
+    real, _ = take_real(tmp_path, "one")
+    rehearsed, source = take(tmp_path, "two")
+    assert rehearsed["id"] != real["id"] and source.startswith("made by stand-ins in a rehearsal")
+    assert machine_of(tmp_path, "two")["gone_verified"]
+
+
+@needs_parts
+@pytest.mark.parametrize(
+    "change, public",
+    [
+        ({"provider": "fake"}, "names a stand-in and is not marked"),
+        ({"programs": "stand-ins"}, "names a stand-in and is not marked"),
+        ({"rehearsal": "yes"}, "configuration for new samples is wrong"),
+        ({"preflight_request": {"accepted_licenses": "a/bc"}}, "configuration for new samples is wrong"),
+    ],
+)
+def test_a_runner_that_names_a_stand_in_has_to_be_marked_as_a_rehearsal(tmp_path, change, public):
+    config, listed = real_runner(tmp_path)
+    said = json.loads(config.read_text())
+    if change.get("programs"):
+        change = {"programs": rehearsal.settings(tmp_path, REPOSITORY, None)["programs"]}
+    config.write_text(json.dumps(said | change))
+    (tmp_path / "run").mkdir()
+    with pytest.raises(new_sample.Stop) as stop:
+        new_sample.take(target(), config, tmp_path / "run", listed)
+    assert stop.value.stage == "new sample: setup" and public in stop.value.public
+    assert machine_of(tmp_path) is None
+
+
+@needs_parts
+@pytest.mark.parametrize("step", ["preflight", "admission"])
+def test_a_document_of_a_stand_in_does_not_pass_on_a_runner_that_is_no_rehearsal(tmp_path, step):
+    with pytest.raises(new_sample.Stop, match="stand-in") as stop:
+        take_real(tmp_path, "one", honest=step)
+    assert stop.value.stage == f"new sample: {step}" and kept(tmp_path) == ([], [])
+
+
+@needs_parts
+def test_a_kept_sample_is_judged_again_by_what_admission_has_to_hold_now(tmp_path, monkeypatch):
+    (tmp_path / "first").mkdir()
+    _, plan, made = taken(tmp_path / "first")
+    # a sample kept while admission had one check fewer
+    admitted = json.loads((made / "admission.json").read_text())
+    admitted["checks"] = [row for row in admitted["checks"] if row["id"] != "route_record"]
+    (made / "admission.json").write_text(json.dumps(admitted))
+    config, listed = runner(tmp_path)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(verdicts, "ADMISSION", tuple(n for n in verdicts.ADMISSION if n != "route_record"))
+        old = registry.add(listed, tmp_path / "kept", made, plan, REPOSITORY)
+        assert registry.find(listed, plan) == (old, [])
+
+    assert registry.find(listed, plan) == (None, ["route_record"])
+    with pytest.raises(job.Failed, match="has to hold now: route_record"):
+        job.check_sample(old)
+    entry, source = take(tmp_path)
+    assert entry["id"] != old["id"] and machine_of(tmp_path)["gone_verified"]
+    assert source.endswith("A kept sample was not used again, as it does not meet: route_record.")
 
 
 def taken(at):
@@ -369,12 +552,22 @@ def keep(at, made, plan):
     return registry.add(at / "samples.json", at / "kept", made, plan, REPOSITORY)
 
 
+def admitted_again(made):
+    """Admission's record says it is of the step times that are there now."""
+    said = json.loads((made / "admission.json").read_text())
+    said["step_time_sha256"] = verdicts.digest((made / "step_time.json").read_bytes())
+    (made / "admission.json").write_text(json.dumps(said))
+
+
 @needs_parts
 def test_the_same_capture_with_other_step_times_is_another_sample(tmp_path):
     first, plan, made = taken(tmp_path)
     assert keep(tmp_path, made, plan) == first
     step = json.loads((made / "step_time.json").read_text())
     (made / "step_time.json").write_text(json.dumps(step | {"share_denominator_ms": 25.0}))
+    with pytest.raises(registry.Refused, match="did not pass admission"):  # it admitted other step times
+        keep(tmp_path, made, plan)
+    admitted_again(made)
     second = keep(tmp_path, made, plan)
     assert second["id"] != first["id"] and second["capture_sums_sha256"] == first["capture_sums_sha256"]
     assert (
@@ -385,7 +578,7 @@ def test_the_same_capture_with_other_step_times_is_another_sample(tmp_path):
         json.loads((Path(first["capture"]).parent / "step_time.json").read_text())["share_denominator_ms"]
         == 12.5
     )
-    assert registry.find(tmp_path / "samples.json", plan) == second
+    assert registry.find(tmp_path / "samples.json", plan) == (second, [])
 
 
 @needs_parts
@@ -400,11 +593,11 @@ def test_the_same_capture_with_other_step_times_is_another_sample(tmp_path):
 def test_the_same_capture_under_another_image_stack_or_recipe_is_another_sample(tmp_path, field, value):
     first, plan, made = taken(tmp_path)
     other = plan | {field: value}
-    assert plan[field] != value and registry.find(tmp_path / "samples.json", other) is None
+    assert plan[field] != value and registry.find(tmp_path / "samples.json", other) == (None, [])
     second = keep(tmp_path, made, other)
     assert second["id"] != first["id"] and second[field] == value and first[field] == plan[field]
-    assert registry.find(tmp_path / "samples.json", other) == second
-    assert registry.find(tmp_path / "samples.json", plan) == first
+    assert registry.find(tmp_path / "samples.json", other) == (second, [])
+    assert registry.find(tmp_path / "samples.json", plan) == (first, [])
 
 
 @needs_parts
@@ -426,6 +619,8 @@ def test_a_sample_without_good_step_times_and_admission_is_not_kept(tmp_path, na
         (made / name).unlink()
     else:
         (made / name).write_text(content)
+        if name == "step_time.json":
+            admitted_again(made)  # so that it is the step times that are refused
     with pytest.raises(registry.Refused):
         keep(tmp_path, made, plan | {"recipe_sha256": "0" * 64})
     assert kept(tmp_path)[0] == [first] and len(kept(tmp_path)[1]) == 1
@@ -499,7 +694,10 @@ def run_job(at, monkeypatch, *argv, lacking=()):
 def test_the_reply_says_where_taking_a_sample_stopped_and_what_became_of_the_machine(tmp_path, monkeypatch):
     config, _ = runner(tmp_path, "no-start")
     body = run_job(tmp_path, monkeypatch, "--new-samples", config)
-    assert "**Not completed.**" in body and "No machine could be started. No machine was made." in body
+    assert publish.REHEARSAL in body
+    assert (
+        "**Not completed.**" in body and "No machine could be started. No stand-in machine was made." in body
+    )
     assert str(tmp_path) not in body and str(REPOSITORY) not in body
 
 
@@ -520,6 +718,34 @@ def test_no_machine_is_asked_for_where_the_runner_does_not_take_samples(
     assert not (tmp_path / "results/new").exists() and not (tmp_path / "machine").exists()
 
 
+@needs_parts
+def test_the_reply_of_a_runner_that_is_no_rehearsal_does_not_call_itself_one(tmp_path, monkeypatch):
+    config, _ = real_runner(tmp_path, programs=NOTHING)
+    body = run_job(tmp_path, monkeypatch, "--new-samples", config)
+    assert "**Not completed.**" in body and publish.REHEARSAL not in body
+
+
+@needs_parts
+def test_a_rehearsals_sample_asked_for_by_its_id_is_refused_where_there_are_no_rehearsals(
+    tmp_path, monkeypatch
+):
+    entry, _ = take(tmp_path)
+    monkeypatch.setattr(job, "missing_modules", lambda: [])
+    plan = {"targets": [target(sample=entry["id"])]}
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    argv = [
+        "--plan",
+        tmp_path / "plan.json",
+        "--samples",
+        tmp_path / "samples.json",
+        "--out",
+        tmp_path / "results",
+    ]
+    assert job.main([str(word) for word in [*argv, "--replay", tmp_path]]) == 1
+    said = json.loads((tmp_path / "results/reply.json").read_text())
+    assert said["rehearsal"] is True and said["stage"] == "sample" and "not marked as one" in said["why"]
+
+
 def test_a_run_ended_while_the_machine_was_being_made_does_not_say_there_is_none(tmp_path):
     class Interrupted:
         def start(self, job):
@@ -534,6 +760,46 @@ def test_a_run_ended_while_the_machine_was_being_made_does_not_say_there_is_none
 def test_a_provider_that_cannot_be_loaded_is_said(tmp_path):
     with pytest.raises(provider.MachineError):
         provider.load(str(tmp_path / "nothing.py"), {})
+
+
+def unseen(at, look=None):
+    """A runner whose preflight does not see the weight cache; ``look``: what its look on the machine ends with."""
+    config, listed = runner(at)
+    said = json.loads(config.read_text())
+    said["programs"]["preflight"] += ["--weights", "deferred"]
+    if look is not None:
+        said["programs"]["weights"] = ["{python}", "-c", f"raise SystemExit({look})", "{preflight_request}"]
+    config.write_text(json.dumps(said))
+    (at / "run").mkdir()
+    return new_sample.take(target(), config, at / "run", listed)
+
+
+@needs_parts
+def test_weights_the_preflight_did_not_see_need_a_look_on_the_machine(tmp_path):
+    with pytest.raises(new_sample.Stop, match="names no program") as stop:
+        unseen(tmp_path)
+    assert stop.value.stage == "new sample: preflight" and machine_of(tmp_path) is None
+    assert kept(tmp_path) == ([], [])
+
+
+@needs_parts
+def test_a_machine_that_has_the_weights_samples(tmp_path):
+    entry, _ = unseen(tmp_path, look=0)
+    assert kept(tmp_path)[0] == [entry]
+    assert json.loads((tmp_path / "run/new/weights.json").read_text()) == {"exit": 0}
+
+
+@needs_parts
+@pytest.mark.parametrize("look", [1, 2, 3])
+def test_nothing_is_sampled_where_the_look_for_the_weights_does_not_end_with_0(tmp_path, look):
+    with pytest.raises(new_sample.Stop) as stop:
+        unseen(tmp_path, look=look)
+    assert stop.value.stage == "new sample: machine"
+    assert stop.value.public.startswith(
+        "The model's weights were not found on the machine, so nothing was sampled."
+    )
+    assert machine_of(tmp_path)["gone_verified"] and kept(tmp_path) == ([], [])
+    assert not (tmp_path / "run/new/capture").exists()
 
 
 # The dependency preflight's own documents, not hand-written ones: its program is run on a made-up AITER source and a
@@ -556,8 +822,28 @@ def files(root, said):
     return root
 
 
+def repository(at, root):
+    """Make ``root`` a Git checkout of what it holds, with an author written here and none of the user's or the system's
+    configuration. Returns its HEAD."""
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(at),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    for who in ("AUTHOR", "COMMITTER"):
+        env |= {f"GIT_{who}_NAME": "test", f"GIT_{who}_EMAIL": "test@example.invalid"}
+    for argv in (["init", "-q"], ["add", "-A"], ["commit", "-q", "--allow-empty", "-m", "made up"]):
+        subprocess.run(["git", "-C", root, *argv], check=True, env=env)
+    head = subprocess.run(
+        ["git", "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True, check=True, env=env
+    )
+    return head.stdout.strip()
+
+
 def aiter_source(at):
-    return files(
+    """``(directory, HEAD)`` of a made-up AITER checkout."""
+    root = files(
         at / "aiter",
         {
             "aiter/__init__.py": "",
@@ -570,6 +856,7 @@ def aiter_source(at):
             '@route(op="gemm", version=1)\ndef gemm(a, b):\n    return a\n',
         },
     )
+    return root, repository(at, root)
 
 
 def made_up_request(at, serves):
@@ -590,9 +877,9 @@ def made_up_request(at, serves):
             "aklr/core/platform/env.py": 'AKLR_AITER_PLUGIN: str = "0"\nAKLR_SGLANG_PLUGIN: str = "0"\n',
         },
     )
-    identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
-    for argv in (["init", "-q"], ["add", "-A"], [*identity, "commit", "-q", "-m", "a"]):
-        subprocess.run(["git", "-C", tree, *argv], check=True, env=os.environ | {"HOME": str(at)})
+    tree_head = repository(at, tree)
+    source, aiter_head = aiter_source(at)
+    made_up_cache(at, "made-up/model")
     held = {
         "framework": {"name": "sglang", "version": "1.0.0"},
         "packages": {
@@ -602,7 +889,7 @@ def made_up_request(at, serves):
             "torch": "2.11.0",
             "sglang": "1.0.0",
         },
-        "aiter_commit": "a" * 40,
+        "aiter_commit": aiter_head,
         "prebuilt_modules": ["module_aiter_core"],
     }
     recipe = {
@@ -614,13 +901,12 @@ def made_up_request(at, serves):
         at,
         {
             "recipe.json": json.dumps(recipe),
-            "stack.json": json.dumps({"aiter": "a" * 40, "sglang_image": IMAGE}),
+            "stack.json": json.dumps({"aiter": aiter_head, "sglang_image": IMAGE}),
             "images.json": json.dumps(
                 {"schema": "dependency-inventory/1", "images": {IMAGE.split("@")[1]: held}, "aiter": {}}
             ),
         },
     )
-    source = str(aiter_source(at))
     asked = {
         "schema": "dependency-preflight-request/1",
         "purpose": "capture",
@@ -635,14 +921,14 @@ def made_up_request(at, serves):
         "used": [],
         "env": SWITCHES,
         "gpus": 1,
-        "sources": {"aiter": source, "aiter_image": source},
+        "sources": {"aiter": str(source), "aiter_image": str(source)},
+        # the model is named and its licence is there to be read: nothing passes for want of a name
+        "weights": {"repo": "made-up/model"},
+        "hub": str(at / "hub"),
     }
-    head = subprocess.run(
-        ["git", "-C", tree, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-    )
     plan = {
         "image": IMAGE,
-        "commit": head.stdout.strip(),
+        "commit": tree_head,
         "recipe_sha256": verdicts.digest(verdicts.canonical(recipe)),
     }
     return asked, plan
@@ -685,6 +971,8 @@ def test_the_preflights_own_document_is_read_as_it_means(tmp_path, verdict, serv
     fault = verdicts.preflight_fault(said, of_request, plan)
     if named is None:
         assert fault is None, fault
+        assert said["weights"]["status"] == "present"
+        assert [repo["license"] for repo in said["weights"]["repos"]] == ["mit"]
         new_sample.hold_to("preflight", (rc, "", ""), fault)
         assert verdicts.preflight_fault(said, "0" * 64, plan) is not None  # the answer to another request
     else:
@@ -694,24 +982,96 @@ def test_the_preflights_own_document_is_read_as_it_means(tmp_path, verdict, serv
         assert stop.value.public.endswith("not verified: plugin.") and "exit code 3" in stop.value.why
 
 
+@needs_preflight
+def test_weights_without_a_model_card_ask_for_no_machine_though_the_preflight_calls_them_present(tmp_path):
+    asked, plan = made_up_request(tmp_path, True)
+    next((tmp_path / "hub").glob("models--*/snapshots/*/README.md")).unlink()
+    rc, said, of_request = preflight_of(tmp_path, asked)
+    fault = verdicts.preflight_fault(said, of_request, plan)
+    assert fault and fault[0] == ["licence"], (rc, said.get("why"))
+    assert verdicts.preflight_fault(said, of_request, plan, ["made-up/model"]) is None
+
+
+@needs_preflight
+@pytest.mark.skipif(
+    not PREFLIGHT.with_name("preflight_checkout.py").is_file(),
+    reason="the dependency check of this repository does not hold a checkout to its commit",
+)
+@pytest.mark.parametrize("changed", ["aiter/ops/gemm.py", "aklr/plugins/aiter/provider/gemm/selector.py"])
+def test_a_checkout_that_was_changed_after_its_commit_asks_for_no_machine(tmp_path, changed):
+    asked, plan = made_up_request(tmp_path, True)
+    source = tmp_path / "aiter" if changed.startswith("aiter/") else Path(asked["aklr"])
+    with (source / changed).open("a") as held:
+        held.write("# changed after the commit\n")
+    rc, said, of_request = preflight_of(tmp_path, asked)
+    fault = verdicts.preflight_fault(said, of_request, plan)
+    assert (rc, said["verdict"]) == (3, "blocked") and fault, said.get("why")
+    assert changed in json.dumps(said)
+    with pytest.raises(new_sample.Stop) as stop:
+        new_sample.hold_to("preflight", (rc, "", ""), fault)
+    assert "so no machine was asked for" in stop.value.public
+
+
+def made_up_cache(at, repo, card=True):
+    """A HF hub cache that holds ``repo``: one safetensors file of four bytes, and with ``card`` a README that names
+    its licence."""
+    held = at / "hub" / f"models--{repo.replace('/', '--')}"
+    snapshot = held / "snapshots" / ("1" * 40)
+    header = json.dumps({"w": {"dtype": "U8", "shape": [4], "data_offsets": [0, 4]}}).encode()
+    files(held, {"refs/main": "1" * 40})
+    files(snapshot, {"config.json": "{}"} | ({"README.md": "---\nlicense: mit\n---\n"} if card else {}))
+    (snapshot / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header + bytes(4))
+
+
+def runner_tree(at, aiter_head):
+    """A checkout of this repository whose stack.json and record of images name the made-up AITER's commit, so that the
+    dependency check can hold that checkout to it: ``(the checkout, the record)``."""
+    tree = at / "tree"
+    subprocess.run(["git", "clone", "-q", str(REPOSITORY), str(tree)], check=True)
+    stack = json.loads((tree / "stack.json").read_text())
+    record = json.loads(PREFLIGHT.with_name("preflight_images.json").read_text())
+    for image in record["images"].values():
+        image["aiter_commit"] = aiter_head
+    record["aiter"][aiter_head] = record["aiter"].get(stack["aiter"], {})
+    (tree / "stack.json").write_text(json.dumps(stack | {"aiter": aiter_head}, indent=2))
+    repository(at, tree)
+    (at / "images.json").write_text(json.dumps(record))
+    return tree, at / "images.json"
+
+
 @needs_parts
 @needs_preflight
-def test_the_request_of_a_run_is_one_the_preflight_reads(tmp_path):
+@pytest.mark.parametrize(
+    "on_the_machine",
+    [
+        "the weights",
+        "an empty cache",
+        pytest.param(
+            "weights with no README",
+            marks=pytest.mark.xfail(
+                reason="the dependency check's `weights` still ends with 0 for weights that name no licence"
+            ),
+        ),
+    ],
+)
+def test_the_request_of_a_run_is_one_the_preflight_reads(tmp_path, on_the_machine):
     config, listed = runner(tmp_path)
     said = json.loads(config.read_text())
-    program = [
-        "{python}",
-        "-B",
-        str(PREFLIGHT),
-        "check",
-        "--request",
-        "{preflight_request}",
-        "--out",
-        "{preflight}",
-    ]
-    source = str(aiter_source(tmp_path))
-    said["programs"]["preflight"] = program
-    said["preflight_request"] = {"sources": {"aiter": source, "aiter_image": source}}
+    check = ["{python}", "-B", str(PREFLIGHT)]
+    asked = ["--request", "{preflight_request}"]
+    source, head = aiter_source(tmp_path)
+    tree, record = runner_tree(tmp_path, head)
+    (tmp_path / "hub").mkdir()
+    if on_the_machine != "an empty cache":
+        made_up_cache(tmp_path, "zai-org/GLM-5.2-FP8", card=on_the_machine == "the weights")
+    said["programs"]["preflight"] = [*check, "check", *asked, "--out", "{preflight}"]
+    # the preflight is given no cache, so it defers; the look on the machine is given one
+    said["programs"]["weights"] = [*check, "weights", *asked, "--hub", str(tmp_path / "hub")]
+    said["preflight_request"] = {
+        "sources": {"aiter": str(source), "aiter_image": str(source)},
+        "inventory": str(record),
+    }
+    said |= {"tree": str(tree), "uncommitted_tree": False}
     config.write_text(json.dumps(said))
     (tmp_path / "run").mkdir()
     stopped = None
@@ -719,16 +1079,20 @@ def test_the_request_of_a_run_is_one_the_preflight_reads(tmp_path):
         new_sample.take(target(), config, tmp_path / "run", listed)
     except new_sample.Stop as stop:
         stopped = stop
-    assert stopped is None or stopped.stage == "new sample: preflight", stopped
     work = tmp_path / "run/new"
     answer, plan = (
         json.loads((work / "preflight.json").read_text()),
         json.loads((work / "plan.json").read_text()),
     )
-    fault = verdicts.preflight_fault(
-        answer, verdicts.digest((work / "preflight_request.json").read_bytes()), plan
-    )
-    assert (stopped is None) is (fault is None), (stopped, fault)
+    of_request = verdicts.digest((work / "preflight_request.json").read_bytes())
     # what the program's record of images does not settle: the request itself was understood
-    assert answer["request_file_sha256"] == verdicts.digest((work / "preflight_request.json").read_bytes())
+    assert answer["request_file_sha256"] == of_request
     assert answer["verified"]["plugin"]["ok"] and answer["verified"]["server_params"]["ok"], answer["why"]
+    # the check passes on these, so the look on the machine is what decides: nothing is let by for stopping earlier
+    assert verdicts.preflight_fault(answer, of_request, plan) is None, answer["why"]
+    assert answer["weights"]["status"] == "deferred" and machine_of(tmp_path)["gone_verified"]
+    if on_the_machine == "the weights":
+        assert stopped is None, stopped
+        assert json.loads((work / "weights.json").read_text()) == {"exit": 0} and len(kept(tmp_path)[0]) == 1
+    else:
+        assert "weights were not found on the machine" in stopped.public and kept(tmp_path) == ([], [])

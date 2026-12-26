@@ -21,6 +21,9 @@ def main(argv=None):
     parser.add_argument("request", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--block", choices=verdicts.VERIFIED)
+    parser.add_argument(
+        "--weights", choices=verdicts.WEIGHTS_SEEN + verdicts.WEIGHTS_UNSEEN, default="present"
+    )
     args = parser.parse_args(argv)
     data = args.request.read_bytes()
     asked = json.loads(data)
@@ -35,6 +38,10 @@ def main(argv=None):
         "stand_in": True,
         "verdict": "blocked" if args.block else "pass",
         "request_file_sha256": verdicts.digest(data),
+        "weights": {
+            "status": args.weights,
+            "repos": [{"repo": "stand-in", "role": "model", "status": args.weights, "license": "stand-in"}],
+        },
         "verified": verified,
         "checks": [
             {"id": CHECK_OF[name], "ok": item["ok"], "why": "stand-in"} for name, item in verified.items()
