@@ -54,6 +54,8 @@ INCORRECT_CODES = frozenset(
 )
 # A workload's verdicts that mean AKLR checked nothing on it.
 UNCHECKED_CODES = frozenset({"platform_fault", "baseline_unbound"})
+# The libraries AKLR has a kernel name in ``kernel.requires`` when it imports them.
+LIBRARIES = frozenset({"aiter", "mori"})
 NOT_COMPARED = "not_compared"
 NOT_AUDITED = "not_audited"
 
@@ -99,16 +101,33 @@ def kernel_sources() -> dict[str, str]:
     return dict(sorted(sources.items()))
 
 
+def _imported_libraries(source: str) -> set[str]:
+    """The ``LIBRARIES`` that ``source`` imports, anywhere in it. A source that does not parse imports none."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    modules = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            modules.append(node.module)
+    return LIBRARIES.intersection(module.partition(".")[0] for module in modules)
+
+
 def _requires(kernel: dict) -> dict[str, str]:
-    """``kernel.requires`` with the installed toolchain of the kernel's language as its lower bound when the schema
-    pins none: ``export check`` rejects a kernel that names no version of its own language."""
+    """``kernel.requires`` with the installed version as the lower bound of the kernel's language and of each library
+    its sources import, where the schema pins none: ``export check`` rejects a kernel that leaves one out."""
     from packaging.version import Version
 
     from aklr.core.platform.toolchain import toolchain_version
 
     requires = dict(kernel.get("requires", {}))
-    if LANGUAGE not in requires and (version := toolchain_version(LANGUAGE)) is not None:
-        requires[LANGUAGE] = f">={Version(version).base_version}"
+    imported = {library for source in kernel_sources().values() for library in _imported_libraries(source)}
+    for name in (LANGUAGE, *sorted(imported)):
+        if name not in requires and (version := toolchain_version(name)) is not None:
+            requires[name] = f">={Version(version).base_version}"
     return requires
 
 

@@ -316,6 +316,16 @@ def test_publish_keeps_the_kernel_in_the_checkout_to_commit(run, aklr_root: Path
     assert "python -m aklr export check" in out
 
 
+def test_a_kernel_requires_the_libraries_it_imports(run, monkeypatch):
+    """export check rejects a kernel that imports aiter and names no version of it."""
+    run.kernel.write_text("def run():\n    from aiter.ops.gemm import gemm\n", encoding="utf-8")
+    driver = _import_driver(run)
+    versions = {"flydsl": "0.3.4.1", "aiter": "0.1.9.post2+rocm10"}
+    monkeypatch.setattr("aklr.core.platform.toolchain.toolchain_version", versions.get)
+    assert driver._requires({}) == {"flydsl": ">=0.3.4.1", "aiter": ">=0.1.9"}
+    assert driver._requires({"requires": {"aiter": ">=0.1.7"}})["aiter"] == ">=0.1.7"
+
+
 def test_finding_kinds_split_into_wrong_and_slow(run):
     """A speed finding grades a workload AKLR still serves the baseline for; only a correctness one fails it."""
     driver = _import_driver(run)
