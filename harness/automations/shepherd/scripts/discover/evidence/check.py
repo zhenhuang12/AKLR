@@ -670,7 +670,12 @@ def check_recorded(report, sample, tree):
 def aiter_said(process):
     """(AITER has its plugin interface, AKLR is an enabled provider) as a served process says it, from either form of the
     record: the probe's own ("aiter") or the summary the dependency check writes ("plugin"). (None, False): it says
-    nothing."""
+    nothing, as does a process that lists what it imported and no AITER among it, whatever else it writes."""
+    if isinstance(imports := process.get("imports"), dict):
+        # one that is installed and was not imported is listed with its version and without a file
+        aiter = imports.get("amd-aiter") or {"file": None}
+        if not aiter.get("file", "not said"):
+            return None, False
     if isinstance(said := process.get("aiter"), dict):
         return said.get("interface"), "aklr" in (said.get("enabled") or [])
     if isinstance(said := process.get("plugin"), dict) and "aiter_interface" in said:
@@ -801,6 +806,16 @@ def check_switch(report, sample, processes, aiter):
     """Whether AITER's plugin interface was on for AKLR in the sampled processes, from their own records alone."""
     if aiter is None or not (Path(aiter) / "aiter").is_dir():
         return
+    models = [x for x in processes if x.get("model_process")] or processes
+    stated = {interface for interface, _ in map(aiter_said, models) if interface is not None}
+    if stated - {has_plugin(aiter)}:
+        report.add(
+            "aiter-source",
+            f"a served process says that the AITER it imported has {'no ' if has_plugin(aiter) else 'a '}plugin interface, "
+            f"and the given AITER source has {'one' if has_plugin(aiter) else 'none'}",
+            "give the source of the AITER that the server imported: nothing is concluded from another version's",
+        )
+        return
     if not has_plugin(aiter):
         report.facts["aiter_switch"] = {
             "interface": False,
@@ -835,7 +850,6 @@ def check_switch(report, sample, processes, aiter):
         str(values.get("AITER_PLUGINS") or "1").strip().lower() in ("0", "false", "no", "off")
         or values.get("AKLR_DISABLE") == "1"
     )
-    models = [x for x in processes if x.get("model_process")] or processes
     stated = {enabled for interface, enabled in map(aiter_said, models) if interface}
     logs = sorted(sample.root.glob("**/server.log"))
     routed = 0

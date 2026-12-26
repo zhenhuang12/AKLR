@@ -19,7 +19,7 @@ def process(env, enabled=("aklr",), interface=True):
     return {"model_process": True, "env": env, "aiter": {"interface": interface, "enabled": list(enabled)}}
 
 
-def said(tmp_path, processes=(), log=None, switches=None):
+def said(tmp_path, processes=(), log=None, switches=None, plugin=True):
     root = tmp_path / "sample"
     root.mkdir()
     if switches is not None:
@@ -27,7 +27,7 @@ def said(tmp_path, processes=(), log=None, switches=None):
     if log is not None:
         (root / "server.log").write_text(log)
     aiter = tmp_path / "aiter_src"
-    (aiter / "aiter" / "plugin").mkdir(parents=True)
+    (aiter / "aiter" / ("plugin" if plugin else "ops")).mkdir(parents=True)
     report = check.Report()
     check.check_switch(report, SimpleNamespace(root=root, results=None), list(processes), aiter)
     return report
@@ -80,3 +80,40 @@ def test_what_cannot_be_told_or_disagrees_is_refused(tmp_path, processes, log, s
 
 def test_a_route_line_confirms_on(tmp_path):
     assert not said(tmp_path, log=ROUTE, switches=ON).problems
+
+
+@pytest.mark.parametrize("env", [{}, ON], ids=["off", "on"])
+@pytest.mark.parametrize("interface", [True, False])
+@pytest.mark.parametrize("plugin", [True, False])
+def test_the_source_and_the_process_say_the_same_of_the_interface(tmp_path, env, interface, plugin):
+    """Whether AITER asks AKLR at all is read from the source: another version's must not answer for the served one."""
+    enabled = ("aklr",) if interface and env else ()
+    report = said(tmp_path, [process(env, enabled, interface)], plugin=plugin)
+    if interface == plugin:
+        assert not report.problems and report.facts["aiter_switch"]["interface"] is plugin
+    else:
+        (problem,) = report.problems
+        assert "aiter-source" in str(problem) and "aiter_switch" not in report.facts
+
+
+def test_a_helper_that_says_nothing_of_the_interface_contradicts_nothing(tmp_path):
+    silent = {"model_process": False, "env": {}, "aiter": {"interface": None, "enabled": []}}
+    assert not said(tmp_path, [process({}, enabled=()), silent]).problems
+
+
+@pytest.mark.parametrize("model", [True, False, None])
+@pytest.mark.parametrize(
+    "entry", [{}, {"amd-aiter": None}, {"amd-aiter": {"version": "1", "commit": "c", "file": None}}]
+)
+def test_a_process_that_did_not_import_aiter_says_nothing_of_its_interface(tmp_path, entry, model):
+    """The dependency check's probe writes ``interface: false`` for it too."""
+    bare = {"env": {}, "imports": {"sglang": {"version": "1"}} | entry}
+    bare |= {"aiter": {"interface": False, "enabled": []}}
+    bare |= {} if model is None else {"model_process": model}
+    served = process({}, enabled=()) | {"imports": {"amd-aiter": {"version": "1", "file": "/a.py"}}}
+    if model is None:
+        served.pop("model_process")
+    assert not said(tmp_path, [bare, served]).problems
+    without = served | {"aiter": {"interface": False, "enabled": []}}
+    (tmp_path / "b").mkdir()
+    assert "aiter-source" in str(said(tmp_path / "b", [bare, without]).problems)
