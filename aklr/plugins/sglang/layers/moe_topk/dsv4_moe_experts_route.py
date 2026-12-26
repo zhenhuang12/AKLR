@@ -33,6 +33,13 @@ selector declines a call with either (``aiter/provider/fused_moe/selector.py``).
 there would leave the call to aiter alone, so the route takes it whether or not the plugin is
 installed; a call it declines still reaches aiter, and the selector with it.
 
+DeepSeek-V4.1-Flash's target call on one rank (384 routed experts and the shared one, top 6 and
+the shared column, no expert mask) is offered to ``deepseek_v4_moe_experts`` first, whose benchmark
+routes as decode does (rows of a request share their picks, about 150 of the 384 experts at 288
+rows) where ``fused_moe``'s draws uniformly over all of them. Where that op has no kernel for the
+call, the call goes on to ``fused_moe`` as before. The decision reads shapes and flags only, no
+tensor: the call is captured into the VERIFY graph.
+
 Deterministic inference asks for a fixed order of the top-k sums, which this op's is not, so the
 route declines there as the provider's selector and the model's other ops do.
 """
@@ -45,6 +52,7 @@ from contextvars import ContextVar
 from aklr.core.runtime.dispatch import FallbackReason
 from aklr.plugins.aiter.provider.fused_moe.api import fused_moe
 from aklr.plugins.sglang.hook import sglang_route
+from aklr.plugins.sglang.layers.dsv4_moe_experts.api import deepseek_v4_moe_experts
 
 __all__ = ["stand_aside"]
 
@@ -101,6 +109,8 @@ _SHAPES = frozenset({(5120, 385, 7), (5120, 129, 4)})
 # the 384 global ones; the shared expert stays apart.
 _EP_SHAPES = frozenset({(5120, 96, 6)})
 _EP_GLOBAL_EXPERTS = 384
+# The target's rank-local call, which deepseek_v4_moe_experts is offered first.
+_EXPERTS_OP_SHAPE = (5120, 385, 7)
 
 
 def _falls_back(self, runner_input, quant_info, hooks) -> bool:
@@ -153,15 +163,17 @@ def _falls_back(self, runner_input, quant_info, hooks) -> bool:
 
 @sglang_route("sglang.srt.layers.moe.moe_runner.aiter.AiterRunnerCore.run", versions=("0.5.23", "1.0.0"))
 def _aiter_runner_run(self, runner_input, quant_info, running_state, hooks=None):
-    """DeepSeek-V4.1's MoE experts as one ``fused_moe`` op call, rank-local or under expert
-    parallelism, returned as an ``AiterRunnerOutput``; every other call of sglang's aiter runner stays
-    on sglang."""
+    """DeepSeek-V4.1's MoE experts as one op call, rank-local or under expert parallelism, returned as
+    an ``AiterRunnerOutput``: the target's rank-local call by ``deepseek_v4_moe_experts`` where it has a
+    kernel for it, else by ``fused_moe``; every other call of sglang's aiter runner stays on sglang."""
     from sglang.srt.layers.moe.moe_runner.aiter import AiterRunnerOutput
 
     if _aside.get() or _deterministic():
         return FallbackReason.OUT_OF_CONTRACT
     if _falls_back(self, runner_input, quant_info, hooks):
         return FallbackReason.OUT_OF_CONTRACT
+    if (served := _experts_op(runner_input, quant_info)) is not None:
+        return AiterRunnerOutput(hidden_states=served)
     arguments = {
         "hidden_states": runner_input.hidden_states,
         "w1": quant_info.w13_weight,
@@ -187,3 +199,31 @@ def _aiter_runner_run(self, runner_input, quant_info, running_state, hooks=None)
     if isinstance(out, FallbackReason):
         return out
     return AiterRunnerOutput(hidden_states=out)
+
+
+def _experts_op(runner_input, quant_info):
+    """``deepseek_v4_moe_experts``' output for the target's rank-local call where a kernel of it serves the
+    call, else None: the call then goes on to fused_moe."""
+    hidden, w1, topk_ids = runner_input.hidden_states, quant_info.w13_weight, runner_input.topk_ids
+    if (
+        quant_info.expert_mask is not None
+        or quant_info.doweight_stage1
+        or (hidden.shape[-1], w1.shape[0], topk_ids.shape[-1]) != _EXPERTS_OP_SHAPE
+    ):
+        return None
+    arguments = {
+        "hidden_states": hidden,
+        "w1": w1,
+        "w2": quant_info.w2_weight,
+        "topk_weights": runner_input.topk_weights,
+        "topk_ids": topk_ids,
+        "w1_scale": quant_info.w13_scale,
+        "w2_scale": quant_info.w2_scale,
+        "swiglu_limit": quant_info.swiglu_limit,
+    }
+    if deepseek_v4_moe_experts.fallback_reason(**arguments) is not None:
+        return None
+    # first, so that no failure below leaves it registered for aiter's next call
+    _drop_presort()
+    out = deepseek_v4_moe_experts(**arguments)
+    return None if isinstance(out, FallbackReason) else out
