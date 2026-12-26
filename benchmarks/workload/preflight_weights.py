@@ -16,6 +16,29 @@ REVISION = re.compile(r"\w[\w.-]*")
 WEIGHT_SUFFIXES = (".safetensors", ".bin", ".gguf", ".pt")
 SHARD = re.compile(r"(.*)-(\d{5})-of-(\d{5})(\.safetensors|\.bin|\.gguf|\.pt)$")
 CARD_BYTES = 1 << 16
+# how a license identifier is written, and the words that stand where none is named
+LICENSE_ID = re.compile(r"(?=[0-9._+-]*[A-Za-z])[A-Za-z0-9][A-Za-z0-9._+-]*")
+NOT_A_LICENSE = {
+    "other",
+    "unknown",
+    "none",
+    "null",
+    "n-a",
+    "na",
+    "tbd",
+    "todo",
+    "pending",
+    "undefined",
+    "unspecified",
+    "unlicensed",
+    "true",
+    "false",
+    "yes",
+    "no",
+}
+# a top-level line of a model card's front matter, and a value that ends on its line
+KEY_LINE = re.compile(r"([A-Za-z_][\w.-]*)[ \t]*:(?:[ \t]+(.*))?$")
+ENDED = re.compile(r"""("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|\[.*\]|\{.*\})([ \t]+#.*)?""")
 HEADER_BYTES = 100 << 20  # a safetensors header is at most this
 # what reading a file that is not what it should be can raise: whatever it is, the file is not verified
 UNREADABLE = (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError)
@@ -158,19 +181,74 @@ def missing_files(path: Path) -> list[str]:
     return lacking
 
 
+def comment_free(text: str) -> str:
+    return re.sub(r"(^|[ \t])#.*$", "", text).strip()
+
+
+def scalar(text: str) -> str | None:
+    """The string a one-line YAML scalar is; None for any other form."""
+    if quoted := re.fullmatch(r"""(["'])(.*?)\1([ \t]+#.*)?""", text):
+        return None if quoted[1] in quoted[2] or "\\" in quoted[2] else quoted[2].strip()
+    text = comment_free(text)
+    return None if text.startswith(tuple("\"'[]{}&*!|>%@`")) else text
+
+
+def strings_of(value: str, below: list[str]) -> list[str] | None:
+    """The strings a key holds as a scalar, a flow list or a block list; None for any other form. `value` is what
+    stands beside the key, `below` the lines up to the next key."""
+    below = [line for line in below if comment_free(line)]
+    if not comment_free(value):
+        items = [re.fullmatch(r"([ \t]*)-(?:[ \t]+(.*))?", line) for line in below]
+        if not all(items) or len({item[1] for item in items}) > 1:
+            return None
+        said = [scalar((item[2] or "").strip()) for item in items]
+    elif below:  # the value goes on over more lines
+        return None
+    elif flow := re.fullmatch(r"\[(.*)\]([ \t]+#.*)?", value):
+        said = [scalar(item.strip()) for item in flow[1].split(",")]
+    else:
+        said = [scalar(value)]
+    return None if None in said else said
+
+
 def model_card(path: Path) -> dict | None:
-    """{"license", "gated": [keys]} from the front matter of a snapshot's README.md; None without one."""
+    """{"license", "gated": [keys]} from the front matter of a snapshot's README.md; None without one. "license" is
+    None unless the front matter is closed, `license` and `license_name` are written in a form read here and each once
+    or alike, and one of their names is a license identifier."""
     card = path / "README.md"
     if not card.is_file():
         return None
-    with card.open(errors="replace") as file:
-        text = file.read(CARD_BYTES)
-    if not text.startswith("---"):
+    with card.open(encoding="utf-8-sig", errors="replace") as file:
+        lines = file.read(CARD_BYTES).split("\n")
+    if lines[0].rstrip() != "---":
         return None
-    head = text[3:].split("\n---", 1)[0]
-    keys = dict(re.findall(r"(?m)^([A-Za-z_][\w-]*):[ \t]*(.*?)[ \t]*$", head))
-    license_name = (keys.get("license_name") or keys.get("license") or "").strip("\"'")
-    return {"license": license_name or None, "gated": sorted(k for k in keys if k.startswith("extra_gated_"))}
+    end = next((at for at, line in enumerate(lines[1:], 1) if line.rstrip() == "---"), None)
+    readable, entries = end is not None, []  # entries: (key, the value beside it, the lines below)
+    for line in lines[1:end]:
+        if found := KEY_LINE.match(line):
+            value = (found[2] or "").strip()
+            readable = readable and not (value.startswith(tuple("\"'[{")) and not ENDED.fullmatch(value))
+            entries.append((found[1], value, []))
+        elif entries and line.startswith((" ", "\t", "-")):
+            entries[-1][2].append(line)
+        elif comment_free(line):
+            readable = False
+    said: dict = {}
+    for key, value, below in entries:
+        if key in ("license", "license_name"):
+            now = strings_of(value, below)
+            readable = readable and now is not None and said.get(key, now) == now
+            said[key] = now
+    names: list = []
+    if readable:
+        for key in ("license_name", "license"):
+            names = names or [
+                name
+                for name in said.get(key, [])
+                if LICENSE_ID.fullmatch(name) and name.lower() not in NOT_A_LICENSE
+            ]
+    gated = sorted({key for key, _, _ in entries if key.startswith("extra_gated_")})
+    return {"license": ", ".join(names) or None, "gated": gated}
 
 
 def look(weight: dict, hub: Path | None, accepted: set) -> dict:
@@ -208,16 +286,25 @@ def look(weight: dict, hub: Path | None, accepted: set) -> dict:
     if not local and not revision:
         said += ", no pinned revision: this is what the server takes now"
     said += f", license {card['license']}" if card["license"] else ", the cache names no license"
-    if card["gated"] and repo not in accepted:
-        gated = f"its model card gates access ({', '.join(card['gated'])})"
-        return entry | {"status": "restricted", "why": f"{said}; {gated} and the request does not accept it"}
+    if repo not in accepted:
+        if card["gated"]:
+            gated = f"its model card gates access ({', '.join(card['gated'])})"
+            return entry | {
+                "status": "restricted",
+                "why": f"{said}; {gated} and the request does not accept it",
+            }
+        if not card["license"]:
+            unknown = "the license is not verified and the request does not accept it"
+            return entry | {"status": "restricted", "why": f"{said}; {unknown}"}
     return entry | {"status": "present", "why": said}
 
 
 def judge(wanted: list[dict], hub: Path | None, accepted=()) -> dict:
     """{"status", "repos", "checked"}. The status: "missing" or "restricted" (stop), "deferred" (look again where the cache
     is), "not_named" (the request names no model, whatever else was found) or "present"."""
-    repos = [look(weight, hub, set(accepted)) for weight in wanted]
+    # only a list of names accepts anything: a string would be matched letter by letter
+    listed = accepted if isinstance(accepted, (list, tuple, set, frozenset)) else ()
+    repos = [look(weight, hub, {name for name in listed if isinstance(name, str)}) for weight in wanted]
     status = next(
         (s for s in ("missing", "restricted", "deferred") if any(r["status"] == s for r in repos)), None
     )

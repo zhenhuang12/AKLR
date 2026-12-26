@@ -460,13 +460,16 @@ def shards(snapshot, names=("a", "b"), total=None, **damaged):
         damaged.get(name, safetensors)(snapshot / file)
 
 
-def cached(tmp_path, repo="org/model", revision="1" * 40, card=None):
+CARD = "---\nlicense: apache-2.0\n---\n"
+
+
+def cached(tmp_path, repo="org/model", revision="1" * 40, card=CARD):
     """A complete snapshot in a made-up hub cache."""
     root = tmp_path / "hub" / ("models--" + repo.replace("/", "--"))
     snapshot = root / "snapshots" / revision
     put(snapshot, "config.json", "{}")
     safetensors(snapshot / "model.safetensors")
-    if card:
+    if card is not None:
         put(snapshot, "README.md", card)
     put(root, "refs/main", revision)
     return snapshot
@@ -848,3 +851,121 @@ def test_a_packaging_copy_beside_the_source_is_not_read(request_of, tmp_path):
     build_leftovers(tmp_path / "aiter")
     doc = preflight.evaluate(request)
     assert doc["paths"][0]["fix"]["code"] == "upstream", doc["paths"][0]
+
+
+def front(body):
+    return f"---\n{body}\n---\n"
+
+
+# front matter that names no license, however it is written
+NOT_VERIFIED = {
+    "no model card": None,
+    "no front matter": "# A model\nlicense: mit\n",
+    "front matter never closed": "---\nlanguage: en\n\n# A model\nlicense: mit\n",
+    "a heading that only starts like front matter": "----\nlicense: mit\n----\n",
+    **{
+        name: front(body)
+        for name, body in {
+            "no license field": "language: en",
+            "empty field": "license:\nlanguage: en",
+            "comment only": "license: # pending",
+            "unknown with a comment": "license: unknown # not known",
+            "blank in quotes": 'license: "  "',
+            "null": "license: null",
+            "tilde": "license: ~",
+            "pending": "license: Pending",
+            "n/a": "license: N/A",
+            "a number": "license: 2",
+            "a sentence": "license: see the file LICENSE",
+            "other, not named": "license: other\nlicense_link: LICENSE",
+            "other, named unknown": "license: other\nlicense_name: unknown",
+            "other, name empty": "license: other\nlicense_name:",
+            "empty list": "license: []",
+            "inline list of placeholders": "license: [other, unknown]",
+            "block list of placeholders": "license:\n  - unknown\n  - other",
+            "block text": "license: |\n  mit",
+            "folded text": "license: >-\n  mit",
+            "mapping": "license: {name: mit}",
+            "block mapping": "license:\n  name: mit",
+            "anchor": "license: &a mit",
+            "tag": "license: !!str mit",
+            "nested list": "license:\n- - mit",
+            "list open over lines": "license: [mit,\n  apache-2.0]",
+            "value over two lines": "license: mit\n  with more terms",
+            "two different entries": "license: apache-2.0\nlicense: mit",
+            "under another mapping": "base:\n  license: mit",
+            "no space after the colon": "license:mit",
+            "quote open over lines": 'title: "a model\nlicense: mit\nauthor: b"',
+            "a line that is no yaml key": "license: mit\nnot a key",
+        }.items()
+    },
+}
+
+
+@pytest.mark.parametrize("card", NOT_VERIFIED.values(), ids=NOT_VERIFIED.keys())
+def test_weights_whose_license_is_not_verified_are_not_taken_until_accepted(
+    tmp_path, request_of, capsys, card
+):
+    cached(tmp_path, card=card)
+    doc = with_weights(tmp_path, request_of)
+    assert doc["verdict"] == "blocked" and doc["weights"]["status"] == "restricted", doc["weights"]
+    assert "org/model" in doc["why"] and "license is not verified" in doc["why"], doc["why"]
+    assert "accept_license" in [fix["code"] for fix in doc["fixes"]]
+    request = request_of(weights={"repo": "org/model"}, hub=str(tmp_path / "hub"))
+    assert command(tmp_path, request, "weights") != 0
+    assert "org/model: " in (said := capsys.readouterr().out) and "license is not verified" in said, said
+    accepted = with_weights(tmp_path, request_of, accepted_licenses=["org/model"])
+    assert accepted["verdict"] == "pass" and accepted["weights"]["repos"][0]["license"] is None, accepted[
+        "why"
+    ]
+    assert command(tmp_path, request | {"accepted_licenses": ["org/model"]}, "weights") == 0
+
+
+VERIFIED = {
+    "named": (front("license: mit"), "mit"),
+    "quoted with a comment": (front('license: "apache-2.0"  # as upstream'), "apache-2.0"),
+    "plain with a comment": (front("license: mit  # as upstream"), "mit"),
+    "other, named": (front("license: other\nlicense_name: vendor-terms"), "vendor-terms"),
+    "block list": (front("license:\n- apache-2.0\n- mit"), "apache-2.0, mit"),
+    "inline list": (front("license: [mit, 'apache-2.0']"), "mit, apache-2.0"),
+    "list with a placeholder": (front("license:\n - other\n - mit"), "mit"),
+    "same entry twice": (front("license: mit\nlicense: mit"), "mit"),
+    "beside nested fields": (front("model-index:\n- name: a\n  license: unknown\nlicense: mit"), "mit"),
+    "byte order mark and CRLF": ("\ufeff" + front("license: mit").replace("\n", "\r\n"), "mit"),
+}
+
+
+@pytest.mark.parametrize("card, name", VERIFIED.values(), ids=VERIFIED.keys())
+def test_a_license_the_model_card_names_is_enough(tmp_path, request_of, card, name):
+    cached(tmp_path, card=card)
+    doc = with_weights(tmp_path, request_of)
+    assert doc["verdict"] == "pass" and doc["weights"]["repos"][0]["license"] == name, doc["why"]
+
+
+@pytest.mark.parametrize(
+    "repo, accepted", [("org/model", "org/model"), ("org/model", "org/model-large"), ("o", "org/model")]
+)
+def test_accepted_licenses_that_is_no_list_accepts_nothing(tmp_path, request_of, repo, accepted):
+    cached(tmp_path, repo, card=None)
+    doc = with_weights(tmp_path, request_of, {"repo": repo}, accepted_licenses=accepted)
+    assert doc["verdict"] == "blocked" and doc["weights"]["status"] == "restricted", doc["weights"]
+
+
+def test_a_gate_is_still_a_gate_when_the_front_matter_is_never_closed(tmp_path, request_of):
+    cached(tmp_path, card="---\nlicense: mit\nextra_gated_prompt: agree\n")
+    doc = with_weights(tmp_path, request_of)
+    assert doc["verdict"] == "blocked" and "gates access" in doc["why"], doc["why"]
+
+
+def test_a_draft_model_needs_a_license_too(tmp_path, request_of):
+    cached(tmp_path)
+    cached(tmp_path, "org/draft", "3" * 40, card=front("license: [unknown]"))
+    config = json.dumps({"method": "eagle3", "model": "org/draft", "revision": "3" * 40})
+    (tmp_path / "recipe.json").write_text(json.dumps(recipe("--speculative-config", config)))
+    doc = with_weights(tmp_path, request_of)
+    assert doc["verdict"] == "blocked" and "org/draft" in doc["why"], doc["why"]
+    assert [(w["role"], w["status"]) for w in doc["weights"]["repos"]] == [
+        ("model", "present"),
+        ("draft", "restricted"),
+    ]
+    assert with_weights(tmp_path, request_of, accepted_licenses=["org/draft"])["verdict"] == "pass"

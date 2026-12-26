@@ -19,8 +19,8 @@ from AKLR_DISABLE), and optionally inventory (what each image digest holds; defa
 ({"aiter": dir, "aiter_image": dir}; default: the public repository at the commit), jit ({"dir": a warm
 AITER_JIT_DIR}), paths ([{"op": name} or {"function": dotted}]; default: every AITER op AKLR serves and the
 framework plugin's routes), weights ({"repo", "revision"} or a list: the model the server loads; the recipe's draft
-models are added), hub (the HF hub cache, when it is visible here) and accepted_licenses (repositories whose gated
-model card has been accepted), gpus.
+models are added), hub (the HF hub cache, when it is visible here) and accepted_licenses (repositories whose terms have
+been accepted: gated ones, and ones whose cache names no license), gpus.
 
 The document's `verified` says which of the image, AITER, plugin and server parameters were verified. Any one that
 was not blocks, as do weights that are not there or not accepted; "partial" is only about paths AKLR cannot take.
@@ -430,8 +430,9 @@ def fix(code: str, framework: str, stack: dict, setting: str | None = None) -> d
         "the recipe's launch command and environment",
         "fetch_weights": "put the weights at that revision in the hub cache (this check downloads nothing), then "
         "check again",
-        "accept_license": "the model card gates access: name the repository in accepted_licenses once its terms have "
-        "been accepted",
+        "accept_license": "the license is not verified, or the model card gates access: give the snapshot the model "
+        "card that names the license, or have the owner of the machine accept the terms and name the repository in "
+        "accepted_licenses",
     }[code]
     return {"code": code, "text": text}
 

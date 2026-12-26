@@ -117,8 +117,18 @@ request gives it, has to be HEAD. The check's own request and document may lie i
 `sources` in the request, AITER is fetched from its public repository at the commit. A kept `AITER_JIT_DIR` named by
 the request is judged by `jit_cache.py` beside the check, and blocks where that file is missing.
 
-Weights are never downloaded. `weights.status` is `present`, `missing`, `restricted` (a gated model card that
-`accepted_licenses` does not name), `deferred` (the cache is not visible here) or `not_named`. The last two do not
-block the check, only warn: run the `weights` command on the machine before the server starts, and stop on any exit
-but 0. `present` means that the files, their sizes and the safetensors headers agree; no tensor data is read or
+Weights are never downloaded. `weights.status` is `present`, `missing`, `restricted`, `deferred` (the cache is not
+visible here) or `not_named`. `deferred` and `not_named` do not block the check, they only warn: run the `weights`
+command on the machine before the server starts, and stop on any exit but 0.
+
+A repository, draft models included, is `restricted` when `accepted_licenses`, a list of repository names, does not
+name it and either its model card gates access or no license is verified. A license is verified only when `README.md`
+opens with closed front matter whose top-level `license_name` or `license` holds an identifier: a letter or digit
+first, then letters, digits, `.`, `_`, `+`, `-`, with at least one letter, and none of `other`, `unknown`, `none`,
+`null`, `na`, `n-a`, `tbd`, `todo`, `pending`, `undefined`, `unspecified`, `unlicensed`, `true`, `false`, `yes`,
+`no`, in any case. The value may be one scalar, an inline list or a block list, quoted or with a trailing comment; one
+identifier in a list is enough. Any other form, such as block text, a mapping, an anchor, a value over several lines,
+or two different entries of one key, is not verified.
+
+`present` means that the files, their sizes and the safetensors headers agree; no tensor data is read or
 hashed.
