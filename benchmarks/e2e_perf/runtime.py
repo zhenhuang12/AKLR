@@ -236,7 +236,7 @@ def prepare_host(plan: dict, hub: Path | None, work: Path, run: dict) -> dict:
         raise RuntimeError("--hub or HF_HUB_CACHE must name the HF hub cache")
     execution, image_env = execution_identity(plan)
     hardware = observed_hardware()
-    validate_hardware(hardware, plan["hardware"])
+    validate_hardware(hardware, plan["hardware"] | {"recipe_gpus": plan["recipe"]["gpus"]})
     model_path = snapshot(plan["weights"], Path(hub))
     run["weights"] = {**plan["weights"], "revision": model_path.name}
     # The servers inherit it: a draft model named without a revision resolves offline through the view.

@@ -271,7 +271,7 @@ GSM8K's task and chat-completions patch (`infx/evals`) come from the InferenceX 
 | `display_name` / `family` | Name shown in reports; model series, whose recipes live in `recipes/<family>/` |
 | `weights.repo` | Hugging Face repository |
 | `concurrency` | GSM8K concurrency, a positive integer |
-| `targets.<target-id>.hardware` | `gpu_name_pattern`, `gpu_arch`, `gpu_count`: every visible GPU must match, and the count must equal `gpu_count` |
+| `targets.<target-id>.hardware` | `gpu_name_pattern`, `gpu_arch`, `gpu_count`: every visible GPU must match. The host has `gpu_count`; a job may hold fewer, down to the recipe's `gpus` |
 | `targets.<target-id>.frameworks` | List of `sglang` and/or `vllm`; each is one group with its own recipe |
 
 ### 4.2 Recipes

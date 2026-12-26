@@ -95,11 +95,15 @@ GPU_IDLE_TIMEOUT_S = 300
 GPU_IDLE_POLL_S = 5
 
 
-def vram_used_percent() -> dict[int, int]:
-    """Whole-percent VRAM use of every GPU amd-smi lists, as rocm-smi's VRAM% reports it."""
+DEV_DRI = Path("/dev/dri")
+PCI_DEVICES = Path("/sys/bus/pci/devices")
+
+
+def amd_smi(*arguments: str):
+    """What amd-smi answers in JSON."""
     try:
         done = subprocess.run(
-            [shutil.which("amd-smi") or "/opt/rocm/bin/amd-smi", "metric", "--mem-usage", "--json"],
+            [shutil.which("amd-smi") or "/opt/rocm/bin/amd-smi", *arguments, "--json"],
             capture_output=True,
             text=True,
             timeout=60,
@@ -113,21 +117,50 @@ def vram_used_percent() -> dict[int, int]:
     starts = [index for index in (text.find("["), text.find("{")) if index >= 0]
     try:
         data = json.loads(text[min(starts) :]) if starts else None
-        gpus = data.get("gpu_data") if isinstance(data, dict) else data
+    except ValueError as error:
+        raise CleanupError(f"amd-smi's answer is unreadable: {type(error).__name__}: {error}") from error
+    return data.get("gpu_data") if isinstance(data, dict) else data
+
+
+def job_gpus() -> set[int]:
+    """amd-smi's indexes of the GPUs this job can open. A pod that holds a part of a host's GPUs is still shown all of
+    them; only its own have their render node in /dev/dri. A GPU whose render node cannot be told counts as the job's,
+    so that none is taken for idle that may not be."""
+    mine = set()
+    try:
+        for gpu in amd_smi("list"):
+            nodes = [node.name for node in (PCI_DEVICES / gpu["bdf"] / "drm").glob("renderD*")]
+            if not nodes or any((DEV_DRI / node).exists() for node in nodes):
+                mine.add(int(gpu["gpu"]))
+    except (ValueError, KeyError, TypeError) as error:
+        raise CleanupError(f"amd-smi's GPU list is unreadable: {type(error).__name__}: {error}") from error
+    if not mine:
+        raise CleanupError("none of the GPUs that amd-smi lists has its render node in /dev/dri")
+    return mine
+
+
+def vram_used_percent() -> dict[int, int]:
+    """Whole-percent VRAM use of every GPU of the job, as rocm-smi's VRAM% reports it."""
+    mine = job_gpus()
+    try:
         usage = {}
-        for gpu in gpus:
+        for gpu in amd_smi("metric", "--mem-usage"):
+            if int(gpu["gpu"]) not in mine:
+                continue
             memory = gpu["mem_usage"]
             used, total = float(memory["used_vram"]["value"]), float(memory["total_vram"]["value"])
             usage[int(gpu["gpu"])] = int(used * 100 // total)
     except (ValueError, KeyError, TypeError, ZeroDivisionError) as error:
         raise CleanupError(f"amd-smi memory usage is unreadable: {type(error).__name__}: {error}") from error
-    if not usage:
-        raise CleanupError("amd-smi listed no GPUs")
+    if set(usage) != mine:
+        raise CleanupError(
+            f"amd-smi reported the memory of GPUs {sorted(usage)}, not of the job's {sorted(mine)}"
+        )
     return usage
 
 
 def wait_gpus_idle(timeout_s: float = GPU_IDLE_TIMEOUT_S, poll_s: float = GPU_IDLE_POLL_S) -> float:
-    """Wait until every GPU's VRAM use reads 0%; servers such as HiCache free memory late."""
+    """Wait until the VRAM use of every GPU of the job reads 0%; servers such as HiCache free memory late."""
     began = time.monotonic()
     while True:
         busy = {gpu: percent for gpu, percent in sorted(vram_used_percent().items()) if percent}
