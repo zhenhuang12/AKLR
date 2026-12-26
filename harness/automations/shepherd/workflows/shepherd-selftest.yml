@@ -1,0 +1,81 @@
+name: shepherd-selftest
+# Disabled unless the repository sets SHEPHERD_REHEARSAL_USER_ID to a trusted numeric user ID.
+
+# The configured user writes /shepherd-selftest as the first line of a new issue or of a comment on an issue. It runs Shepherd's
+# own tests of the inference rounds on a GitHub-hosted machine: no model, no GPU, no secret. shepherd-events.yml does
+# not react to it, because that one asks for "/shepherd " with a space.
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: shepherd-selftest-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      vars.SHEPHERD_REHEARSAL_USER_ID != '' &&
+      vars.SHEPHERD_REHEARSAL_USER_ID == format('{0}', github.event.sender.id) &&
+      github.event.sender.type == 'User' &&
+      github.run_attempt == 1 &&
+      !github.event.issue.pull_request &&
+      ((github.event_name == 'issues' && startsWith(github.event.issue.body, '/shepherd-selftest')) ||
+       (github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/shepherd-selftest')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      accepted: ${{ steps.command.outputs.accepted }}
+    steps:
+      # The text is only compared, inside jq. It never becomes part of a command, an output or the reply.
+      - id: command
+        run: |
+          accepted=$(jq -r '(if has("comment") then .comment.body else .issue.body end) // ""
+            | split("\n")[0] | rtrimstr("\r") | . == "/shepherd-selftest"' "$GITHUB_EVENT_PATH")
+          [[ $accepted == true ]] || accepted=false
+          echo "accepted=$accepted" >> "$GITHUB_OUTPUT"
+      - if: steps.command.outputs.accepted == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - if: steps.command.outputs.accepted == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: steps.command.outputs.accepted == 'true'
+        run: python -m pip install --quiet pytest==9.0.3 pyyaml==6.0.3
+      - if: steps.command.outputs.accepted == 'true'
+        run: python -m pytest -v harness/tests/shepherd/test_inference_rounds.py
+
+  reply:
+    needs: test
+    if: ${{ always() && github.run_attempt == 1 && needs.test.outputs.accepted == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+          RESULT: ${{ needs.test.result }}
+        run: |
+          case $RESULT in
+            success) said="passed" ;;
+            failure) said="FAILED" ;;
+            *) said="did not finish" ;;
+          esac
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "Shepherd self-test $said. See $run
+          It ran harness/tests/shepherd/test_inference_rounds.py on a GitHub-hosted machine, without a model or a GPU. It says nothing about real serving."
