@@ -16,7 +16,12 @@ export PS_PROCESS_RECORD_DIR=<capture>/processes
 `sitecustomize.py` on the path, if there is one. A process that has loaded AKLR or AITER writes `process.<pid>.json`
 (schema `aklr-server-process/1`), again when what it says changes, and at exit.
 
-It wraps nothing and watches no call: a thread looks at what is loaded every two seconds. Its cost has not been
-measured; do not mount it in the server whose speed is reported as the baseline. Of the environment it writes only
+A background thread checks loaded modules every two seconds without wrapping calls. In one single-GPU SGLang
+comparison at concurrency 48, total throughput was 26,043 tok/s without process recording and 25,894 tok/s with
+it enabled, a 0.6% decrease. Each run completed 480 requests. With one run per configuration, we could not
+estimate run-to-run variation. This comparison does not measure the route probe. Keep process recording off
+when measuring the baseline.
+
+Of the environment, it records only
 `AKLR_AITER_PLUGIN`, `AKLR_SGLANG_PLUGIN`, `AKLR_VLLM_PLUGIN`, `AKLR_DISABLE` and `AITER_PLUGINS`, and nothing of the
 command line. The file paths are those of the server's machine.
