@@ -1,0 +1,153 @@
+{
+ "questions": [
+  {
+   "id": "Q1",
+   "verdict": "route_missing",
+   "covers": [
+    "h01"
+   ],
+   "share": 0.6,
+   "after_wiring": "needs_points",
+   "dispatch": {
+    "to": "suggest",
+    "holds": [],
+    "said": []
+   },
+   "reached": {
+    "h01": 0.5
+   },
+   "originals": [
+    {
+     "id": "g1:Q1",
+     "verdict": "route_missing",
+     "covers": [
+      "h01"
+     ],
+     "why": "The same product as in decode, with 8192 rows.",
+     "call_site": {
+      "file": "sglang/srt/models/example.py",
+      "line": 210,
+      "function": "ExampleAttention.project_queries"
+     },
+     "after_wiring": "needs_points",
+     "args": [
+      {
+       "name": "x",
+       "shape": [
+        8192,
+        5120
+       ],
+       "dtype": "bfloat16"
+      },
+      {
+       "name": "weight",
+       "shape": [
+        1536,
+        5120
+       ],
+       "dtype": "bfloat16"
+      }
+     ],
+     "takeover": {
+      "contract": "gemm@1.0",
+      "params": {
+       "a": "x",
+       "b": "weight",
+       "trans_b": true
+      },
+      "change": "Add a route on the function that projects the queries."
+     },
+     "not_served_because": {
+      "says": "No route hangs on this function or on one that calls it.",
+      "file": "sglang/srt/models/example.py",
+      "line": 210
+     },
+     "cost": "One route and one point.",
+     "risk": "The weight is shared with the draft model.",
+     "plugin_rule": "ok",
+     "plugin_rule_basis": "The framework function reshapes, multiplies and splits the heads."
+    }
+   ],
+   "review": {
+    "stands": true,
+    "reason": "The arguments bind as written.",
+    "by": "r1"
+   }
+  },
+  {
+   "id": "Q2",
+   "verdict": "route_missing",
+   "covers": [
+    "h02"
+   ],
+   "share": 0.3,
+   "after_wiring": "ready",
+   "dispatch": {
+    "to": "suggest",
+    "holds": [],
+    "said": []
+   },
+   "reached": {
+    "h02": 1.0
+   },
+   "originals": [
+    {
+     "id": "g1:Q2",
+     "verdict": "route_missing",
+     "covers": [
+      "h02"
+     ],
+     "why": "The contract takes the call and has a measured point for 8192 rows.",
+     "call_site": {
+      "file": "sglang/srt/models/example.py",
+      "line": 318,
+      "function": "ExampleMoE.select_experts"
+     },
+     "after_wiring": "ready",
+     "args": [
+      {
+       "name": "scores",
+       "shape": [
+        8192,
+        256
+       ],
+       "dtype": "float32"
+      },
+      {
+       "name": "bias",
+       "shape": [
+        256
+       ],
+       "dtype": "float32"
+      }
+     ],
+     "takeover": {
+      "contract": "example_exact_topk@1.0",
+      "params": {
+       "scores": "scores",
+       "bias": "bias",
+       "topk": 8
+      },
+      "change": "Hang the decode route on prefill too."
+     },
+     "not_served_because": {
+      "says": "The route is registered for decode only.",
+      "file": "aklr/plugins/sglang/example/routes.py",
+      "line": 52
+     },
+     "cost": "One registration.",
+     "risk": "None known.",
+     "plugin_rule": "ok",
+     "plugin_rule_basis": "The framework function computes the bias, the groups and the selection."
+    }
+   ],
+   "review": {
+    "stands": true,
+    "reason": "Read in the tree.",
+    "by": "r1"
+   }
+  }
+ ],
+ "conflicts": [],
+ "near": []
+}

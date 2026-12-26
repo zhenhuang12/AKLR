@@ -1,0 +1,46 @@
+{
+ "step_from": "baseline",
+ "step_us_baseline": 12000.0,
+ "step_us_median": 12960.0,
+ "launch_floor_us": 4.0,
+ "request": {
+  "phase_fraction": 0.9
+ },
+ "items": {
+  "h01": {
+   "us_per_step": 960.0,
+   "one_launch_us_median": 16.0,
+   "off_critical_path": 0.0
+  },
+  "h02": {
+   "us_per_step": 540.0,
+   "one_launch_us_median": 9.0,
+   "off_critical_path": 0.0
+  },
+  "h03": {
+   "us_per_step": 300.0,
+   "one_launch_us_median": 5.0,
+   "off_critical_path": 0.0
+  },
+  "h04": {
+   "us_per_step": 8.4,
+   "one_launch_us_median": 4.2,
+   "off_critical_path": 0.0
+  },
+  "h05": {
+   "us_per_step": 4100.0,
+   "one_launch_us_median": 68.0,
+   "off_critical_path": 0.0
+  },
+  "h06": {
+   "us_per_step": 240.0,
+   "one_launch_us_median": 6.0,
+   "off_critical_path": 0.0
+  },
+  "h07": {
+   "us_per_step": 180.0,
+   "one_launch_us_median": 6.0,
+   "off_critical_path": 0.0
+  }
+ }
+}

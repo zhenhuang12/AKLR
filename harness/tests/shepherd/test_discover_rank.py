@@ -1,0 +1,453 @@
+"""What must never be handed out, what comes first, and that nothing an agent wrote can act on GitHub."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+RANK = Path(__file__).resolve().parents[2] / "automations/shepherd/scripts/discover/campaign/rank"
+sys.path.insert(0, str(RANK))
+import error_bounds  # noqa: E402
+import overview  # noqa: E402
+import rank  # noqa: E402
+
+SITE = {"file": "sglang/srt/m.py", "line": 7, "function": "M.forward"}
+
+
+def question(name, covers, share=0.01, ready="ready", review=True, **more):
+    one = {
+        "id": f"g1:{name}",
+        "verdict": "route_missing",
+        "covers": covers,
+        "call_site": SITE,
+        "args": [{"name": "x", "shape": [240, 5120], "dtype": "bfloat16"}],
+        "takeover": {"contract": "gemm@1.0", "params": {"a": "x"}, "change": "attach a route"},
+        "after_wiring": ready,
+        "why": "it is a gemm",
+        "cost": "one route",
+        "risk": "none known",
+        "not_served_because": {"says": "no route hangs here", "file": "sglang/srt/m.py", "line": 7},
+        "plugin_rule": "ok",
+        "plugin_rule_basis": "it calls no aiter",
+    } | more.pop("one", {})
+    out = {"id": name, "verdict": "route_missing", "covers": covers, "share": share, "after_wiring": ready}
+    out |= {"dispatch": {"to": "suggest", "holds": [], "said": []}, "originals": [one]}
+    return out | {"review": {"stands": review, "reason": "read the source", "by": "r1"}} | more
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    # the lists are looked at apart from the accuracy: no contract here allows an error unless a test says so
+    monkeypatch.setattr(rank, "bounds_of", lambda pack: world_bounds)
+    world_bounds = {"gemm@1.0": []}
+    pack = tmp_path / "pack"
+    (pack / "items").mkdir(parents=True)
+    frames = [
+        {
+            "rel": "aiter/ops/gemm.py",
+            "file": "/x/aiter/ops/gemm.py",
+            "line": 3,
+            "function": "mm",
+            "package": "aiter",
+        },
+        {"rel": SITE["file"], "file": "/x/m.py", "line": 7, "function": "M.forward", "package": "sglang"},
+        {"rel": "torch/nn/module.py", "file": "/t", "line": 1, "function": "call", "package": "torch"},
+        {"rel": "sglang/srt/run.py", "file": "/x/run.py", "line": 9, "function": "step", "package": "sglang"},
+    ]
+    # of a 1000 us step with a 4 us floor: 4 x 5 us gains 0.4 %, 1 x 40 us gains 3.6 %, 5 us alone 0.1 %, 4 us none
+    times = {"h1": (20.0, 5.0), "h2": (40.0, 40.0), "h3": (4.0, 4.0), "h4": (4.9, 4.9), "h5": (6.0, 6.0)}
+    for i in times:
+        (pack / "items" / f"{i}.json").write_text(json.dumps({"id": i, "stacks": [{"frames": frames}]}))
+    items = {i: {"us_per_step": a, "one_launch_us_median": b} for i, (a, b) in times.items()}
+    (pack / "time.json").write_text(
+        json.dumps({"step_us_median": 1000.0, "launch_floor_us": 4.0, "items": items})
+    )
+
+    def run(*questions, about=None, accuracy=None, **more):
+        merged = tmp_path / "merged.json"
+        merged.write_text(json.dumps({"questions": list(questions), "conflicts": [], "near": []} | more))
+        out = tmp_path / f"out{len(list(tmp_path.glob('out*')))}"
+        said = tmp_path / "about.json"
+        said.write_text(json.dumps(about or {}))
+        command = ["--pack", str(pack), "--merged", str(merged), "--out", str(out), "--about", str(said)]
+        assert rank.main(command + (["--accuracy", accuracy] if accuracy else [])) == 0
+        return json.loads((out / "ranked.json").read_text()), (out / "report.md").read_text()
+
+    run.pack, run.bounds = pack, world_bounds
+    return run
+
+
+def ids(got, which):
+    return [q["id"] for q in got[which]]
+
+
+def test_the_bound_leaves_out_the_launch_floor(world):
+    got, _ = world(question("Q1", ["h1"]), question("Q2", ["h2"], ready="needs_points"))
+    assert got["reuse"][0]["gain_bound_of_step"] == pytest.approx(0.02 * (1 - 4 / 5))
+    assert got["kernel"][0]["gain_bound_of_step"] == pytest.approx(0.04 * (1 - 4 / 40))
+
+
+def test_what_cannot_gain_a_thousandth_of_the_step_is_low_and_items_of_one_question_add_up(world):
+    got, _ = world(question("Q3", ["h3"]), question("Q4", ["h4"]), question("Q5", ["h5", "h4"]))
+    assert ids(got, "low") == ["Q4", "Q3"] and ids(got, "reuse") == ["Q5"]
+
+
+@pytest.mark.parametrize(
+    "more, hold",
+    [
+        ({"review": None}, "not_confirmed"),
+        ({"review": False}, "not_confirmed"),
+        ({"dispatch": {"to": "hold", "holds": ["replaces_aiter"], "said": []}}, "replaces_aiter"),
+        ({"dispatch": {"to": "hold", "holds": ["numeric_difference"], "said": []}}, "numeric_difference"),
+        ({"dispatch": None}, "rule_unread"),
+    ],
+)
+def test_nothing_disputed_or_unconfirmed_is_suggested(world, more, hold):
+    got, text = world(question("Q2", ["h2"], **more))
+    assert got["suggested"] == 0 and ids(got, "hold") == ["Q2"] and hold in got["hold"][0]["holds"]
+    assert "has nothing to hand out" in text and "Why it is on hold" in text
+
+
+def test_a_question_without_a_review_at_all_is_held(world):
+    bare = question("Q2", ["h2"])
+    del bare["review"]
+    got, _ = world(bare)
+    assert ids(got, "hold") == ["Q2"]
+
+
+def test_a_hold_outranks_a_low_gain(world):
+    got, _ = world(question("Q3", ["h3"], review=False))
+    assert ids(got, "hold") == ["Q3"] and not got["low"]
+
+
+def test_the_most_valuable_comes_first(world):
+    got, text = world(
+        question("Q1", ["h1"]), question("Q9", ["h2"]), question("Q5", ["h5", "h4"], ready="needs_points")
+    )
+    assert ids(got, "reuse") == ["Q9", "Q1"] and [q["priority"] for q in got["reuse"]] == ["P1", "P2"]
+    assert text.index("P1 · Q9") < text.index("P2 · Q1") < text.index("P3 · Q5")
+
+
+def test_a_question_carries_all_it_is_judged_by(world):
+    _, text = world(question("Q2", ["h2"]), about={"Load": "a/b/c"})
+    for said in (
+        "Upper bound of the gain",
+        "It takes",
+        "Call site",
+        "Arguments",
+        "How AKLR takes it",
+        "Why it is not served now",
+        "Cost",
+        "Risk",
+        "How to verify",
+    ):
+        assert f"**{said}" in text or said in text, said
+    stack = text.split("```")[1].split("\n")[1:-1]
+    assert stack == ["sglang/srt/run.py:9 step", "sglang/srt/m.py:7 M.forward", "aiter/ops/gemm.py:3 mm"]
+    assert "Load: a/b/c" in text
+
+
+def test_a_declined_route_shows_the_condition(world):
+    one = {
+        "verdict": "declined",
+        "declines": {"file": "aklr/r.py", "line": 5, "source": "if n > 48:", "values": {"n": 240}},
+    }
+    _, text = world(question("Q2", ["h2"], one=one) | {"verdict": "declined"})
+    assert "`aklr/r.py:5`: the condition `if n > 48:` does not let it through (n = 240)" in text
+
+
+def test_no_text_of_an_agent_mentions_or_marks_up(world):
+    bad = "ping @someone <script>x</script> ![i](http://x)\n# head"
+    _, text = world(question("Q2", ["h2"], one={"why": bad, "cost": bad, "risk": bad}))
+    assert "@someone" not in text and "<script" not in text and "![" not in text and "\n# head" not in text
+
+
+def test_the_other_verdicts_are_only_counted(world):
+    other = {"id": "Q7", "verdict": "taken_over", "covers": ["h2"], "share": 0.5, "originals": [{}]}
+    lost = {"id": "Q8", "verdict": "undecided", "covers": ["h1"], "share": 0.1}
+    lost["originals"] = [{"rejected_because": ["no such line"]}]
+    got, text = world(other, lost)
+    assert (
+        got["suggested"] == 0 and "| already served by AKLR | 1 | 50.0% |" in text and "no such line" in text
+    )
+
+
+def test_a_long_report_loses_whole_stacks_not_halves(world):
+    many = [question(f"Q{n}", ["h2"], one={"why": "w" * 900}) for n in range(60)]
+    _, text = world(*many)
+    assert (
+        len(text) <= 65536
+        and text.count("<details>") == text.count("</details>")
+        and "report_full.md" in text
+    )
+
+
+@pytest.mark.parametrize("key", ["step_us_median", "launch_floor_us"])
+def test_a_missing_time_stops_it(world, key):
+    path = world.pack / "time.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {key: None}))
+    with pytest.raises(SystemExit, match=key):
+        world(question("Q2", ["h2"]))
+
+
+def test_shares_are_of_the_baseline_step_where_the_pack_has_one(world):
+    path = world.pack / "time.json"
+    said = json.loads(path.read_text()) | {"step_from": "baseline", "step_us_baseline": 500.0}
+    path.write_text(json.dumps(said))
+    ranked = rank.Times(said)
+    assert (ranked.step_us, ranked.step_from) == (500.0, "baseline")
+    share = ranked.bound(["h2"])[0]
+    assert share == pytest.approx(rank.Times(said | {"step_from": "window"}).bound(["h2"])[0] * 2)
+    path.write_text(json.dumps(said | {"step_us_baseline": None}))
+    with pytest.raises(SystemExit, match="step_us_baseline"):
+        world(question("Q2", ["h2"]))
+
+
+def test_an_item_without_a_time_stops_it(world):
+    path = world.pack / "time.json"
+    said = json.loads(path.read_text())
+    del said["items"]["h2"]["us_per_step"]
+    path.write_text(json.dumps(said))
+    with pytest.raises(SystemExit, match="h2"):
+        world(question("Q2", ["h2"]))
+
+
+def test_the_list_is_written_once(world, tmp_path):
+    world(question("Q2", ["h2"]))
+    with pytest.raises(SystemExit, match="written once"):
+        rank.main(
+            [
+                "--pack",
+                str(world.pack),
+                "--merged",
+                str(tmp_path / "merged.json"),
+                "--out",
+                str(tmp_path / "out0"),
+            ]
+        )
+
+
+def test_a_kernel_missing_behind_a_route_that_is_there_is_listed_as_work(world):
+    got, text = world(question("Q2", ["h2"], ready=None) | {"verdict": "points_missing"})
+    assert ids(got, "kernel") == ["Q2"] and got["suggested"] == 1 and "not given" not in text
+
+
+@pytest.mark.parametrize("beside, noted", [(None, False), (0.0, False), (3.9, False), (20.0, True)])
+def test_time_beside_the_main_stream_is_told(world, beside, noted):
+    path = world.pack / "time.json"
+    said = json.loads(path.read_text())
+    said["items"]["h2"]["off_critical_path"] = beside
+    path.write_text(json.dumps(said))
+    got, text = world(question("Q2", ["h2"]))
+    assert ("beside the main stream" in text) is noted and got["reuse"][0][
+        "gain_bound_of_step"
+    ] == pytest.approx(0.036)
+
+
+BEFORE = {
+    "id": "Q9",
+    "verdict": "points_missing",
+    "covers": ["h2"],
+    "why": "first said",
+    "review": {"stands": False},
+}
+BEFORE["review"]["reason"] = "first doubted"
+
+
+def test_a_question_that_changed_and_is_still_disputed_keeps_both_rounds(world):
+    asked = question("Q2", ["h2"], review=False, one={"why": "then said"}) | {"earlier": [BEFORE]}
+    got, text = world(asked)
+    assert ids(got, "hold") == ["Q2"] and {"changed", "not_confirmed"} <= set(got["hold"][0]["holds"])
+    assert all(
+        said in text for said in ("first said", "first doubted", "then said", "the two rounds disagree")
+    )
+
+
+@pytest.mark.parametrize("became", ["new_contract", "undecided", "waiting"])
+def test_it_does_not_leave_the_list_by_becoming_no_question(world, became):
+    one = {"id": "g1:A", "verdict": became, "covers": ["h2"], "why": "then said"}
+    other = {"id": "Q2", "verdict": became, "covers": ["h2"], "share": 0.5, "originals": [one]}
+    got, text = world(other | {"earlier": [BEFORE]})
+    assert (
+        ids(got, "hold") == ["Q2"] and got["suggested"] == 0 and "first said" in text and "then said" in text
+    )
+    assert f"| {rank.OTHERS[became]} |" not in text  # counted once
+    assert not world(other)[0]["hold"]
+
+
+def test_only_what_the_change_reaches_counts(world):
+    whole = question("Q1", ["h2"])
+    got, _ = world(whole | {"reached": {"h2": 0.5}})
+    assert got["reuse"][0]["gain_bound_of_step"] == pytest.approx(0.018)
+    got, text = world(question("Q5", ["h5", "h4"]) | {"reached": {"h5": 0.1, "h4": 0.1}})
+    assert ids(got, "low") == ["Q5"] and "Out of reach" in text and "10% of h5" in text
+    assert "Out of reach" not in world(whole | {"reached": {"h2": 1.0}})[1]
+
+
+def test_the_two_sides_precision_is_shown(world):
+    sides = {k: {"says": f"{k} sums in fp32", "file": f"{k}.py", "line": 7} for k in ("native", "aklr")}
+    _, text = world(question("Q2", ["h2"], one={"numerics": sides | {"same": True}}))
+    assert "**Number formats**: the same" in text and "`aklr.py:7`" in text and "native sums in fp32" in text
+
+
+SAME = {"native": {"says": "sums in fp32"}, "aklr": {"says": "sums in fp32"}, "same": True}
+DIFFERS = {"dispatch": {"to": "hold", "holds": ["numeric_difference"], "said": []}}
+
+
+@pytest.mark.parametrize(
+    "more", [{"one": {"numerics": SAME}}, DIFFERS], ids=["said to be the same", "said to differ"]
+)
+@pytest.mark.parametrize("ready", ["ready", "needs_points"])
+def test_what_an_answer_says_of_the_numerics_does_not_decide_where_the_bounds_allow_an_error(
+    world, more, ready
+):
+    """One contract and one kind of call were held in one run and handed out in the next, by the word of the answer."""
+    world.bounds["gemm@1.0"] = ["out: SQNR >= 45 dB"]
+    got, said = world(question("Q2", ["h2"], ready=ready, **more), accuracy="hold")
+    assert ids(got, "hold") == ["Q2"] and got["suggested"] == 0 and got["accuracy"] == "hold"
+    assert "SQNR >= 45 dB" in got["hold"][0]["holds"]["accuracy_line"] and "a person has to settle it" in said
+
+    got, said = world(question("Q2", ["h2"], ready=ready, **more))
+    assert got["accuracy"] == "condition"
+    if ready == "ready":
+        assert ids(got, "hold") == ["Q2"] and "accuracy_not_compared" in got["hold"][0]["holds"]
+    else:
+        assert (
+            ids(got, "kernel") == ["Q2"]
+            and "must not be above the native kernel's" in got["kernel"][0]["accuracy_condition"]
+        )
+        assert "Accuracy condition" in said
+
+    got, _ = world(question("Q2", ["h2"], ready=ready, **more), accuracy="contract")
+    assert ids(got, "reuse" if ready == "ready" else "kernel") == ["Q2"]
+
+
+def test_a_contract_whose_bounds_are_not_known_counts_as_one_that_allows_an_error(world):
+    """It is said to be ready: a kernel that exists was never compared with the native one."""
+    got, _ = world(
+        question("Q2", ["h2"], one={"takeover": {"contract": "gone@1.0", "params": {}, "change": ""}})
+    )
+    assert "its bounds could not be read" in got["hold"][0]["holds"]["accuracy_not_compared"]
+
+
+def test_an_exact_contract_and_the_other_holds_are_left_alone(world):
+    got, _ = world(question("Q2", ["h2"]))
+    assert ids(got, "reuse") == ["Q2"] and got["reuse"][0]["accuracy_condition"] is None
+    world.bounds["gemm@1.0"] = ["out: SQNR >= 45 dB"]
+    got, _ = world(question("Q2", ["h2"], ready="needs_points", review=False), accuracy="condition")
+    assert list(got["hold"][0]["holds"]) == ["not_confirmed"]
+
+
+# One table over the phases: they share one order only when both say what they are of a request.
+
+
+def asked(name, priority, step, request):
+    site = {"file": "m.py", "line": 1, "function": f"f{name}"}
+    out = {"id": name, "priority": priority, "gain_bound_of_step": step, "gain_bound_of_request": request}
+    return out | {"call_site": site, "contract": "gemm@1.0"}
+
+
+def phase(reuse=(), kernel=()):
+    said = {"reuse": list(reuse), "kernel": list(kernel), "hold": [], "low": [], "about": {"Load": "a/b"}}
+    return said | {"suggested": len(reuse) + len(kernel)}
+
+
+def order(text):
+    return [
+        line.split("|")[3].strip() for line in text.splitlines() if line.startswith("| ") and "`f" in line
+    ]
+
+
+def test_across_phases_the_request_decides():
+    decode = phase([asked("D1", "P1", 0.01, 0.009), asked("D2", "P2", 0.002, 0.0018)])
+    prefill = phase([asked("P1", "P1", 0.2, 0.02)], [asked("P2", "P2", 0.05, 0.005)])
+    assert order(overview.overview({"decode": decode, "prefill": prefill})) == ["P1", "D1", "P2", "D2"]
+
+
+def test_without_it_the_phases_stay_apart():
+    decode = phase([asked("D1", "P1", 0.01, None)])
+    prefill = phase([asked("P1", "P1", 0.2, 0.02)])
+    text = overview.overview({"decode": decode, "prefill": prefill})
+    assert order(text) == ["D1", "P1"] and "are not compared" in text
+
+
+def test_nothing_to_hand_out_is_said():
+    assert "Nothing to hand out" in overview.overview({"decode": phase()})
+
+
+@pytest.mark.parametrize("given", [["decode"], ["decode=a", "decode=b"]])
+def test_each_phase_is_named_once(tmp_path, given):
+    with pytest.raises(SystemExit):
+        overview.main(["--out", str(tmp_path / "o.md"), *given])
+
+
+def test_it_reads_what_rank_wrote(tmp_path):
+    (tmp_path / "r.json").write_text(json.dumps(phase([asked("D1", "P1", 0.01, None)])))
+    assert overview.main(["--out", str(tmp_path / "o.md"), f"decode={tmp_path}/r.json"]) == 0
+    assert "`fD1`" in (tmp_path / "o.md").read_text() and "Load: a/b" in (tmp_path / "o.md").read_text()
+
+
+# The example beside the programs, and the bounds of a tree.
+
+EXAMPLE = RANK / "example"
+
+
+def test_the_example_gives_the_reports_that_are_kept_with_it(tmp_path):
+    """The commands of the README, so what it shows is what the programs write."""
+    for name in ("decode", "prefill"):
+        command = ["--pack", str(EXAMPLE / name / "pack"), "--merged", str(EXAMPLE / name / "merged.json")]
+        command += ["--bounds", str(EXAMPLE / "bounds.json"), "--about", str(EXAMPLE / "about.json")]
+        assert rank.main([*command, "--out", str(tmp_path / name)]) == 0
+        assert (tmp_path / name / "report.md").read_text() == (EXAMPLE / f"expected/{name}.md").read_text()
+    phases = [f"{name}={tmp_path / name / 'ranked.json'}" for name in ("decode", "prefill")]
+    assert overview.main(["--out", str(tmp_path / "overview.md"), *phases]) == 0
+    assert (tmp_path / "overview.md").read_text() == (EXAMPLE / "expected/overview.md").read_text()
+
+
+TREE = {
+    "aklr/__init__.py": "",
+    "aklr/core/__init__.py": "",
+    "aklr/core/contract/__init__.py": "",
+    "aklr/core/contract/registry.py": """
+from types import SimpleNamespace as N
+
+near = N(kind="tolerance", absolute_tolerance=0, relative_tolerance=0.01)
+exact = N(kind="tolerance", absolute_tolerance=0, relative_tolerance=0)
+sqnr = N(kind="sqnr", min_sqnr_db=45)
+
+
+class ContractRegistry:
+    @classmethod
+    def default(cls):
+        return cls()
+
+    def contracts(self):
+        held = {"out": N(error_bounds=[(None, sqnr), (None, sqnr)])}
+        cache = {"x": N(), "cache": N(error_bounds=[(None, near)])}
+        yield N(contract_id="near@1.0", outputs=held, inputs=cache)
+        yield N(contract_id="exact@1.0", outputs={"ids": N(error_bounds=[(None, exact)])}, inputs={})
+""",
+}
+
+
+def test_the_bounds_are_read_from_the_tree_the_pack_names(tmp_path):
+    """Outputs, and the inputs a kernel writes in place; the tree is another process's import, never this one's."""
+    for name, text in TREE.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    (tmp_path / "index.json").write_text(json.dumps({"inputs": {"tree": {"path": str(tmp_path)}}}))
+    assert rank.bounds_of(tmp_path) == {
+        "near@1.0": ["out: SQNR >= 45 dB", "cache: error <= 0 + 0.01 * |reference|"],
+        "exact@1.0": [],
+    }
+    assert "aklr" not in sys.modules
+
+
+def test_a_directory_that_is_no_tree_stops_it(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        error_bounds.main(["--tree", str(tmp_path)])
+    assert "is no AKLR tree" in capsys.readouterr().err
+    (tmp_path / "index.json").write_text(json.dumps({"inputs": {"tree": {"path": str(tmp_path)}}}))
+    with pytest.raises(SystemExit, match="cannot be read"):
+        rank.bounds_of(tmp_path)
