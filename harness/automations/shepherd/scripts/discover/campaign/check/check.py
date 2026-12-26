@@ -2356,9 +2356,10 @@ def imported_from(node, module):
     return ".".join([*above, *(node.module or "").split(".")]).rstrip(".")
 
 
-def opened_by_aiter(pack, target):
+def opened_by_aiter(pack, target, line=None):
     """The op under which this very aiter lets a provider serve the function, None when it does not: with it AKLR
-    answers aiter's own question and replaces nothing."""
+    answers aiter's own question and replaces nothing. ``line``, of a frame or a call site, has to lie in the function: a
+    method of the same name in that module is another one."""
     module, _, name = target.rpartition(".")
     root = pack.roots.get("aiter")
     path = root / (module.replace(".", "/") + ".py") if root else None
@@ -2374,6 +2375,9 @@ def opened_by_aiter(pack, target):
     }
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+            first = min([node.lineno, *(made.lineno for made in node.decorator_list)])
+            if line is not None and not first <= line <= node.end_lineno:
+                return None
             for made in node.decorator_list:
                 if isinstance(made, ast.Call) and isinstance(made.func, ast.Name) and made.func.id in opened:
                     ops = [
@@ -2395,7 +2399,7 @@ def through_interface(pack, answer):
         return None
     module = ".".join(path.resolve().relative_to(pack.roots["aiter"].resolve()).with_suffix("").parts)
     target = f"{module}.{last(site.get('function'))}"
-    op = opened_by_aiter(pack, target)
+    op = opened_by_aiter(pack, target, site.get("line"))
     if op is None:
         return None
     entries = [
@@ -2411,6 +2415,48 @@ def through_interface(pack, answer):
     return {"op": op, "target": target, "selector": selector, "on_in_sample": on, "needs": needs}
 
 
+def aiter_around(pack, answer):
+    """[(target, its first line)], outer last: the AITER functions that every sampled stack which passes the call site has
+    around it. The lines tell a function from a method of the same name in its module."""
+    if not pack.usable.get("aiter"):
+        return []
+    shared = None
+    for i in answer.get("covers") or []:
+        for stack in pack.items[i].get("stacks", []):
+            at = through(pack, answer["call_site"], stack)
+            if at is None:
+                continue
+            names = []
+            for f in stack["frames"][at + 1 :]:
+                held = f.get("package") == "aiter" and pack.holder(f | {"file": where_of(f)})
+                if held:
+                    module = where_of(f).removesuffix(".py").replace("/", ".")
+                    names.append((f"{module}.{last(f['function'])}", held[0]))
+            shared = names if shared is None else [one for one in shared if one in names]
+    return shared or []
+
+
+def closed_here(pack, answer, target):
+    """Why no provider of AKLR's can answer for this AITER function, and where to look instead: what this AITER opens, or
+    the framework calls, may lie further out on the same stacks; and what one version does not open another one may."""
+    around = [one for one in aiter_around(pack, answer) if one[0] != target]
+    opened = ((name, op) for name, line in around if (op := opened_by_aiter(pack, name, line)))
+    if found := next(opened, None):
+        return (
+            f"an inner function of AITER's; every sampled stack through it also passes {found[0]} further out, for which "
+            f"this AITER opens a plugin interface (op={found[1]}): that is the call site"
+        )
+    root = pack.roots.get("aiter")
+    has_interface = bool(root) and any((root / "aiter" / name).exists() for name in ("plugin", "plugin.py"))
+    said = (
+        "this AITER opens no plugin interface for it"
+        if has_interface
+        else "the sampled AITER has no plugin interface at all, which says nothing of another version: a sample on one "
+        "that has it settles this"
+    )
+    return f"{said}; the framework's call goes through {around[-1][0]}" if around else said
+
+
 def plugin_rule(pack, answer):
     """(rule, what it rests on). A route may not replace an aiter function, nor sit on a function that only wraps
     one aiter call; whether it only does is read by discriminate.wrapper_of, the judge the patch side uses, and where
@@ -2424,7 +2470,7 @@ def plugin_rule(pack, answer):
             basis = (
                 f"{target}: this AITER opens a plugin interface for it (op={op}); AKLR's provider takes it over, which is not a replacement"
                 if op
-                else target
+                else f"{target}: {closed_here(pack, answer, target)}"
             )
             found.append(("ok" if op else "replaces_aiter", basis))
             continue

@@ -1723,6 +1723,137 @@ def test_the_way_through_the_interface_says_what_it_needs(tmp_path, entry, needs
     assert check.through_interface(pack, closed) is None
 
 
+INNER = frame("aiter/kernels.py", 1, "compile_mm", "aiter")
+OPENED = frame("aiter/gemm.py", 6, "opened", "aiter")
+CLOSED = frame("aiter/gemm.py", 11, "closed", "aiter")
+METHOD = frame("aiter/gemm.py", 16, "opened", "aiter")  # Tuned.opened, which AITER does not open
+
+
+def on_aiter(tmp_path, *stacks, plugin=True):
+    """h04 launched through these AITER frames, with that AITER's sources in the pack."""
+    w = World(tmp_path)
+    restack(w, "h04", *([*frames, MODEL_FRAME] for frames in stacks))
+    root = tmp_path / "at"
+    (root / "aiter").mkdir(parents=True)
+    source = AITER_SOURCE if plugin else AITER_SOURCE.replace("aiter.plugin", "aiter.other")
+    method = "\n\nclass Tuned:\n    def opened(self, a, b):\n        return a @ b\n"
+    (root / "aiter/gemm.py").write_text(source + method)
+    (root / "aiter/kernels.py").write_text("def compile_mm(a, b):\n    return a @ b\n")
+    if plugin:
+        (root / "aiter/plugin.py").write_text("")
+    index = json.loads((w.pack / "index.json").read_text())
+    index["inputs"]["sources"]["aiter"] = {"root": str(root)}
+    index["source_check"]["aiter"] = {"frames": 2, "mismatched": [], "usable": True}
+    (w.pack / "index.json").write_text(json.dumps(index))
+    return w.opened()
+
+
+def attaching_at(at):
+    site = {"file": at["rel"], "line": at["line"], "function": at["function"]}
+    return changed(MISSING, covers=["h04"], share=0.3, call_site=site)
+
+
+@pytest.mark.parametrize(
+    "stacks, plugin, at, rule, says",
+    [
+        ([[INNER, OPENED]], True, OPENED, "ok", "opens a plugin interface for it (op=gemm_a16w16)"),
+        (
+            [[INNER, OPENED]],
+            True,
+            INNER,
+            "replaces_aiter",
+            "through it also passes aiter.gemm.opened further out, for which this AITER",
+        ),
+        (
+            [[INNER, OPENED], [INNER, CLOSED, OPENED]],
+            True,
+            INNER,
+            "replaces_aiter",
+            "through it also passes aiter.gemm.opened further out",
+        ),
+        (
+            [[INNER, OPENED], [INNER, CLOSED]],
+            True,
+            INNER,
+            "replaces_aiter",
+            "opens no plugin interface for it",
+        ),
+        (
+            [[INNER, CLOSED]],
+            True,
+            INNER,
+            "replaces_aiter",
+            "the framework's call goes through aiter.gemm.closed",
+        ),
+        ([[INNER, OPENED]], False, OPENED, "replaces_aiter", "says nothing of another version"),
+        (
+            [[INNER, OPENED]],
+            False,
+            INNER,
+            "replaces_aiter",
+            "the framework's call goes through aiter.gemm.opened",
+        ),
+        ([[INNER, METHOD]], True, INNER, "replaces_aiter", "opens no plugin interface for it"),
+        (
+            [[INNER, OPENED], [INNER, METHOD]],
+            True,
+            INNER,
+            "replaces_aiter",
+            "opens no plugin interface for it",
+        ),
+        (
+            [[INNER, METHOD, OPENED]],
+            True,
+            INNER,
+            "replaces_aiter",
+            "also passes aiter.gemm.opened further out",
+        ),
+        ([[INNER, METHOD]], True, METHOD, "replaces_aiter", "opens no plugin interface for it"),
+    ],
+    ids=[
+        "opened",
+        "inside it",
+        "on every stack",
+        "on one stack only",
+        "closed",
+        "no interface",
+        "none, inside",
+        "a method of its name",
+        "a method on one stack",
+        "a method inside it",
+        "at the method",
+    ],
+)
+def test_what_an_aiter_function_that_is_not_opened_says_to_look_at(tmp_path, stacks, plugin, at, rule, says):
+    got = check.plugin_rule(on_aiter(tmp_path, *stacks, plugin=plugin), attaching_at(at))
+    assert got[0] == rule and says in got[1]
+
+
+def test_the_way_through_the_interface_is_not_a_method_s_of_the_same_name(tmp_path):
+    pack = on_aiter(tmp_path, [INNER, METHOD, OPENED])
+    assert check.through_interface(pack, attaching_at(METHOD)) is None
+    assert check.through_interface(pack, attaching_at(OPENED))["op"] == "gemm_a16w16"
+
+
+@pytest.mark.parametrize("dtype, taken", [("bfloat16", True), ("float8_e4m3fn", False)])
+def test_an_interface_does_not_make_a_contract_take_the_call(tmp_path, dtype, taken):
+    """The way in is open for both; the contract takes the dtype of one."""
+    pack = on_aiter(tmp_path, [INNER, OPENED])
+    args = [arg | {"dtype": dtype} for arg in ARGS]
+    launch = pack.items["h04"]["native_args"][0]["args"]
+    for tensor_ in launch:
+        tensor_["dtype"] = {"bfloat16": "c10::BFloat16", "float8_e4m3fn": "c10::Float8_e4m3fn"}[dtype]
+    pack.tree = TREE
+    answer = attaching_at(OPENED) | {"args": args}
+    answer["takeover"] = {"contract": "gemm@1.0", "params": {"a": "x", "b": "weight", "trans_b": True}}
+    assert check.plugin_rule(pack, answer)[0] == "ok"
+    if taken:
+        check.contract_takes(pack, answer)
+    else:
+        with pytest.raises(check.Unverified):
+            check.contract_takes(pack, answer)
+
+
 def test_a_route_that_hangs_there_is_not_asked_about_the_rule():
     for verdict in ("declined", "points_missing"):
         for rule in ("unclear", "wraps_one", None):
