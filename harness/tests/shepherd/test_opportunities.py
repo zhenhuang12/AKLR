@@ -191,9 +191,8 @@ def reuse(root):
         "declined_by": {"file": ROUTE, "line": 6, "source": "if window != (-1, -1):", "trace": FALLBACK},
         "numerics": {"native": "sums in float32", "aklr": "sums in float32"},
         "errors": {
-            "native": 1.2e-3,
-            "aklr": 1.1e-3,
-            "metric": "relative_l2",
+            "max_abs": {"native": 1.2e-3, "aklr": 1.1e-3},
+            "relative_l2": {"native": 1.2e-3, "aklr": 1.1e-3},
             "inputs": "seed 0, the contract's distributions",
             "source": "a run of both on one card",
         },
@@ -541,21 +540,23 @@ def test_a_changed_checkout_holds_the_work(root):
     [
         ({"errors": None}, "Measure the error of both on the same inputs"),
         ({"errors": {"native": 1e-3, "aklr": 1e-3}}, "Measure the error of both"),
-        ({"errors.native": "small"}, "Measure the error of both"),
-        ({"errors.native": True}, "Measure the error of both"),
-        ({"errors.aklr": float("nan")}, "Measure the error of both"),
-        ({"errors.aklr": -1}, "Measure the error of both"),
+        ({"errors.max_abs": None}, "Measure the error of both"),
+        ({"errors.max_abs.native": "small"}, "Measure the error of both"),
+        ({"errors.max_abs.native": True}, "Measure the error of both"),
+        ({"errors.relative_l2.aklr": float("nan")}, "Measure the error of both"),
+        ({"errors.max_abs.aklr": -1}, "Measure the error of both"),
         ({"errors.inputs": " "}, "Measure the error of both"),
-        ({"errors.aklr": 1.3e-3}, "0.0013 of out is above the native 0.0012"),
+        ({"errors.max_abs.aklr": 1.3e-3}, "max_abs 0.0013 of out is above the native 0.0012"),
+        ({"errors.relative_l2.aklr": 1.3e-3}, "relative_l2 0.0013 of out is above the native 0.0012"),
+        ({"errors.max_ulp": {"native": 1, "aklr": 2}}, "max_ulp 2 of out is above the native 1"),
         (
-            {"errors.metric": "SQNR (dB)", "errors.native": 52, "errors.aklr": 31},
+            {"errors.SQNR (dB)": {"native": 52, "aklr": 31}},
             "smaller for the better kernel",
         ),
         (
-            {"errors.metric": "cosine similarity", "errors.native": 1, "errors.aklr": 0.9},
-            "smaller for the better",
+            {"errors.cosine similarity": {"native": 1, "aklr": 0.9}},
+            "smaller for the better kernel: max_abs",
         ),
-        ({"errors.metric": "an error"}, "smaller for the better kernel: max_abs"),
         ({"numerics": {"native": "the same"}}, "native, the precision that has to be kept, is not named"),
         ({"numerics": {"native": "sums in fp32"}}, "aklr, what the contract's reference sums in"),
         ({"numerics.aklr": "sums in float8"}, "another format: native sums in float32; AKLR sums in float8"),
@@ -574,6 +575,17 @@ def test_a_kernel_that_exists_is_held_until_its_error_was_compared_with_the_nati
         spoil(entry, path, value)
     section, text = section_of(root, hotspot(handed_back(root)), entry)
     assert section == "Held" and reason in text
+
+
+@pytest.mark.parametrize("left_out", ["max_abs", "relative_l2"])
+def test_the_largest_error_and_an_average_are_both_asked_for(root, left_out):
+    """A kernel can be better in one of them and worse in the other."""
+    entry = reuse(root)
+    entry["errors"]["mismatches"] = {"native": 0, "aklr": 0}
+    assert section_of(root, hotspot(handed_back(root)), entry)[0] == "Ready to start"
+    del entry["errors"][left_out]
+    section, text = section_of(root, hotspot(handed_back(root)), entry)
+    assert section == "Held" and "under max_abs and under one of mean_abs, rmse, relative_l2" in text
 
 
 @pytest.mark.parametrize("same", [True, "yes", None])
@@ -633,7 +645,7 @@ def test_what_a_kernel_writes_in_place_is_compared_like_an_output(root, cache, e
     commit(root)
     entry = reuse(root)
     entry["call"]["dtypes"]["cache"] = "bfloat16"
-    entry["errors"] |= {"native": errors, "aklr": errors}
+    entry["errors"] |= dict.fromkeys(("max_abs", "relative_l2"), {"native": errors, "aklr": errors})
     got, text = section_of(root, hotspot(handed_back(root)), entry)
     assert got == section and reason in text
 
@@ -642,7 +654,7 @@ def test_what_a_kernel_writes_in_place_is_compared_like_an_output(root, cache, e
     "native, aklr, section, reason",
     [
         ({"out": 1e-3, "ids": 0}, {"out": 1e-3, "ids": 0}, "Ready to start", ""),
-        ({"out": 1e-3, "ids": 0}, {"out": 1e-4, "ids": 2}, "Held", "error 2 of ids is above the native 0"),
+        ({"out": 1e-3, "ids": 0}, {"out": 1e-4, "ids": 2}, "Held", "max_abs 2 of ids is above the native 0"),
         ({"out": 1e-3}, {"out": 1e-4}, "Held", "a number for each of ids, out"),
         (1e-3, 1e-4, "Held", "a number for each of ids, out"),
     ],
@@ -655,7 +667,7 @@ def test_each_output_is_compared(root, native, aklr, section, reason):
     entry = reuse(root)
     entry["call"]["dtypes"]["ids"] = "int32"
     entry["seen_in"]["dtypes"] = "ids: the call's arguments"
-    entry["errors"] |= {"native": native, "aklr": aklr}
+    entry["errors"] |= dict.fromkeys(("max_abs", "relative_l2"), {"native": native, "aklr": aklr})
     got, text = section_of(root, hotspot(handed_back(root)), entry)
     assert got == section and reason in text
 

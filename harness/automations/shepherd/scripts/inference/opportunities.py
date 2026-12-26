@@ -44,6 +44,8 @@ METRICS = {
     "max_ulp": "the largest difference in units in the last place",
     "mismatches": "how many elements differ",
 }
+# One of them goes with the largest difference: a kernel can be better in one and worse in the other.
+AVERAGES = ("mean_abs", "rmse", "relative_l2")
 # The reasons of AKLR's log that go with each answer. Any other says the opposite, such as that no qualified kernel has the
 # Point of a reuse, or nothing of the cited line, as `disabled`. `out_of_contract` of an op is a call that no Point of the
 # contract describes; of a plugin's route it is one that the route did not ask about.
@@ -768,29 +770,43 @@ def errors_against(entry, schema, written):
         table_of(entry, "errors"),
         sorted({*schema["outputs"], *(written & set(schema["inputs"]))}),
     )
-    sides = [said.get(side) for side in ("native", "aklr")]
-    if len(outputs) == 1:
-        sides = [side if isinstance(side, dict) else {outputs[0]: side} for side in sides]
-    sizes = [size for side in sides if isinstance(side, dict) for size in side.values()]
-    if (
-        not all(isinstance(side, dict) and sorted(side) == outputs for side in sides)
-        or not all(type(size) in (int, float) and math.isfinite(size) and size >= 0 for size in sizes)
-        or not all(is_text(said.get(name)) for name in ("metric", "inputs", "source"))
-    ):
+    asked = (
+        "errors: AKLR's validation compares the kernel with its reference and not with the native one. Measure the error "
+        "of both on the same inputs, and give inputs, source, and native and aklr under max_abs and under one of "
+        f"{', '.join(AVERAGES)}, with a number for each of {', '.join(outputs)}"
+    )
+    given = {metric: said[metric] for metric in METRICS if metric in said}
+    if not all(is_text(said.get(name)) for name in ("inputs", "source")):
+        return [asked]
+    if "max_abs" not in given or not given.keys() & set(AVERAGES):
+        return [asked]
+    if strange := sorted(set(said) - {*METRICS, "inputs", "source"}):
         return [
-            "errors: AKLR's validation compares the kernel with its reference and not with the native one. Measure the "
-            "error of both on the same inputs, and give native, aklr, metric, inputs and source, with a number for "
-            f"each of {', '.join(outputs)}"
+            f"errors.{strange[0]}: a metric is one that is smaller for the better kernel: {', '.join(METRICS)}"
         ]
-    if said["metric"] not in METRICS:
-        return [f"errors.metric is one that is smaller for the better kernel: {', '.join(METRICS)}"]
-    native, aklr = sides
-    return [
-        f"another precision: the kernel's error {aklr[name]:g} of {name} is above the native {native[name]:g} "
-        f"({said['metric']})"
-        for name in outputs
-        if aklr[name] > native[name]
-    ]
+    found = []
+    for metric in given:
+        sides = [table_of(given, metric).get(side) for side in ("native", "aklr")]
+        if len(outputs) == 1:
+            sides = [side if isinstance(side, dict) else {outputs[0]: side} for side in sides]
+        if not all(is_error_of(side, outputs) for side in sides):
+            return [asked]
+        native, aklr = sides
+        found += [
+            f"another precision: the kernel's {metric} {aklr[name]:g} of {name} is above the native {native[name]:g}"
+            for name in outputs
+            if aklr[name] > native[name]
+        ]
+    return found
+
+
+def is_error_of(side, outputs):
+    """A number that can be an error for each of ``outputs`` and for nothing else."""
+    return (
+        isinstance(side, dict)
+        and sorted(side) == outputs
+        and all(type(size) in (int, float) and math.isfinite(size) and size >= 0 for size in side.values())
+    )
 
 
 def notes_on(entry, facts, checkout):

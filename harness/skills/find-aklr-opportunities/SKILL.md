@@ -64,12 +64,12 @@ kernel's `requires` names), and for each open hotspot an `answer` with `why`:
   contract's reference or kernel, with the lines read. Different formats are held: a person accepts them or not.
 - **`errors`:** AKLR's validation holds a kernel to the error bounds of its contract, against a reference. It never compares
   with the native kernel, so a kernel that passes can still be less exact than what it replaces, and `determinism` only
-  says that two runs give the same bytes. For a kernel that exists give the error of both on the same inputs: `native`,
-  `aklr`, `metric`, `inputs` (seed and distribution) and `source`; `native` and `aklr` give a number for
-  each output by its name, and for each input that the kernel writes in place (`mutable` in contract.py), or one number
-  where there is only one. `metric` is one of `max_abs`, `mean_abs`, `rmse`,
-  `relative_l2`, `max_ulp` and `mismatches`, which all grow with the error. An SQNR of d dB is a `relative_l2` of
-  10 ** (-d / 20). A `reuse` without them is held. A `measure` or `kernel` may start, on the condition in the report: the
+  says that two runs give the same bytes. For a kernel that exists give the error of both on the same inputs: `inputs`
+  (seed and distribution), `source`, and `native` and `aklr` under `max_abs` and under one of `mean_abs`, `rmse` and
+  `relative_l2`, since a kernel can be better in one and worse in the other. Each gives a number for each output by its
+  name, and for each input that the kernel writes in place (`mutable` in contract.py), or one number where there is only
+  one. `max_ulp` and `mismatches` may be added; all of them grow with the error, and the kernel is held when it is above
+  the native one in any. An SQNR of d dB is a `relative_l2` of 10 ** (-d / 20). A `reuse` without them is held. A `measure` or `kernel` may start, on the condition in the report: the
   kernel's error on the same inputs is not above the native one's. No contract is exempt: its bounds do not tell how its
   reference compares.
 - **`attach`:** when the function only wraps one AITER call, what else it does. A route does not replace such a function:
@@ -99,7 +99,10 @@ kernel's `requires` names), and for each open hotspot an `answer` with `why`:
     "trace": "[aklr plugin] pid=7 framework=vllm target=<the hooked function> route=<name> result=fallback reason=out_of_contract"
   },
   "numerics": {"native": "sums in float32, rounds to bfloat16 (<file>:<line>)", "aklr": "sums in float32, rounds to bfloat16 (<file>:<line>)"},
-  "errors": {"native": 0.0012, "aklr": 0.0011, "metric": "relative_l2", "inputs": "seed 0, ...", "source": "..."}
+  "errors": {
+    "max_abs": {"native": 0.031, "aklr": 0.03}, "relative_l2": {"native": 0.0012, "aklr": 0.0011},
+    "inputs": "seed 0, ...", "source": "..."
+  }
 }
 ```
 
