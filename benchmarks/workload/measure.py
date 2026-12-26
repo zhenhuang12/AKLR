@@ -9,7 +9,7 @@ from statistics import mean
 from e2e_perf.runtime import measure_points
 from utils.files import utc_now
 
-from workload import served
+from workload import changes, served
 from workload.session import Session
 
 # The metrics a comparison reports, by their name in the client's result: whether higher is better.
@@ -43,13 +43,32 @@ def _compare_metric(metric: str, versions: dict[str, list[float]]) -> dict:
     }
 
 
+def unseen_routes(session: Session) -> str | None:
+    """Why the second version's new or changed routes were not seen serving it, or None; each is recorded."""
+    first, second = session.versions
+    sources = changes.between_checkouts(first.checkout, second.checkout)
+    lines = session.served_reports[second.label]["routes"]
+    routes, unseen = changes.judge(sources, lines, session.plan["framework"]["id"], bool(second.kernels))
+    session.results["new_routes"] = routes
+    return unseen
+
+
 def run(session: Session, repeats: int) -> str:
-    """Check that the new kernels are served, then measure A B, B A, A B, ..., each time on a new server."""
+    """Check that the new kernels and routes are served and that the second version keeps what the first one serves,
+    then measure A B, B A, A B, ..., each time on a new server."""
     session.results.update(repetitions=[], comparison=None)
+    # both of a comparison: what the second version loses is seen only beside what the first one serves
+    compared = len(session.versions) > 1
     if invalid := served.check_versions(
-        session, [version for version in session.versions if version.kernels]
+        session, [version for version in session.versions if compared or version.kernels]
     ):
         return invalid
+    if compared and (lost := served.lost(*(session.served_reports[v.label] for v in session.versions))):
+        session.results["error"] = "version B no longer serves: " + "; ".join(lost)
+        return "invalid"
+    if compared and (unseen := unseen_routes(session)):
+        session.results["error"] = f"version B: {unseen}"
+        return "invalid"
     repetitions = session.results["repetitions"]
     for repeat in range(repeats):
         for version in session.versions[:: -1 if repeat % 2 else 1]:

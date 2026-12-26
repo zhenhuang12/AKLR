@@ -77,6 +77,24 @@ def why_not_served(kernel: dict) -> str:
     return f"{kernel['path']} was not served: {', '.join(reasons) or 'no call reached ' + kernel['contract']}"
 
 
+def lost(first: dict, second: dict) -> list[str]:
+    """The calls a kernel served in the first version that fall back in the second, by the reports of `check`. A call the
+    second one switched off, or no longer makes, is not one."""
+
+    def at(call: dict) -> tuple[str, str, str]:
+        return call["contract"], call["scenario"], call["point"]
+
+    served_before = {at(call) for call in first["served"]}
+    served_now = {at(call) for call in second["served"]}
+    return sorted(
+        {
+            f"{call['contract']} at {call['point']} ({call['reason']})"
+            for call in second["fallbacks"]
+            if at(call) in served_before - served_now and call["reason"] != "disabled"
+        }
+    )
+
+
 def check(session: Session, version: Version) -> list[dict]:
     """Serve the workload's dry run with AKLR's trace on, add the version to served.json, and return its expected
     kernels, judged. The trace slows the server, so this server measures nothing."""
