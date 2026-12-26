@@ -114,6 +114,34 @@ def test_only_a_complete_entry_of_an_assigned_question_is_passed_on():
     assert review.read_reviews(b"not json", {"Q1"}) == {} and review.read_reviews(None, {"Q1"}) == {}
 
 
+@pytest.mark.parametrize("swapped", [False, True])
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"stands": False, "reason": "the cited line does not show it"},
+        {"stands": None, "reason": "cannot tell"},
+        {"stands": True, "reason": ""},
+        {"stands": 1, "reason": "checked"},
+        {"stands": True, "reason": "checked", "plugin_rule": {"rule": "wraps_one"}},
+    ],
+)
+def test_two_entries_for_one_question_that_differ_decide_nothing(other, swapped):
+    """In either order: the last one must not win, nor the only one that is written as it should be."""
+    first = {"id": "Q1", "stands": True, "reason": "checked", "evidence": [{"file": "a.py", "line": 1}]}
+    entries = [first, {"id": "Q1", "evidence": first["evidence"]} | other]
+    entries = entries[::-1] if swapped else entries
+    untouched = {"id": "Q2", "stands": True, "reason": "checked", "evidence": []}
+    said = review.read_reviews(json.dumps({"reviews": [*entries, untouched]}), {"Q1", "Q2"})
+    assert said["Q1"]["stands"] is None and "2 different entries" in said["Q1"]["reason"]
+    assert set(said["Q1"]) == {"id", "stands", "reason", "evidence"} and said["Q2"] == untouched
+
+
+def test_an_entry_written_twice_the_same_counts_once():
+    entry = {"id": "Q1", "stands": True, "reason": "checked", "evidence": []}
+    said = review.read_reviews(json.dumps({"reviews": [entry, dict(reversed(entry.items()))]}), {"Q1"})
+    assert said == {"Q1": entry}
+
+
 def test_a_reviewer_is_asked_to_judge_a_plugin_rule_no_program_could_read():
     assert "judge_plugin_rule" not in review.claim(QUESTION)
     assert review.claim(dict(QUESTION, dispatch={"holds": ["rule_unread"]}))["judge_plugin_rule"] is True

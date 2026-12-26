@@ -96,14 +96,21 @@ def cited(evidence):
 
 
 def read_reviews(answer, assigned):
-    """``{question id: entry}`` of one reviewer's review.json, for the questions in ``assigned`` only."""
+    """``{question id: entry}`` of one reviewer's review.json, for the questions in ``assigned`` only. A question that has
+    several entries which are not the same is not decided, whatever each says and whichever comes last."""
+    entries = {}
     try:
-        said = json.loads(answer)["reviews"]
-        entries = {e["id"]: e for e in said if isinstance(e, dict) and isinstance(e.get("id"), str)}
+        for entry in json.loads(answer)["reviews"]:
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                entries.setdefault(entry["id"], []).append(entry)
     except (ValueError, KeyError, TypeError):
         return {}
     out = {}
-    for key, entry in entries.items():
+    for key, told in entries.items():
+        entry = told[0]
+        if len({json.dumps(one, sort_keys=True) for one in told}) > 1:
+            reason = f"the reviewer wrote {len(told)} different entries for this question"
+            entry = {"stands": None, "reason": reason, "evidence": []}
         stands, reason = entry.get("stands"), entry.get("reason")
         if key not in assigned or "stands" not in entry or not isinstance(stands, (bool, type(None))):
             continue
