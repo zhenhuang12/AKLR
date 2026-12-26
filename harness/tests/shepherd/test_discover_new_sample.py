@@ -30,6 +30,7 @@ from discover import (  # noqa: E402
     registry,
     simulate,
     verdicts,
+    weights_first,
 )
 from discover.demo import new as rehearsal  # noqa: E402
 
@@ -364,6 +365,8 @@ def test_admission_needs_each_check_once_and_true(said, admits):
         ([{"repo": "a/b", "license": "mit"}], (), True),
         ([{"repo": "a/b", "license": None}], (), False),
         ([{"repo": "a/b", "license": ""}], (), False),
+        ([{"repo": "a/b", "license": "Other"}], (), False),
+        ([{"repo": "a/b", "license": "unknown"}], (), False),
         ([{"repo": "a/b"}], (), False),
         ([{"repo": "a/b", "license": "mit"}, {"repo": "c/d", "license": None}], (), False),
         ([{"repo": "a/b", "license": None}], ["a/b"], True),
@@ -386,6 +389,56 @@ def test_weights_that_are_there_need_a_licence_that_was_read_or_accepted(repos, 
     assert (fault is None) is goes, fault
     if not goes:
         assert fault[0] == ["licence"]
+
+
+@pytest.mark.parametrize(
+    "said", ["mit", "apache-2.0", "llama3.1", "openrail++", "mit, apache-2.0", "stand-in"]
+)
+def test_what_names_a_licence(said):
+    assert verdicts.names_a_licence(said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["", "  ", "# pending", "mit # as of now", "unknown # not known", "[other, unknown]", "[mit]", "Other", "UNKNOWN",
+     "null", "~", "none", '"  "', "mit,", "other, mit", "Apache 2.0", "2.0", None, 1, ["mit"]],
+)  # fmt: skip
+def test_what_does_not_name_a_licence(said):
+    assert not verdicts.names_a_licence(said)
+
+
+@pytest.mark.parametrize(
+    "change, named",
+    [
+        ({"weights": {"status": "restricted"}}, ["licence"]),
+        ({"weights": {"status": "missing"}}, ["weights"]),
+        ({"checks": [{"id": "license", "ok": False}]}, ["licence"]),
+        ({"schema": "another"}, ["what its document says as a whole"]),
+        ({"verdict": "blocked"}, ["what its document says as a whole"]),
+    ],
+)
+def test_a_refusal_of_the_preflights_document_always_says_why(change, named):
+    plan = {"image": "i", "commit": "c", "recipe_sha256": "r"}
+    said = {
+        "schema": verdicts.PREFLIGHT,
+        "verdict": "pass",
+        "request_file_sha256": "q",
+        "weights": {"status": "deferred"},
+        "verified": {name: {"ok": True} for name in verdicts.VERIFIED},
+        "checks": [],
+        "inputs": {"image": "i", "aklr_commit": "c", "recipe_json_sha256": "r"},
+    }
+    assert verdicts.preflight_fault(said, "q", plan) is None
+    fault = verdicts.preflight_fault(said | change, "q", plan)
+    assert fault[0] == named
+    with pytest.raises(new_sample.Stop) as stop:
+        new_sample.hold_to("preflight", (3, "", ""), fault)
+    assert stop.value.public.endswith(f"not verified: {named[0]}.")
+
+
+def test_a_refusal_of_admissions_record_always_says_why():
+    fault = verdicts.admission_fault(admission(schema="another"), "s", "t")
+    assert fault[0] == ["what its record says as a whole"]
 
 
 def test_the_checks_admission_has_to_hold():
@@ -495,6 +548,12 @@ def test_a_rehearsal_is_not_answered_with_a_real_sample(tmp_path):
         ({"programs": "stand-ins"}, "names a stand-in and is not marked"),
         ({"rehearsal": "yes"}, "configuration for new samples is wrong"),
         ({"preflight_request": {"accepted_licenses": "a/bc"}}, "configuration for new samples is wrong"),
+        ({"preflight_request": {"accepted_licenses": ["a/b", 1]}}, "configuration for new samples is wrong"),
+        (
+            {"preflight_request": {"accepted_licenses": {"a/b": True}}},
+            "configuration for new samples is wrong",
+        ),
+        ({"preflight_request": {"accepted_licenses": None}}, "configuration for new samples is wrong"),
     ],
 )
 def test_a_runner_that_names_a_stand_in_has_to_be_marked_as_a_rehearsal(tmp_path, change, public):
@@ -762,13 +821,23 @@ def test_a_provider_that_cannot_be_loaded_is_said(tmp_path):
         provider.load(str(tmp_path / "nothing.py"), {})
 
 
-def unseen(at, look=None):
-    """A runner whose preflight does not see the weight cache; ``look``: what its look on the machine ends with."""
+def printed(*lines, status="present"):
+    """What ``preflight.py weights`` prints: the status, then one line for each ``(repository, what was found)``."""
+    return "\n".join([f"weights: {status}"] + [f"  {status:10} {repo}: {why}" for repo, why in lines])
+
+
+HAS_A_LICENCE = printed(("made-up/model", "snapshot 0123456789ab, license mit"))
+
+
+def unseen(at, look=None, says=HAS_A_LICENCE):
+    """A runner whose preflight does not see the weight cache; ``look``: what its look on the machine ends with, and
+    ``says``: what it prints."""
     config, listed = runner(at)
     said = json.loads(config.read_text())
     said["programs"]["preflight"] += ["--weights", "deferred"]
     if look is not None:
-        said["programs"]["weights"] = ["{python}", "-c", f"raise SystemExit({look})", "{preflight_request}"]
+        program = f"print({says!r})\nraise SystemExit({look})"
+        said["programs"]["weights"] = ["{python}", "-c", program, "{preflight_request}"]
     config.write_text(json.dumps(said))
     (at / "run").mkdir()
     return new_sample.take(target(), config, at / "run", listed)
@@ -786,7 +855,7 @@ def test_weights_the_preflight_did_not_see_need_a_look_on_the_machine(tmp_path):
 def test_a_machine_that_has_the_weights_samples(tmp_path):
     entry, _ = unseen(tmp_path, look=0)
     assert kept(tmp_path)[0] == [entry]
-    assert json.loads((tmp_path / "run/new/weights.json").read_text()) == {"exit": 0}
+    assert json.loads((tmp_path / "run/new/weights.json").read_text()) == {"exit": 0, "status": "present"}
 
 
 @needs_parts
@@ -796,10 +865,48 @@ def test_nothing_is_sampled_where_the_look_for_the_weights_does_not_end_with_0(t
         unseen(tmp_path, look=look)
     assert stop.value.stage == "new sample: machine"
     assert stop.value.public.startswith(
-        "The model's weights were not found on the machine, so nothing was sampled."
+        "The model's weights did not pass the look on the machine, so nothing was sampled."
     )
     assert machine_of(tmp_path)["gone_verified"] and kept(tmp_path) == ([], [])
     assert not (tmp_path / "run/new/capture").exists()
+
+
+@needs_parts
+@pytest.mark.parametrize(
+    "says",
+    [
+        "",
+        "weights: present",
+        printed(("made-up/model", "snapshot 0123456789ab, the cache names no license")),
+        printed(("made-up/model", "snapshot 0123456789ab, license # pending")),
+        printed(("made-up/model", "snapshot 0123456789ab, license [other, unknown]")),
+    ],
+    ids=["nothing", "no repository", "no licence", "a comment", "a list of placeholders"],
+)
+def test_a_look_that_ends_with_0_and_shows_no_licence_samples_nothing(tmp_path, says):
+    with pytest.raises(new_sample.Stop) as stop:
+        unseen(tmp_path, look=0, says=says)
+    assert stop.value.stage == "new sample: licence" and "licence" in stop.value.public
+    assert machine_of(tmp_path)["gone_verified"] and kept(tmp_path) == ([], [])
+    assert not (tmp_path / "run/new/capture").exists()
+
+
+def test_the_repositories_of_a_look_that_may_not_be_sampled():
+    said = printed(
+        ("a/named", "snapshot 0, license apache-2.0, mit"),
+        ("a/none", "snapshot 1, the cache names no license"),
+        (
+            "a/placeholder",
+            "snapshot 2, no pinned revision: this is what the server takes now, license unknown",
+        ),
+        ("/models/a directory", "directory model, license mit"),
+    )
+    assert weights_first.unlicensed(said, []) == ["a/none", "a/placeholder"]
+    assert weights_first.unlicensed(said, ["a/none"]) == ["a/placeholder"]
+    assert weights_first.unlicensed("weights: present", ["a/none"]) == ["the weights"]
+    # a line that does not say present is not taken for it, whatever licence it names
+    gone = printed(("a/named", "snapshot 0, license mit"), status="restricted")
+    assert weights_first.unlicensed(gone, []) == ["a/named"]
 
 
 # The dependency preflight's own documents, not hand-written ones: its program is run on a made-up AITER source and a
@@ -983,16 +1090,6 @@ def test_the_preflights_own_document_is_read_as_it_means(tmp_path, verdict, serv
 
 
 @needs_preflight
-def test_weights_without_a_model_card_ask_for_no_machine_though_the_preflight_calls_them_present(tmp_path):
-    asked, plan = made_up_request(tmp_path, True)
-    next((tmp_path / "hub").glob("models--*/snapshots/*/README.md")).unlink()
-    rc, said, of_request = preflight_of(tmp_path, asked)
-    fault = verdicts.preflight_fault(said, of_request, plan)
-    assert fault and fault[0] == ["licence"], (rc, said.get("why"))
-    assert verdicts.preflight_fault(said, of_request, plan, ["made-up/model"]) is None
-
-
-@needs_preflight
 @pytest.mark.skipif(
     not PREFLIGHT.with_name("preflight_checkout.py").is_file(),
     reason="the dependency check of this repository does not hold a checkout to its commit",
@@ -1012,14 +1109,31 @@ def test_a_checkout_that_was_changed_after_its_commit_asks_for_no_machine(tmp_pa
     assert "so no machine was asked for" in stop.value.public
 
 
+# The front matter of a model card; None: the snapshot has no README. Only "licence" names one.
+CARDS = {
+    "licence": "license: mit",
+    "no card": None,
+    "empty licence": "license: ",
+    "only a comment": "license: # absent",
+    "unknown and a comment": "license: unknown # not known",
+    "null": "license: null",
+    "other": "license: other",
+    "a list of placeholders": "license: [other, unknown]",
+    "lines of placeholders": "license:\n  - unknown\n  - other",
+    "gated": "license: mit\nextra_gated_prompt: agree first",
+}
+REPO = "zai-org/GLM-5.2-FP8"
+
+
 def made_up_cache(at, repo, card=True):
-    """A HF hub cache that holds ``repo``: one safetensors file of four bytes, and with ``card`` a README that names
-    its licence."""
+    """A HF hub cache that holds ``repo``: one safetensors file of four bytes. ``card``: True for a README that names a
+    licence, False or None for none, else the front matter to write."""
     held = at / "hub" / f"models--{repo.replace('/', '--')}"
     snapshot = held / "snapshots" / ("1" * 40)
     header = json.dumps({"w": {"dtype": "U8", "shape": [4], "data_offsets": [0, 4]}}).encode()
     files(held, {"refs/main": "1" * 40})
-    files(snapshot, {"config.json": "{}"} | ({"README.md": "---\nlicense: mit\n---\n"} if card else {}))
+    front = {True: CARDS["licence"], False: None}.get(card, card)
+    files(snapshot, {"config.json": "{}"} | ({} if front is None else {"README.md": f"---\n{front}\n---\n"}))
     (snapshot / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header + bytes(4))
 
 
@@ -1039,52 +1153,108 @@ def runner_tree(at, aiter_head):
     return tree, at / "images.json"
 
 
-@needs_parts
-@needs_preflight
-@pytest.mark.parametrize(
-    "on_the_machine",
-    [
-        "the weights",
-        "an empty cache",
-        pytest.param(
-            "weights with no README",
-            marks=pytest.mark.xfail(
-                reason="the dependency check's `weights` still ends with 0 for weights that name no licence"
-            ),
-        ),
-    ],
-)
-def test_the_request_of_a_run_is_one_the_preflight_reads(tmp_path, on_the_machine):
-    config, listed = runner(tmp_path)
+def checked_runner(at, card, seen, accepted=None):
+    """A runner whose dependency check is the real program, over a checkout, an AITER and a weight cache made up here;
+    ``card``: the model card of the weights, of CARDS (None: the cache holds no weights); ``seen``: the check itself is
+    given the cache, else only the look on the machine is."""
+    config, listed = runner(at)
     said = json.loads(config.read_text())
     check = ["{python}", "-B", str(PREFLIGHT)]
     asked = ["--request", "{preflight_request}"]
-    source, head = aiter_source(tmp_path)
-    tree, record = runner_tree(tmp_path, head)
-    (tmp_path / "hub").mkdir()
-    if on_the_machine != "an empty cache":
-        made_up_cache(tmp_path, "zai-org/GLM-5.2-FP8", card=on_the_machine == "the weights")
+    source, head = aiter_source(at)
+    tree, record = runner_tree(at, head)
+    (at / "hub").mkdir()
+    if card is not None:
+        made_up_cache(at, REPO, CARDS.get(card, card))
     said["programs"]["preflight"] = [*check, "check", *asked, "--out", "{preflight}"]
-    # the preflight is given no cache, so it defers; the look on the machine is given one
-    said["programs"]["weights"] = [*check, "weights", *asked, "--hub", str(tmp_path / "hub")]
+    said["programs"]["weights"] = [*check, "weights", *asked, "--hub", str(at / "hub")]
     said["preflight_request"] = {
         "sources": {"aiter": str(source), "aiter_image": str(source)},
         "inventory": str(record),
     }
+    said["preflight_request"] |= {"hub": str(at / "hub")} if seen else {}
+    said["preflight_request"] |= {"accepted_licenses": accepted} if accepted else {}
     said |= {"tree": str(tree), "uncommitted_tree": False}
     config.write_text(json.dumps(said))
-    (tmp_path / "run").mkdir()
+    (at / "run").mkdir()
+    return config, listed
+
+
+def documents_of(at):
+    work = at / "run/new"
+    answer, plan = (json.loads((work / name).read_text()) for name in ("preflight.json", "plan.json"))
+    return answer, plan, verdicts.digest((work / "preflight_request.json").read_bytes())
+
+
+# Weights are sampled where their card names a licence and gates nothing, or the runner's owner accepted them.
+@needs_parts
+@needs_preflight
+@pytest.mark.parametrize("accepted", [False, True], ids=["not accepted", "accepted"])
+@pytest.mark.parametrize("card", CARDS)
+def test_the_licence_decides_before_a_machine_is_asked_for_where_the_check_sees_the_weights(
+    tmp_path, card, accepted
+):
+    config, listed = checked_runner(tmp_path, card, seen=True, accepted=[REPO] if accepted else None)
+    if card == "licence" or accepted:
+        entry, _ = new_sample.take(target(), config, tmp_path / "run", listed)
+        assert kept(tmp_path)[0] == [entry] and machine_of(tmp_path)["gone_verified"]
+        assert not (tmp_path / "run/new/weights.json").exists()
+        return
+    with pytest.raises(new_sample.Stop) as stop:
+        new_sample.take(target(), config, tmp_path / "run", listed)
+    assert stop.value.stage == "new sample: preflight"
+    assert "so no machine was asked for" in stop.value.public and "licence" in stop.value.public
+    assert machine_of(tmp_path) is None and not (tmp_path / "machine").exists()
+    assert kept(tmp_path) == ([], [])
+
+
+@needs_parts
+@needs_preflight
+@pytest.mark.parametrize("accepted", [False, True], ids=["not accepted", "accepted"])
+@pytest.mark.parametrize("card", CARDS)
+def test_the_licence_decides_on_the_machine_where_the_check_did_not_see_the_weights(tmp_path, card, accepted):
+    config, listed = checked_runner(tmp_path, card, seen=False, accepted=[REPO] if accepted else None)
+    stopped = None
+    try:
+        new_sample.take(target(), config, tmp_path / "run", listed)
+    except new_sample.Stop as stop:
+        stopped = stop
+    answer, plan, of_request = documents_of(tmp_path)
+    # the check passed, left the weights to the machine, and a machine was had: only then is the look what decides
+    accepted_by = [REPO] if accepted else []
+    assert verdicts.preflight_fault(answer, of_request, plan, accepted_by) is None, answer["why"]
+    assert answer["weights"]["status"] == "deferred" and machine_of(tmp_path)["gone_verified"]
+    look = json.loads((tmp_path / "run/new/weights.json").read_text())
+    if card == "licence" or accepted:
+        assert stopped is None, stopped
+        assert look == {"exit": 0, "status": "present"} and len(kept(tmp_path)[0]) == 1
+        return
+    assert stopped is not None and stopped.stage == "new sample: licence", (stopped, look)
+    assert stopped.public.startswith(
+        "The licence of the model's weights was not verified or accepted, so nothing was sampled."
+    )
+    assert "stand-in machine was stopped and checked to be gone" in stopped.public
+    assert look == {"exit": 3, "status": "restricted"}
+    assert not (tmp_path / "run/new/capture").exists() and not (tmp_path / "run/new/admission.json").exists()
+    assert kept(tmp_path) == ([], [])
+
+
+@needs_parts
+@needs_preflight
+@pytest.mark.parametrize("on_the_machine", ["the weights", "an empty cache", "weights with no README"])
+def test_the_request_of_a_run_is_one_the_preflight_reads(tmp_path, on_the_machine):
+    card = {"the weights": "licence", "an empty cache": None, "weights with no README": "no card"}[
+        on_the_machine
+    ]
+    # the preflight is given no cache, so it defers; the look on the machine is given one
+    config, listed = checked_runner(tmp_path, card=card, seen=False)
     stopped = None
     try:
         new_sample.take(target(), config, tmp_path / "run", listed)
     except new_sample.Stop as stop:
         stopped = stop
     work = tmp_path / "run/new"
-    answer, plan = (
-        json.loads((work / "preflight.json").read_text()),
-        json.loads((work / "plan.json").read_text()),
-    )
-    of_request = verdicts.digest((work / "preflight_request.json").read_bytes())
+    answer, plan, of_request = documents_of(tmp_path)
     # what the program's record of images does not settle: the request itself was understood
     assert answer["request_file_sha256"] == of_request
     assert answer["verified"]["plugin"]["ok"] and answer["verified"]["server_params"]["ok"], answer["why"]
@@ -1093,6 +1263,10 @@ def test_the_request_of_a_run_is_one_the_preflight_reads(tmp_path, on_the_machin
     assert answer["weights"]["status"] == "deferred" and machine_of(tmp_path)["gone_verified"]
     if on_the_machine == "the weights":
         assert stopped is None, stopped
-        assert json.loads((work / "weights.json").read_text()) == {"exit": 0} and len(kept(tmp_path)[0]) == 1
+        assert json.loads((work / "weights.json").read_text())["exit"] == 0 and len(kept(tmp_path)[0]) == 1
     else:
-        assert "weights were not found on the machine" in stopped.public and kept(tmp_path) == ([], [])
+        said = {
+            "an empty cache": "weights were not found",
+            "weights with no README": "licence of the model's weights",
+        }
+        assert said[on_the_machine] in stopped.public and kept(tmp_path) == ([], [])

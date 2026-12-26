@@ -109,7 +109,9 @@ def settings_of(path):
         wrong += [] if words(said["programs"].get("weights", ["none"])) else ["programs.weights"]
         wrong += [] if type(said["rehearsal"]) is bool else ["rehearsal"]
         accepted = said["preflight_request"].get("accepted_licenses", [])
-        wrong += [] if isinstance(accepted, list) else ["preflight_request.accepted_licenses"]
+        # a list of names: in a string, or in anything else, "in" would take a part of a name for the whole
+        listed = isinstance(accepted, list) and all(isinstance(repo, str) for repo in accepted)
+        wrong += [] if listed else ["preflight_request.accepted_licenses"]
         stand_ins = ["provider"] if said["provider"] == "fake" else []
         stand_ins += [
             f"programs.{name}"
@@ -249,6 +251,19 @@ def clear(path):
         path.unlink(missing_ok=True)
 
 
+def look_stop(failed, record, why):
+    """The Stop for a look for the weights, on the machine, that did not end with 0."""
+    machine = provider.said_of(record)
+    if failed.get("status") == "restricted":
+        said = "The licence of the model's weights was not verified or accepted, so nothing was sampled."
+        return Stop("licence", f"{said} {machine}", why)
+    if failed.get("status") == "missing":
+        said = "The model's weights were not found on the machine, so nothing was sampled."
+    else:
+        said = "The model's weights did not pass the look on the machine, so nothing was sampled."
+    return Stop("machine", f"{said} {machine}", why)
+
+
 def sample_on_a_machine(settings, plan, work, deadline, values, look):
     """Step 4 and 5; ``look``: look for the weights on the machine before sampling. Returns the sentence on what became of
     the machine."""
@@ -260,14 +275,16 @@ def sample_on_a_machine(settings, plan, work, deadline, values, look):
     looked = work / "weights.json"
     if look:
         first = command_of(settings, "weights", values)
+        accepted = settings["preflight_request"].get("accepted_licenses", [])
         command = [sys.executable, "-B", str(HERE / "weights_first.py"), str(looked)] + [
+            json.dumps(accepted),
             json.dumps(first),
             json.dumps(command),
         ]
 
-    def not_found():
+    def failed_look():
         said = verdicts.read(looked) if look else None
-        return isinstance(said, dict) and said.get("exit") != 0
+        return said if isinstance(said, dict) and said.get("exit") != 0 else None
 
     job = {
         "name": plan["request"],
@@ -280,18 +297,17 @@ def sample_on_a_machine(settings, plan, work, deadline, values, look):
     try:
         provider.run_on(machines, job, record, path, plan["limits_s"]["start"], settings.get("poll_s", 5.0))
     except provider.MachineError as error:
-        said = (
-            "The model's weights were not found on the machine, so nothing was sampled."
-            if not_found()
-            else error
-        )
-        raise Stop("machine", f"{said} {provider.said_of(record)}", str(error)) from error
+        if failed := failed_look():
+            raise look_stop(failed, record, str(error)) from error
+        raise Stop("machine", f"{error} {provider.said_of(record)}", str(error)) from error
     except (provider.Interrupted, KeyboardInterrupt) as error:
         raise Stop("machine", f"Sampling was interrupted. {provider.said_of(record)}") from error
     except Exception as error:
         public = f"The provider of machines failed. {provider.said_of(record)}"
         raise Stop("machine", public, f"{type(error).__name__}: {error}") from error
-    if look and verdicts.read(looked) != {"exit": 0}:
+    if failed := failed_look():
+        raise look_stop(failed, record, "the job ended well though the look for the weights did not")
+    if look and not isinstance(verdicts.read(looked), dict):
         public = (
             f"The weights were not looked for on the machine, so nothing is kept. {provider.said_of(record)}"
         )

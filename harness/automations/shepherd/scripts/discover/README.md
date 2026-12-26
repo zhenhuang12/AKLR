@@ -161,8 +161,11 @@ a document of another shape, or one that does not name the files of this run by 
   `request_file_sha256` of the request this run wrote, and `weights.status` present, deferred or not_named. No machine is
   asked for otherwise. Where it says they are present, `weights.repos` has to name each repository's licence, or the
   runner's owner to have accepted it (`preflight_request.accepted_licenses`). Where the weights were deferred or not
-  named, the runner's `weights` program looks for them on the machine before anything is sampled, and only its exit code
-  0 goes on: that program answers for their licence there.
+  named, the runner's `weights` program looks for them on the machine before anything is sampled. It prints what
+  `preflight.py weights` prints, and sampling goes on only where it ends with 0 and each repository's line names a licence
+  or the owner accepted the repository. A refusal for the licence, by the check's document or by the look, is said to be
+  the licence's. A licence is read as identifiers with commas between them (`mit`, `apache-2.0, mit`), none of them a
+  word such as `other`, `unknown` or `null`; written any other way it is not read.
 - Admission (`sample-admission/1`): `verdict` pass; the checks `sample_present`, `baseline_present`, `capture_check`,
   `lost_kernels`, `disturbance_gate`, `step_time` and `route_record` once each; `capture_sums_sha256`, the sum of the list
   of sums of `capture/`; and `step_time_sha256` of `step_time.json`, whose `usable` is true and whose

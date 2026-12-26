@@ -2,13 +2,14 @@
 admission's record before the sample is kept. What has to be there is listed here and nowhere else. A document of any
 other shape does not pass, and nothing in one is taken on trust: it has to name the files of this run by their sums.
 
-The ``..._fault`` functions return None for a document that passes, else ``(named, detail)``: the required items that
-are not met, which may be said outside the runner, and what else is wrong, which stays there.
+The ``..._fault`` functions return None for a document that passes, else ``(named, detail)``: what is not met, which
+may be said outside the runner and is never empty, and what else is wrong, which stays there.
 """
 
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 
 PREFLIGHT = "dependency-preflight/1"
@@ -20,6 +21,12 @@ EXCUSED = ("interface", "enabled")
 # What it may say of the weights where it lets a run go on; where it did not see them, they are looked for on the machine.
 WEIGHTS_SEEN = ("present",)
 WEIGHTS_UNSEEN = ("deferred", "not_named")
+# How a licence identifier is written, and the words that stand where none is named. The dependency check reads model
+# cards with a table of its own; this one is applied to what is said here, whatever the check took it for.
+LICENCE_ID = re.compile(r"(?=[0-9._+-]*[A-Za-z])[A-Za-z0-9][A-Za-z0-9._+-]*")
+NOT_A_LICENCE = frozenset(
+    "other unknown none null n-a na tbd todo pending undefined unspecified unlicensed true false yes no".split()
+)
 # What admission has to have checked, each once and passed.
 ADMISSION = (
     "sample_present",
@@ -70,6 +77,13 @@ def checks_of(said):
     return held, problems
 
 
+def names_a_licence(said):
+    """Whether ``said``, what is given as a licence, is one identifier, or several with commas between them, none of them
+    a word that stands where none is named. What is written another way (a comment, a list in brackets) is not read."""
+    names = [name.strip() for name in said.split(",")] if isinstance(said, str) else [""]
+    return all(LICENCE_ID.fullmatch(name) and name.lower() not in NOT_A_LICENCE for name in names)
+
+
 def licence_faults(weights, accepted):
     """What keeps weights the preflight says are there from being taken: each repository has to name its licence, or be
     one the runner's owner accepted."""
@@ -79,8 +93,13 @@ def licence_faults(weights, accepted):
     return [
         f"the licence of {shown(repo.get('repo'))} was not read"
         for repo in repos
-        if not (isinstance(repo.get("license"), str) and repo["license"]) and repo.get("repo") not in accepted
+        if not names_a_licence(repo.get("license")) and repo.get("repo") not in accepted
     ]
+
+
+def refused(named, problems, otherwise):
+    """What a ``..._fault`` function returns: a refusal always names something, ``otherwise`` where no one item does."""
+    return (named or [otherwise], "; ".join(problems)[:600]) if named or problems else None
 
 
 def preflight_fault(said, request_sha256, plan, accepted=()):
@@ -110,18 +129,24 @@ def preflight_fault(said, request_sha256, plan, accepted=()):
     ]
 
     weights = said.get("weights") if isinstance(said.get("weights"), dict) else {}
-    if weights.get("status") not in WEIGHTS_SEEN + WEIGHTS_UNSEEN:
-        problems.append(f"what it says of the weights is {shown(weights.get('status'))}")
-    elif weights["status"] in WEIGHTS_SEEN and (unread := licence_faults(weights, accepted)):
-        missing.append("licence")
+    status, unread = weights.get("status"), []
+    if status not in WEIGHTS_SEEN + WEIGHTS_UNSEEN:
+        problems.append(f"what it says of the weights is {shown(status)}")
+    elif status in WEIGHTS_SEEN:
+        unread = licence_faults(weights, accepted)
         problems += unread
+    # the preflight may refuse them for their licence itself: that is said as much as where this program does
+    if unread or status == "restricted" or not all(ok is True for ok in held.get("license", [])):
+        missing.append("licence")
+    if status == "missing":
+        missing.append("weights")
 
     inputs = said.get("inputs") if isinstance(said.get("inputs"), dict) else {}
     looked_at = {"image": "image", "aklr_commit": "commit", "recipe_json_sha256": "recipe_sha256"}
     problems += [
         f"it looked at another {name}" for name, key in looked_at.items() if inputs.get(name) != plan[key]
     ]
-    return (missing, "; ".join(problems)[:600]) if missing or problems else None
+    return refused(missing, problems, "what its document says as a whole")
 
 
 def admission_fault(said, sums_sha256, step_time_sha256):
@@ -144,7 +169,7 @@ def admission_fault(said, sums_sha256, step_time_sha256):
         problems.append("it is not the record of this sample")
     if step_time_sha256 is None or said.get("step_time_sha256") != step_time_sha256:
         problems.append("it is not the record of these step times")
-    return (missing, "; ".join(problems)[:600]) if missing or problems else None
+    return refused(missing, problems, "what its record says as a whole")
 
 
 def step_time_fault(said):
