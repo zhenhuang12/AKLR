@@ -1,24 +1,26 @@
 """The checked questions of one sample as a list a person can act on, the most valuable first.
 
-    rank.py --pack <evidence dir> --merged merged.json --out <new dir> [--about about.json] [--bounds bounds.json]
+    rank.py --pack <evidence dir> --merged merged.json --out <new dir> [--about about.json]
+            [--compared compared.json] [--tree <AKLR tree> | --contracts contracts.json]
 
-``--accuracy`` is what is asked of a contract whose error bounds would let a kernel be less exact than the native one,
-which AKLR's validation does not compare. The program reads the bounds, from the pack's AKLR tree or from ``--bounds``:
-what the answers say of it decides nothing.
+It changes no verdict. It puts each question that AKLR could take over into one of five lists. The first two are work to
+hand out, the third is a comparison to make first, and the others are never handed out:
 
-    condition  (default) a new kernel may be written, and is only taken when its error is not above the native one's; a
-               kernel that exists is held until the two were compared
-    hold       such a question is held
-    contract   the contract's own bounds are enough
-
-It changes no verdict. It puts each question that AKLR could take over into one of four lists:
-
-    reuse   wiring alone serves it: a measured, passing point exists for these sizes
-    kernel  the interface fits, a kernel or a measurement is missing
-    hold    disputed, or not confirmed by the independent review: listed with why, never handed out
+    reuse   wiring alone serves it: a measured, passing point exists for these sizes, and ``--compared`` shows that the
+            kernel's error is not above the native kernel's
+    kernel  the interface fits, a kernel or a measurement is missing; the new kernel has to show the same
+    check   as reuse, and nobody compared the two kernels yet
+    hold    disputed, not confirmed by the independent review, or less exact than native: listed with why
     low     the most it could gain is under LOW of the step
 
-The bound is what the step would save if every launch of the question took no longer than the shortest launches of the
+AKLR holds a kernel to its contract's reference and never to the native kernel. So neither the contract's bounds, not
+even bounds of zero, nor what an answer says of the numerics shows that a kernel may take the native one's place: only the
+errors of both do, on the same inputs, against one reference, of every output and of every input written in place.
+
+Which these are is read from the AKLR tree that ``--tree`` names, whose Python is run for it, or from what
+contract_facts.py wrote of one. The tree that a pack names is never run: a pack may come from anywhere.
+
+The gain is what the step would save if every launch of the question took no longer than the shortest launches of the
 sample take: its time in the step x (1 - launch floor / its median launch). It is an upper bound, not a forecast.
 ``about`` (JSON) says what the report is of: load, versions, commit, run, how it was made.
 """
@@ -26,6 +28,7 @@ sample take: its time in the step x (1 - launch floor / its median launch). It i
 import argparse
 import hashlib
 import json
+import math
 import re
 import subprocess
 import sys
@@ -34,14 +37,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # the source trees whose frames a report shows of a stack
 PACKAGES = ("aklr", "aiter", "sglang", "vllm")
-ACCURACY = ("condition", "hold", "contract")
 LOW = 0.001
 COMMENT_LIMIT = 60000  # GitHub takes 65536 characters in one comment
 LISTED = ("declined", "route_missing", "points_missing")
-LISTS = ("reuse", "kernel", "hold", "low")
+LISTS = ("reuse", "kernel", "check", "hold", "low")
+KINDS = {"reuse": "interface reuse", "kernel": "kernel needed", "check": "compare first"}
+# What two kernels' errors against one reference may be compared in: each is 0 for no error and grows with it. A ratio in
+# dB or a similarity runs the other way.
+METRICS = ("max_abs", "mean_abs", "rmse", "relative_l2", "max_ulp", "mismatches")
 TITLES = {
     "reuse": "Interface reuse: wiring alone reaches a kernel that is measured",
     "kernel": "Kernel needed: the contract takes the call, a kernel or its measurement is missing",
+    "check": "Compare first: a measured kernel exists, whether it is as exact as the native one is not known",
     "hold": "On hold, not handed out",
     "low": "Low gain, not handed out",
 }
@@ -62,8 +69,7 @@ NAMES |= OTHERS
 HOLDS = {
     "replaces_aiter": "it would replace an AITER function, or a function that only wraps one AITER call",
     "numeric_difference": "it differs from native at extreme values, such as a precision floor: a person has to accept that",
-    "accuracy_line": "the contract's bounds are against a reference and allow more error than native: a person has to settle it",
-    "accuracy_not_compared": "the error of the kernel that exists was never compared with the native one's",
+    "less_exact": "the kernel that exists is less exact than the native one",
     "rule_unread": "whether it keeps the plugin rule could not be decided",
     "does_not_bind": "the arguments do not bind as they are written",
     "incomplete": "the cost, the risk, why it is not served or the two sides' number formats are missing",
@@ -120,6 +126,8 @@ def stack_of(pack, question):
     """One sampled stack of the question that passes the call site: the framework's and AKLR's frames, outer first."""
     site = question["originals"][0].get("call_site") or {}
     for i in question["covers"]:
+        if not re.fullmatch(r"\w[\w.-]*", i):
+            raise SystemExit(f"{i!r} is no item of a pack")
         item = json.loads((pack / "items" / f"{i}.json").read_text())
         for stack in item.get("stacks", []):
             frames = [f for f in stack["frames"] if f.get("package") in PACKAGES]
@@ -141,33 +149,69 @@ def why_native(one):
     return "not given"
 
 
-def bounds_of(pack):
-    """{contract: its error bounds that allow any error} of the pack's AKLR tree."""
-    tree = json.loads((pack / "index.json").read_text())["inputs"]["tree"]["path"]
-    command = [sys.executable, "-B", str(HERE / "error_bounds.py"), "--tree", tree]
+def facts_of(tree):
+    """{contract: its outputs, the inputs its kernel writes in place, its bounds} of a tree the caller trusts."""
+    command = [sys.executable, "-B", str(HERE / "contract_facts.py"), "--tree", str(tree)]
     done = subprocess.run(command, capture_output=True, text=True, timeout=600)
     if done.returncode:
-        raise SystemExit(f"the error bounds of AKLR's contracts cannot be read: {done.stderr[-400:]}")
+        raise SystemExit(f"the contracts of {tree} cannot be read: {done.stderr[-400:]}")
     return json.loads(done.stdout.splitlines()[-1])
 
 
-def accuracy_of(question, bounds, accuracy):
-    """(holds by name, the condition a kernel has to meet or None). One contract that is not known counts as one that
-    allows an error."""
-    named = {(one.get("takeover") or {}).get("contract") for one in question["originals"]}
-    loose = {str(c): bounds.get(c, ["its bounds could not be read"]) for c in named if bounds.get(c, True)}
-    if question["verdict"] not in LISTED or not loose or accuracy == "contract":
-        return {}, None
-    said = "; ".join(f"{contract}: {', '.join(held)}" for contract, held in sorted(loose.items()))
-    if accuracy == "hold":
-        return {"accuracy_line": said}, None
-    if question.get("after_wiring") == "ready":
-        return {"accuracy_not_compared": said}, None
-    return {}, (
-        "On the same inputs the new kernel's measured error must not be above the native kernel's, or it is not taken; "
-        f"passing the contract's bounds alone does not count ({said}). Compare every output against one reference with "
-        "one metric. Margin: 5% of the native error, and 1 ulp more for a metric that takes a maximum. No tool measures "
-        "the native kernel's error yet: that comes first"
+def passed(one):
+    """What of the call two measurements have to share: each tensor's name, shape and dtype."""
+    return sorted((str(a.get("name")), list(a.get("shape") or []), str(a.get("dtype"))) for a in one)
+
+
+def compared_with_native(one, facts, compared):
+    """(whether the errors of both kernels are known for this call, why not or what is less exact)."""
+    contract = (one.get("takeover") or {}).get("contract")
+    said, held = compared.get(one.get("id")), facts.get(contract)
+    if not isinstance(said, dict):
+        return False, "nobody measured both kernels' errors on the same inputs"
+    if not held:
+        return False, f"which tensors {contract} writes is not known: give --tree or --contracts"
+    if said.get("contract") != contract or passed(said.get("args") or []) != passed(one.get("args") or []):
+        return False, "the comparison is of another contract or of other arguments"
+    if said.get("metric") not in METRICS:
+        return False, f"the comparison's metric is none of {', '.join(METRICS)}"
+    if missing := [k for k in ("inputs", "reference", "source") if not str(said.get(k) or "").strip()]:
+        return False, f"the comparison does not give its {', '.join(missing)}"
+    absent = set(said.get("absent") or [])
+    if extra := sorted(absent - set(held.get("optional") or [])):
+        return False, f"the comparison leaves out {', '.join(extra)}, which every call writes"
+    names = sorted({*held["outputs"], *held["written_in_place"]} - absent)
+    sides = [said.get(side) for side in ("native", "aklr")]
+    if not names or not all(
+        isinstance(side, dict)
+        and sorted(side) == names
+        and all(type(size) in (int, float) and math.isfinite(size) and size >= 0 for size in side.values())
+        for side in sides
+    ):
+        return False, f"the comparison needs both kernels' error of each of {', '.join(names)}"
+    native, aklr = sides
+    worse = [f"{n} {aklr[n]:g} over {native[n]:g}" for n in names if aklr[n] > native[n]]
+    return True, f"{said['metric']}: {', '.join(worse)}" if worse else None
+
+
+def condition_of(question, facts):
+    """What the errors of a kernel have to show before it may take the native one's place, by contract."""
+    asked = []
+    for contract in sorted(
+        {str((one.get("takeover") or {}).get("contract")) for one in question["originals"]}
+    ):
+        held = facts.get(contract)
+        names = sorted({*held["outputs"], *held["written_in_place"]}) if held else []
+        which = ", ".join(names) or "every output and every input written in place"
+        bounds = (
+            f"; its own bounds, {', '.join(held['bounds'])}, are not enough"
+            if held and held["bounds"]
+            else ""
+        )
+        asked.append(f"{contract}: {which}{bounds}")
+    return (
+        "On the same inputs and against one reference, the kernel's measured error is not above the native kernel's, "
+        f"for each of these ({'; '.join(asked)})"
     )
 
 
@@ -196,26 +240,32 @@ def holds_of(question):
 
 def priority(which, gain):
     """P1 first. Cheap and worth half a percent, then cheap or worth one percent, then the rest."""
-    if which == "reuse":
+    if which in ("reuse", "check"):
         return "P1" if gain >= 0.005 else "P2"
     return "P2" if gain >= 0.01 else "P3"
 
 
-def ranked(pack, merged, times, bounds, accuracy):
+def list_of(question, holds, gain, facts, compared):
+    """(the list a question belongs to, what is not compared yet)."""
+    if question.get("after_wiring") != "ready":
+        # what the new kernel has to show settles what an answer said of the numerics
+        holds.pop("numeric_difference", None)
+        return "hold" if holds else "low" if gain < LOW else "kernel", None
+    known = [compared_with_native(one, facts, compared) for one in question["originals"]]
+    if worse := [why for is_known, why in known if is_known and why]:
+        holds["less_exact"] = "; ".join(worse)
+    open_ = "; ".join(dict.fromkeys(why for is_known, why in known if not is_known)) or None
+    return "hold" if holds else "low" if gain < LOW else "check" if open_ else "reuse", open_
+
+
+def ranked(pack, merged, times, facts, compared):
     lists = {name: [] for name in LISTS}
     for question in merged["questions"]:
         if question["verdict"] not in LISTED and not question.get("earlier"):
             continue
         share, gain = times.bound(question["covers"], question.get("reached"))
         holds = holds_of(question)
-        by_bound, condition = accuracy_of(question, bounds, accuracy)
-        if (
-            accuracy == "contract" or condition
-        ):  # settled by the bounds, or by what the new kernel has to show
-            holds.pop("numeric_difference", None)
-        holds |= by_bound
-        ready = question.get("after_wiring") == "ready"
-        which = "hold" if holds else "low" if gain < LOW else "reuse" if ready else "kernel"
+        which, not_compared = list_of(question, holds, gain, facts, compared)
         one = question["originals"][0]
         lists[which].append(
             {
@@ -228,9 +278,10 @@ def ranked(pack, merged, times, bounds, accuracy):
                 "gain_bound_of_step": round(gain, 6),
                 "reached": question.get("reached") or {},
                 "gain_bound_of_request": end_to_end(times, gain),
-                "priority": priority(which, gain) if which in ("reuse", "kernel") else None,
+                "priority": priority(which, gain) if which in KINDS else None,
                 "holds": holds,
-                "accuracy_condition": condition,
+                "accuracy_condition": condition_of(question, facts) if which in KINDS else None,
+                "not_compared": not_compared,
                 "contract": (one.get("takeover") or {}).get("contract"),
                 "call_site": one.get("call_site") or {"file": "?", "line": 0, "function": "?"},
                 "args": one.get("args") or [],
@@ -256,8 +307,9 @@ def end_to_end(times, gain):
 VERIFY = {
     "reuse": "Switch only this route in one and the same stack: first see in the log that the kernel serves, then compare the "
     "outputs, then the step time",
-    "kernel": "Measure the kernel for these sizes on one GPU first, exact enough and no slower than the kernel that runs now; then "
-    "wire the route and compare the outputs and the step time",
+    "check": "Measure both kernels' errors as the accuracy condition says, and only then wire the route",
+    "kernel": "Measure the kernel for these sizes on one GPU first: its error not above the native kernel's and no slower than "
+    "it; then wire the route and compare the outputs and the step time",
 }
 
 
@@ -322,7 +374,9 @@ def details(question, which, times):
         out.append(
             f"- **Call site**{head}: {code(site['file'] + ':' + str(site['line']))} {code(site['function'])}"
         )
-        args = "; ".join(f"{code(a['name'])} {a['shape']} {a.get('dtype')}" for a in one["args"])
+        args = "; ".join(
+            f"{code(a['name'])} {plain(a['shape'])} {plain(a.get('dtype'))}" for a in one["args"]
+        )
         out.append(f"- **Arguments**: {args}")
         out.append(
             f"- **How AKLR takes it**: contract {code(takeover.get('contract'))}. {plain(takeover.get('change'))}"
@@ -357,13 +411,15 @@ def details(question, which, times):
             out.append(f"- **Number formats**: {'the same' if held.get('same') else 'different'}. {sides}")
         if one.get("numeric_difference"):
             out.append(f"- **Numeric difference**: {plain(one['numeric_difference'])}")
-        if question.get("accuracy_condition"):
-            out.append(f"- **Accuracy condition**: {plain(question['accuracy_condition'])}")
         if one.get("plugin_rule"):
             out.append(
                 f"- **Plugin rule**: {plain(one['plugin_rule'])}. {plain(one.get('plugin_rule_basis'))}"
             )
         out.append(f"- **Analysis**: {plain(one.get('why'))}")
+    if which in KINDS:
+        out.append(f"- **Accuracy condition**: {plain(question['accuracy_condition'])}")
+    if question["not_compared"]:
+        out.append(f"- **Not compared yet**: {plain(question['not_compared'])}")
     if which in VERIFY:
         out.append(f"- **How to verify**: {VERIFY[which]}")
     if question["stack"]:
@@ -389,7 +445,8 @@ def report(lists, merged, times, about):
     out += [
         "",
         f"**{len(given)} to hand out** (interface reuse {len(lists['reuse'])}, kernel needed {len(lists['kernel'])}), "
-        f"together at most {total:.2%} of the step; on hold {len(lists['hold'])}, low gain {len(lists['low'])}.",
+        f"together at most {total:.2%} of the step; {len(lists['check'])} to compare first, on hold {len(lists['hold'])}, "
+        f"low gain {len(lists['low'])}.",
     ]
     if not given:
         out.append(
@@ -400,14 +457,14 @@ def report(lists, merged, times, about):
         "Every gain is an upper bound and was not measured on a GPU; a profiled step is longer than one without the profiler.",
         "",
     ]
-    if given:
+    if given or lists["check"]:
         out += [
             "| Priority | Question | Kind | Call site | Contract | At most of the step |",
             "|---|---|---|---|---|---|",
         ]
-        for which in ("reuse", "kernel"):
+        for which in KINDS:
             out += [
-                f"| {q['priority']} | {q['id']} | {'interface reuse' if which == 'reuse' else 'kernel needed'} | "
+                f"| {q['priority']} | {q['id']} | {KINDS[which]} | "
                 f"{code(q['call_site']['function'])} | {code(q['contract'])} | {q['gain_bound_of_step']:.2%} |"
                 for q in lists[which]
             ]
@@ -460,30 +517,35 @@ def main(argv=None):
     parser.add_argument("--merged", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--about", type=Path)
-    parser.add_argument(
-        "--bounds", type=Path, help="{contract: [bounds that allow an error]}, instead of the tree's own"
+    parser.add_argument("--compared", type=Path, help="{question part: the errors of both kernels}")
+    known = parser.add_mutually_exclusive_group()
+    known.add_argument(
+        "--tree", type=Path, help="an AKLR tree you trust: its Python is run to read its contracts"
     )
-    parser.add_argument("--accuracy", choices=ACCURACY, default="condition")
+    known.add_argument("--contracts", type=Path, help="what contract_facts.py wrote of such a tree")
     args = parser.parse_args(argv)
     if args.out.exists() and any(args.out.iterdir()):
         raise SystemExit(f"{args.out} is not empty: a ranked list is written once")
     merged = json.loads(args.merged.read_text())
     times = Times(json.loads((args.pack / "time.json").read_text()))
     about = json.loads(args.about.read_text()) if args.about else {}
-    bounds = json.loads(args.bounds.read_text()) if args.bounds else bounds_of(args.pack)
-    lists = ranked(args.pack, merged, times, bounds, args.accuracy)
+    facts = (
+        json.loads(args.contracts.read_text()) if args.contracts else facts_of(args.tree) if args.tree else {}
+    )
+    compared = json.loads(args.compared.read_text()) if args.compared else {}
+    lists = ranked(args.pack, merged, times, facts, compared)
     full = report(lists, merged, times, about)
     args.out.mkdir(parents=True, exist_ok=True)
     said = {
-        "schema": "aklr-ranked/1",
+        "schema": "aklr-ranked/2",
         "about": about,
         "low_under": LOW,
-        "accuracy": args.accuracy,
         "step_us_median": times.step_us,
         "step_from": times.step_from,
         "launch_floor_us": times.floor_us,
         "merged_sha256": hashlib.sha256(args.merged.read_bytes()).hexdigest(),
         "suggested": len(lists["reuse"]) + len(lists["kernel"]),
+        "to_compare": len(lists["check"]),
         **lists,
     }
     (args.out / "ranked.json").write_text(json.dumps(said, ensure_ascii=False, indent=1) + "\n")

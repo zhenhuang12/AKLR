@@ -1,4 +1,4 @@
-"""One table over the phases of a sample: every question handed out, the most valuable first.
+"""One table over the phases of a sample: every question to hand out or to compare first, the most valuable first.
 
     overview.py --out overview.md decode=<dir>/ranked.json prefill=<dir>/ranked.json
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rank import code, plain  # noqa: E402
+from rank import KINDS, code, plain  # noqa: E402
 
 HEAD = [
     "| # | Priority | Question | Phase | Kind | Call site | Contract | At most of the step | At most of a request |",
@@ -23,7 +23,7 @@ HEAD = [
 
 def rows_of(phases):
     for phase, said in phases.items():
-        for which in ("reuse", "kernel"):
+        for which in KINDS:
             for question in said[which]:
                 yield phase, which, question
 
@@ -39,7 +39,7 @@ def overview(phases):
     ]
     counts = "; ".join(
         f"{p}: {s['suggested']} to hand out (interface reuse {len(s['reuse'])}, kernel needed {len(s['kernel'])}), "
-        f"on hold {len(s['hold'])}, low gain {len(s['low'])}"
+        f"{len(s['check'])} to compare first, on hold {len(s['hold'])}, low gain {len(s['low'])}"
         for p, s in phases.items()
     )
     out += [f"**{counts}**", ""]
@@ -72,7 +72,7 @@ def overview(phases):
         request = f"{q['gain_bound_of_request']:.2%}" if q["gain_bound_of_request"] is not None else "—"
         out.append(
             f"| {n} | {q['priority']} | {q['id']} | {phase} | "
-            f"{'interface reuse' if which == 'reuse' else 'kernel needed'} | {code(q['call_site']['function'])} | "
+            f"{KINDS[which]} | {code(q['call_site']['function'])} | "
             f"{code(q['contract'])} | {q['gain_bound_of_step']:.2%} | {request} |"
         )
     return "\n".join(out) + "\n"

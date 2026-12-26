@@ -1,9 +1,0 @@
-{
- "example_exact_topk@1.0": [],
- "gemm@1.0": [
-  "out: SQNR >= 45 dB"
- ],
- "rmsnorm@1.0": [
-  "normalized: error <= 0.01 + 0.01 * |reference|"
- ]
-}

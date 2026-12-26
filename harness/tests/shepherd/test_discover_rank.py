@@ -8,7 +8,7 @@ import pytest
 
 RANK = Path(__file__).resolve().parents[2] / "automations/shepherd/scripts/discover/campaign/rank"
 sys.path.insert(0, str(RANK))
-import error_bounds  # noqa: E402
+import contract_facts  # noqa: E402
 import overview  # noqa: E402
 import rank  # noqa: E402
 
@@ -36,11 +36,28 @@ def question(name, covers, share=0.01, ready="ready", review=True, **more):
     return out | {"review": {"stands": review, "reason": "read the source", "by": "r1"}} | more
 
 
+ARGS = [{"name": "x", "shape": [240, 5120], "dtype": "bfloat16"}]
+
+
+def comparison(**more):
+    """Both kernels' errors for the call of ``question``, the kernel of AKLR no less exact."""
+    said = {
+        "contract": "gemm@1.0",
+        "args": ARGS,
+        "metric": "max_abs",
+        "inputs": "seed 0",
+        "reference": "fp32",
+    }
+    return said | {"source": "errors.json", "native": {"out": 0.02}, "aklr": {"out": 0.02}} | more
+
+
+SHOWN = {f"g1:Q{n}": comparison() for n in range(60)}
+
+
 @pytest.fixture
-def world(tmp_path, monkeypatch):
-    # the lists are looked at apart from the accuracy: no contract here allows an error unless a test says so
-    monkeypatch.setattr(rank, "bounds_of", lambda pack: world_bounds)
-    world_bounds = {"gemm@1.0": []}
+def world(tmp_path):
+    # the lists are looked at apart from the accuracy: a kernel that exists was compared unless a test says otherwise
+    contracts = {"gemm@1.0": {"outputs": ["out"], "optional": [], "written_in_place": [], "bounds": []}}
     pack = tmp_path / "pack"
     (pack / "items").mkdir(parents=True)
     frames = [
@@ -64,17 +81,21 @@ def world(tmp_path, monkeypatch):
         json.dumps({"step_us_median": 1000.0, "launch_floor_us": 4.0, "items": items})
     )
 
-    def run(*questions, about=None, accuracy=None, **more):
+    def run(*questions, about=None, compared=SHOWN, extra=(), **more):
         merged = tmp_path / "merged.json"
         merged.write_text(json.dumps({"questions": list(questions), "conflicts": [], "near": []} | more))
         out = tmp_path / f"out{len(list(tmp_path.glob('out*')))}"
         said = tmp_path / "about.json"
         said.write_text(json.dumps(about or {}))
         command = ["--pack", str(pack), "--merged", str(merged), "--out", str(out), "--about", str(said)]
-        assert rank.main(command + (["--accuracy", accuracy] if accuracy else [])) == 0
+        for name, held in (("contracts", contracts), ("compared", compared)):
+            if held is not None:
+                (tmp_path / f"{name}.json").write_text(json.dumps(held))
+                command += [f"--{name}", str(tmp_path / f"{name}.json")]
+        assert rank.main([*command, *extra]) == 0
         return json.loads((out / "ranked.json").read_text()), (out / "report.md").read_text()
 
-    run.pack, run.bounds = pack, world_bounds
+    run.pack, run.contracts = pack, contracts
     return run
 
 
@@ -296,47 +317,145 @@ DIFFERS = {"dispatch": {"to": "hold", "holds": ["numeric_difference"], "said": [
 
 
 @pytest.mark.parametrize(
+    "bounds", [[], ["out: SQNR >= 45 dB"]], ids=["bounds of zero", "bounds that allow an error"]
+)
+@pytest.mark.parametrize("numerics", [{}, {"numerics": SAME}], ids=["said nothing", "said to be the same"])
+def test_a_kernel_that_exists_is_compared_with_the_native_one_before_it_is_handed_out(
+    world, bounds, numerics
+):
+    """Neither the contract's bounds nor the word of an answer shows that it is as exact as the native kernel."""
+    world.contracts["gemm@1.0"]["bounds"] = bounds
+    asked = question("Q2", ["h2"], one=numerics)
+    got, text = world(asked, compared=None)
+    assert ids(got, "check") == ["Q2"] and (got["suggested"], got["to_compare"]) == (0, 1)
+    assert "nobody measured both kernels' errors" in text and "has nothing to hand out" in text
+    assert "| P1 | Q2 | compare first |" in text and "only then wire the route" in text
+    got, text = world(asked)
+    assert ids(got, "reuse") == ["Q2"] and (got["suggested"], got["to_compare"]) == (1, 0)
+    assert "Not compared yet" not in text
+
+
+def test_a_kernel_that_is_less_exact_is_held(world):
+    worse = comparison(native={"out": 0.02}, aklr={"out": 0.0201})
+    got, text = world(question("Q2", ["h2"]), compared={"g1:Q2": worse})
+    assert (
+        ids(got, "hold") == ["Q2"]
+        and got["hold"][0]["holds"]["less_exact"] == "max_abs: out 0.0201 over 0.02"
+    )
+    assert "less exact than the native one (max_abs: out 0.0201 over 0.02)" in text
+
+
+OTHER_ROWS = [ARGS[0] | {"shape": [48, 5120]}]
+
+
+@pytest.mark.parametrize(
+    "more, says",
+    [
+        ({"contract": "bmm@1.0"}, "another contract"),
+        ({"args": OTHER_ROWS}, "other arguments"),
+        ({"args": [ARGS[0] | {"dtype": "float32"}]}, "other arguments"),
+        ({"metric": "sqnr_db"}, "metric is none of"),
+        ({"inputs": " "}, "does not give its inputs"),
+        ({"reference": None}, "does not give its reference"),
+        ({"source": ""}, "does not give its source"),
+        ({"native": {"out": 0.02}, "aklr": {}}, "error of each of out"),
+        ({"native": {"out": None}}, "error of each of out"),
+        ({"aklr": {"out": float("nan")}}, "error of each of out"),
+        ({"aklr": {"out": -1}}, "error of each of out"),
+        ({"aklr": {"out": True}}, "error of each of out"),
+        ({"absent": ["out"]}, "leaves out out"),
+    ],
+)
+def test_a_comparison_that_shows_nothing_of_this_call_leaves_it_to_compare(world, more, says):
+    got, _ = world(question("Q2", ["h2"]), compared={"g1:Q2": comparison(**more)})
+    assert ids(got, "check") == ["Q2"] and says in got["check"][0]["not_compared"]
+
+
+def test_what_a_kernel_writes_in_place_is_compared_like_an_output(world):
+    world.contracts["gemm@1.0"] |= {
+        "outputs": ["out", "tail"],
+        "optional": ["tail"],
+        "written_in_place": ["cache"],
+    }
+    both = {"out": 0.0, "cache": 0.0}
+    got, _ = world(question("Q2", ["h2"]), compared={"g1:Q2": comparison(native=both, aklr=both)})
+    assert "each of cache, out, tail" in got["check"][0]["not_compared"]
+    got, _ = world(
+        question("Q2", ["h2"]), compared={"g1:Q2": comparison(native=both, aklr=both, absent=["tail"])}
+    )
+    assert ids(got, "reuse") == ["Q2"]
+    got, _ = world(
+        question("Q2", ["h2"]),
+        compared={"g1:Q2": comparison(native=both, aklr=both | {"cache": 1.0}, absent=["tail"])},
+    )
+    assert ids(got, "hold") == ["Q2"]
+
+
+def test_every_part_of_a_question_is_compared(world):
+    asked = question("Q2", ["h2"])
+    asked["originals"].append(asked["originals"][0] | {"id": "g2:A"})
+    assert ids(world(asked)[0], "check") == ["Q2"]
+    assert ids(world(asked, compared=SHOWN | {"g2:A": comparison()})[0], "reuse") == ["Q2"]
+
+
+def test_a_contract_nobody_looked_up_leaves_its_kernel_to_compare(world):
+    del world.contracts["gemm@1.0"]
+    got, text = world(question("Q2", ["h2"]))
+    assert "give --tree or --contracts" in got["check"][0]["not_compared"]
+    assert "every output and every input written in place" in text
+
+
+@pytest.mark.parametrize(
     "more", [{"one": {"numerics": SAME}}, DIFFERS], ids=["said to be the same", "said to differ"]
 )
-@pytest.mark.parametrize("ready", ["ready", "needs_points"])
-def test_what_an_answer_says_of_the_numerics_does_not_decide_where_the_bounds_allow_an_error(
-    world, more, ready
-):
+def test_a_new_kernel_carries_the_condition_whatever_the_answer_says(world, more):
     """One contract and one kind of call were held in one run and handed out in the next, by the word of the answer."""
-    world.bounds["gemm@1.0"] = ["out: SQNR >= 45 dB"]
-    got, said = world(question("Q2", ["h2"], ready=ready, **more), accuracy="hold")
-    assert ids(got, "hold") == ["Q2"] and got["suggested"] == 0 and got["accuracy"] == "hold"
-    assert "SQNR >= 45 dB" in got["hold"][0]["holds"]["accuracy_line"] and "a person has to settle it" in said
-
-    got, said = world(question("Q2", ["h2"], ready=ready, **more))
-    assert got["accuracy"] == "condition"
-    if ready == "ready":
-        assert ids(got, "hold") == ["Q2"] and "accuracy_not_compared" in got["hold"][0]["holds"]
-    else:
-        assert (
-            ids(got, "kernel") == ["Q2"]
-            and "must not be above the native kernel's" in got["kernel"][0]["accuracy_condition"]
-        )
-        assert "Accuracy condition" in said
-
-    got, _ = world(question("Q2", ["h2"], ready=ready, **more), accuracy="contract")
-    assert ids(got, "reuse" if ready == "ready" else "kernel") == ["Q2"]
+    world.contracts["gemm@1.0"]["bounds"] = ["out: SQNR >= 45 dB"]
+    got, text = world(question("Q2", ["h2"], ready="needs_points", **more), compared=None)
+    assert ids(got, "kernel") == ["Q2"] and got["suggested"] == 1
+    said = got["kernel"][0]["accuracy_condition"]
+    assert "not above the native kernel's" in said and "SQNR >= 45 dB, are not enough" in said
+    assert "**Accuracy condition**" in text
 
 
-def test_a_contract_whose_bounds_are_not_known_counts_as_one_that_allows_an_error(world):
-    """It is said to be ready: a kernel that exists was never compared with the native one."""
-    got, _ = world(
-        question("Q2", ["h2"], one={"takeover": {"contract": "gone@1.0", "params": {}, "change": ""}})
-    )
-    assert "its bounds could not be read" in got["hold"][0]["holds"]["accuracy_not_compared"]
+def test_a_difference_the_answer_names_holds_a_kernel_that_exists(world):
+    """The compared inputs may not hold the extreme values it is about."""
+    got, _ = world(question("Q2", ["h2"], **DIFFERS))
+    assert list(got["hold"][0]["holds"]) == ["numeric_difference"]
 
 
-def test_an_exact_contract_and_the_other_holds_are_left_alone(world):
-    got, _ = world(question("Q2", ["h2"]))
-    assert ids(got, "reuse") == ["Q2"] and got["reuse"][0]["accuracy_condition"] is None
-    world.bounds["gemm@1.0"] = ["out: SQNR >= 45 dB"]
-    got, _ = world(question("Q2", ["h2"], ready="needs_points", review=False), accuracy="condition")
-    assert list(got["hold"][0]["holds"]) == ["not_confirmed"]
+def test_the_other_holds_come_before_the_comparison(world):
+    got, _ = world(question("Q2", ["h2"], review=False), compared=None)
+    assert ids(got, "hold") == ["Q2"] and list(got["hold"][0]["holds"]) == ["not_confirmed"]
+
+
+def test_the_tree_a_pack_names_is_never_run(world, tmp_path):
+    """A pack may come from anywhere, and importing a tree runs its Python."""
+    ran = tmp_path / "ran"
+    planted(tmp_path / "tree", f"open({str(ran)!r}, 'w').close()\n")
+    (world.pack / "index.json").write_text(json.dumps({"inputs": {"tree": {"path": str(tmp_path / "tree")}}}))
+    world(question("Q2", ["h2"]))
+    command = ["--pack", str(world.pack), "--merged", str(tmp_path / "merged.json")]
+    assert rank.main([*command, "--out", str(tmp_path / "bare")]) == 0
+    assert not ran.exists()
+    assert rank.main([*command, "--out", str(tmp_path / "told"), "--tree", str(tmp_path / "tree")]) == 0
+    assert ran.exists()
+
+
+@pytest.mark.parametrize("name", ["../h2", "a/b", "/etc/x", ".h2", ""])
+def test_an_item_s_name_is_no_path(world, name):
+    path = world.pack / "time.json"
+    said = json.loads(path.read_text())
+    said["items"][name] = said["items"]["h2"]
+    path.write_text(json.dumps(said))
+    with pytest.raises(SystemExit, match="is no item of a pack"):
+        world(question("Q2", [name]))
+
+
+def test_no_text_in_the_arguments_acts_on_github(world):
+    bad = "@someone <b>"
+    _, text = world(question("Q2", ["h2"], one={"args": [{"name": "x", "shape": [bad], "dtype": bad}]}))
+    assert "@someone" not in text and "<b>" not in text
 
 
 # One table over the phases: they share one order only when both say what they are of a request.
@@ -348,9 +467,9 @@ def asked(name, priority, step, request):
     return out | {"call_site": site, "contract": "gemm@1.0"}
 
 
-def phase(reuse=(), kernel=()):
-    said = {"reuse": list(reuse), "kernel": list(kernel), "hold": [], "low": [], "about": {"Load": "a/b"}}
-    return said | {"suggested": len(reuse) + len(kernel)}
+def phase(reuse=(), kernel=(), check=()):
+    said = {"reuse": list(reuse), "kernel": list(kernel), "check": list(check), "hold": [], "low": []}
+    return said | {"suggested": len(reuse) + len(kernel), "about": {"Load": "a/b"}}
 
 
 def order(text):
@@ -388,7 +507,7 @@ def test_it_reads_what_rank_wrote(tmp_path):
     assert "`fD1`" in (tmp_path / "o.md").read_text() and "Load: a/b" in (tmp_path / "o.md").read_text()
 
 
-# The example beside the programs, and the bounds of a tree.
+# The example beside the programs, and what is read of a tree.
 
 EXAMPLE = RANK / "example"
 
@@ -397,7 +516,9 @@ def test_the_example_gives_the_reports_that_are_kept_with_it(tmp_path):
     """The commands of the README, so what it shows is what the programs write."""
     for name in ("decode", "prefill"):
         command = ["--pack", str(EXAMPLE / name / "pack"), "--merged", str(EXAMPLE / name / "merged.json")]
-        command += ["--bounds", str(EXAMPLE / "bounds.json"), "--about", str(EXAMPLE / "about.json")]
+        command += ["--contracts", str(EXAMPLE / "contracts.json"), "--about", str(EXAMPLE / "about.json")]
+        if (EXAMPLE / name / "compared.json").is_file():
+            command += ["--compared", str(EXAMPLE / name / "compared.json")]
         assert rank.main([*command, "--out", str(tmp_path / name)]) == 0
         assert (tmp_path / name / "report.md").read_text() == (EXAMPLE / f"expected/{name}.md").read_text()
     phases = [f"{name}={tmp_path / name / 'ranked.json'}" for name in ("decode", "prefill")]
@@ -405,11 +526,7 @@ def test_the_example_gives_the_reports_that_are_kept_with_it(tmp_path):
     assert (tmp_path / "overview.md").read_text() == (EXAMPLE / "expected/overview.md").read_text()
 
 
-TREE = {
-    "aklr/__init__.py": "",
-    "aklr/core/__init__.py": "",
-    "aklr/core/contract/__init__.py": "",
-    "aklr/core/contract/registry.py": """
+TREE = """
 from types import SimpleNamespace as N
 
 near = N(kind="tolerance", absolute_tolerance=0, relative_tolerance=0.01)
@@ -423,37 +540,43 @@ class ContractRegistry:
         return cls()
 
     def contracts(self):
-        held = {"out": N(error_bounds=[(None, sqnr), (None, sqnr)])}
-        cache = {"x": N(), "cache": N(error_bounds=[(None, near)])}
-        yield N(contract_id="near@1.0", outputs=held, inputs=cache)
+        out = {"out": N(error_bounds=[(None, sqnr), (None, sqnr)]), "tail": N(present_when="has_tail")}
+        cache = {"x": N(mutable=False), "cache": N(mutable=True, error_bounds=[(None, near)]), "eps": N()}
+        yield N(contract_id="near@1.0", outputs=out, inputs=cache)
         yield N(contract_id="exact@1.0", outputs={"ids": N(error_bounds=[(None, exact)])}, inputs={})
-""",
-}
+"""
 
 
-def test_the_bounds_are_read_from_the_tree_the_pack_names(tmp_path):
-    """Outputs, and the inputs a kernel writes in place; the tree is another process's import, never this one's."""
-    for name, text in TREE.items():
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(text)
-    (tmp_path / "index.json").write_text(json.dumps({"inputs": {"tree": {"path": str(tmp_path)}}}))
+def planted(tree, first=""):
+    package = tree / "aklr/core/contract"
+    package.mkdir(parents=True)
+    for directory in (tree / "aklr", tree / "aklr/core", package):
+        (directory / "__init__.py").touch()
+    (package / "registry.py").write_text(first + TREE)
+    return tree
 
-    # Another test may have imported the real package before this test started.
-    def loaded():
-        return {k: v for k, v in sys.modules.items() if k == "aklr" or k.startswith("aklr.")}
 
+def loaded():
+    return {name: module for name, module in sys.modules.items() if name.partition(".")[0] == "aklr"}
+
+
+def test_the_contracts_are_read_in_a_process_of_their_own(tmp_path):
     before = loaded()
-    assert rank.bounds_of(tmp_path) == {
-        "near@1.0": ["out: SQNR >= 45 dB", "cache: error <= 0 + 0.01 * |reference|"],
-        "exact@1.0": [],
+    assert rank.facts_of(planted(tmp_path / "tree")) == {
+        "near@1.0": {
+            "outputs": ["out", "tail"],
+            "optional": ["tail"],
+            "written_in_place": ["cache"],
+            "bounds": ["out: SQNR >= 45 dB", "cache: error <= 0 + 0.01 * |reference|"],
+        },
+        "exact@1.0": {"outputs": ["ids"], "optional": [], "written_in_place": [], "bounds": []},
     }
     assert loaded() == before
 
 
 def test_a_directory_that_is_no_tree_stops_it(tmp_path, capsys):
     with pytest.raises(SystemExit):
-        error_bounds.main(["--tree", str(tmp_path)])
+        contract_facts.main(["--tree", str(tmp_path)])
     assert "is no AKLR tree" in capsys.readouterr().err
-    (tmp_path / "index.json").write_text(json.dumps({"inputs": {"tree": {"path": str(tmp_path)}}}))
     with pytest.raises(SystemExit, match="cannot be read"):
-        rank.bounds_of(tmp_path)
+        rank.facts_of(tmp_path)

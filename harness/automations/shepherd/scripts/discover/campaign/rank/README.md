@@ -1,13 +1,13 @@
 # From checked questions to a ranked list
 
-Two programs that turn the checked and reviewed questions of one sample into a list a person can act on. They need
+Programs that turn the checked and reviewed questions of one sample into a list a person can act on. They need
 Python 3.12 and nothing else: no GPU, no model, no credentials. They change no verdict and write to no service.
 
 | Program | Reads | Writes |
 |---|---|---|
 | `rank.py` | one phase: the evidence pack and the merged questions | `ranked.json`, `report.md` (fits one GitHub comment), `report_full.md` |
 | `overview.py` | the `ranked.json` of every phase | one table over the phases |
-| `error_bounds.py` | an AKLR tree | the error bounds of its contracts; `rank.py` calls it when `--bounds` is not given |
+| `contract_facts.py` | an AKLR tree you trust | what each contract writes, and its error bounds |
 
 ## Try it
 
@@ -17,7 +17,8 @@ Python 3.12 and nothing else: no GPU, no model, no credentials. They change no v
 OUT=$(mktemp -d)
 for phase in decode prefill; do
   python3 rank.py --pack example/$phase/pack --merged example/$phase/merged.json \
-    --bounds example/bounds.json --about example/about.json --out $OUT/$phase
+    --contracts example/contracts.json --about example/about.json --out $OUT/$phase \
+    $([ $phase = decode ] && echo --compared example/decode/compared.json)
 done
 python3 overview.py --out $OUT/overview.md decode=$OUT/decode/ranked.json prefill=$OUT/prefill/ranked.json
 diff $OUT/decode/report.md example/expected/decode.md && diff $OUT/overview.md example/expected/overview.md
@@ -28,41 +29,52 @@ diff $OUT/decode/report.md example/expected/decode.md && diff $OUT/overview.md e
 
 ## What decides the list
 
-| List | A question is there when |
-|---|---|
-| `reuse` | wiring alone serves it: a measured, passing point exists for these sizes |
-| `kernel` | the contract takes the call, a kernel or its measurement is missing |
-| `hold` | it is disputed, or the independent review did not confirm it; the report says why |
-| `low` | the most it could gain is under 0.1% of the step |
+| List | A question is there when | Hand out |
+|---|---|---|
+| `reuse` | a measured, passing point exists for these sizes, and `--compared` shows its error is not above the native kernel's | yes |
+| `kernel` | the contract takes the call, a kernel or its measurement is missing | yes, with the accuracy condition |
+| `check` | as `reuse`, and nobody compared the two kernels yet | the comparison, not the wiring |
+| `hold` | it is disputed, the review did not confirm it, or the kernel is less exact than the native one; the report says why | no |
+| `low` | the most it could gain is under 0.1% of the step | no |
 
+- **A contract's bounds do not settle the accuracy, not even bounds of zero.** AKLR holds a kernel to its contract's
+  reference and never to the native kernel, and a bound of zero can go with a comparison of the contract's own, such as
+  one of ids in any order. What an answer says of the numerics settles nothing either.
 - **The gain is an upper bound.** It is the question's share of the step times (1 - launch floor / median launch). It
   knows nothing of memory bandwidth, so it is far too high for a kernel that already runs at the memory's speed.
-- **Accuracy is decided by the contract's bounds, not by what an answer says.** Most contracts are held to a float32
-  reference, which allows more error than the native kernel may have. By default (`--accuracy condition`) a new kernel
-  for such a contract carries the condition that its measured error is not above the native kernel's on the same
-  inputs, and a kernel that exists is held until the two were compared. `--accuracy hold` holds both.
 - **Two phases share one order only when the pack says how much of a request each phase is.**
+
+## The comparison
+
+`--compared` names a file with one entry for each part of a question, by the part's `id`
+([example](example/decode/compared.json)):
+
+- `contract` and `args`: the same as the part's. A comparison at other sizes or dtypes is not taken.
+- `native` and `aklr`: the error of each kernel, a number for every output and for every input the kernel writes in
+  place, such as a cache. An output that this call does not have goes in `absent`.
+- `metric`: `max_abs`, `mean_abs`, `rmse`, `relative_l2`, `max_ulp` or `mismatches`, each smaller for the better kernel.
+- `inputs`, `reference` and `source`: which inputs both kernels ran on, what both were compared with, where the numbers are.
+
+The program checks that the entry is of this call and complete, and that no error is above the native one. It cannot see
+whether the numbers were measured as said: whoever hands the work out reads `source`.
+
+## Packs from other people
+
+`rank.py` never runs what a pack names. Which tensors a contract writes comes from the AKLR tree that you name with
+`--tree`, whose Python is run for it, or from a file made of such a tree:
+
+```bash
+python3 contract_facts.py --tree <AKLR tree you trust> --out contracts.json
+```
+
+Without either, a kernel that exists stays in `check`.
 
 ## Input
 
 - `pack/time.json`: `step_us_median`, or `step_us_baseline` with `"step_from": "baseline"`; `launch_floor_us`; and per
   item `us_per_step`, `one_launch_us_median` and optionally `off_critical_path`. `request.phase_fraction` is optional.
 - `pack/items/<id>.json`: the item's sampled `stacks`, each a list of `frames` from the inside out.
-- `pack/index.json`: `inputs.tree.path`, the AKLR tree. Only read without `--bounds`.
 - `merged.json`: `questions`, each with `verdict`, `covers`, `share`, `originals` and `review`. The files in `example/`
   hold every field that is read.
-- `--bounds`: `{contract: [bounds that allow an error]}`; an empty list says the contract is exact, and a contract
-  that is not in the file counts as one that allows an error.
 
 What an agent or a trace wrote is put in the report as one line, without HTML, images or mentions.
-
-## Before dispatch
-
-This is a planning report. A zero tolerance in a contract can still be paired with a custom
-comparison, such as comparing IDs in any order. Treat every reuse row as a candidate. Verify
-the native and candidate errors on the same inputs for every output and input modified in place
-before dispatching it. A high rank cannot supply that evidence.
-
-Use `--bounds` for portable examples and for packs from other people. Without this argument the
-helper imports Python code from the AKLR checkout named in the evidence pack. Use that mode only
-with a trusted pack and a trusted local checkout.

@@ -4,7 +4,7 @@
 - Framework: SGLang
 - Origin: campaign/rank/example, not a measurement
 
-**2 to hand out** (interface reuse 1, kernel needed 1), together at most 8.50% of the step; on hold 1, low gain 1.
+**2 to hand out** (interface reuse 1, kernel needed 1), together at most 8.50% of the step; 0 to compare first, on hold 1, low gain 1.
 
 Every gain is an upper bound and was not measured on a GPU; a profiled step is longer than one without the profiler.
 
@@ -27,6 +27,7 @@ Every gain is an upper bound and was not measured on a GPU; a profiled step is l
 - **Risk**: Other callers of the route see the wider condition as well.
 - **Plugin rule**: ok. The framework function computes the bias, the groups and the selection.
 - **Analysis**: The route asks for this contract, and its condition on the number of rows sends the call back.
+- **Accuracy condition**: On the same inputs and against one reference, the kernel's measured error is not above the native kernel's, for each of these (example_exact_topk@1.0: ids, values)
 - **How to verify**: Switch only this route in one and the same stack: first see in the log that the kernel serves, then compare the outputs, then the step time
 
 <details><summary>Sampled call stack, outer first</summary>
@@ -52,10 +53,10 @@ aiter/ops/topk.py:41 biased_grouped_topk
 - **Cost**: One route and one point.
 - **Risk**: The weight is shared with the draft model.
 - **Number formats**: the same. native: sums in fp32, writes bf16 (`aiter/ops/gemm.py:88`); AKLR: sums in fp32, writes bf16 (`aklr/ops/gemm/contract.py:30`)
-- **Accuracy condition**: On the same inputs the new kernel's measured error must not be above the native kernel's, or it is not taken; passing the contract's bounds alone does not count (gemm@1.0: out: SQNR >= 45 dB). Compare every output against one reference with one metric. Margin: 5% of the native error, and 1 ulp more for a metric that takes a maximum. No tool measures the native kernel's error yet: that comes first
 - **Plugin rule**: ok. The framework function reshapes, multiplies and splits the heads.
 - **Analysis**: The contract takes the call: two dense matrices, one of them transposed.
-- **How to verify**: Measure the kernel for these sizes on one GPU first, exact enough and no slower than the kernel that runs now; then wire the route and compare the outputs and the step time
+- **Accuracy condition**: On the same inputs and against one reference, the kernel's measured error is not above the native kernel's, for each of these (gemm@1.0: out; its own bounds, out: SQNR >= 45 dB, are not enough)
+- **How to verify**: Measure the kernel for these sizes on one GPU first: its error not above the native kernel's and no slower than it; then wire the route and compare the outputs and the step time
 
 <details><summary>Sampled call stack, outer first</summary>
 
@@ -71,7 +72,7 @@ aiter/ops/gemm.py:88 gemm
 
 #### — · Q3 · ExampleLayer.normalize
 - **Upper bound of the gain**: at most 0.50% of the step, at most 0.45% of the whole request. It takes 2.50% of the step (300 us a step, 5.0 us a launch); step 12.00 ms (baseline), launch floor 4.0 us. A bound, not a forecast
-- **Why it is on hold**: the independent review did not confirm it (The epsilon that the caller passes was not found in the source.); the error of the kernel that exists was never compared with the native one's (rmsnorm@1.0: normalized: error &lt;= 0.01 + 0.01 * |reference|)
+- **Why it is on hold**: the independent review did not confirm it (The epsilon that the caller passes was not found in the source.)
 - **Call site**: `sglang/srt/models/example.py:402` `ExampleLayer.normalize`
 - **Arguments**: `x` [240, 5120] bfloat16
 - **How AKLR takes it**: contract `rmsnorm@1.0`. Add a route on the layer's normalization.
@@ -82,6 +83,7 @@ aiter/ops/gemm.py:88 gemm
 - **Risk**: None known.
 - **Plugin rule**: ok. The function picks the weight and the epsilon.
 - **Analysis**: A normalization without a residual add.
+- **Not compared yet**: nobody measured both kernels' errors on the same inputs
 
 <details><summary>Sampled call stack, outer first</summary>
 
@@ -105,7 +107,6 @@ aiter/ops/rmsnorm.py:57 rmsnorm
 - **Once wired**: a kernel, a point or a measurement is missing
 - **Cost**: One point.
 - **Risk**: None known.
-- **Accuracy condition**: On the same inputs the new kernel's measured error must not be above the native kernel's, or it is not taken; passing the contract's bounds alone does not count (rmsnorm@1.0: normalized: error &lt;= 0.01 + 0.01 * |reference|). Compare every output against one reference with one metric. Margin: 5% of the native error, and 1 ulp more for a metric that takes a maximum. No tool measures the native kernel's error yet: that comes first
 - **Plugin rule**: ok. The route is there.
 - **Analysis**: The route asks for the contract; the size has no point.
 

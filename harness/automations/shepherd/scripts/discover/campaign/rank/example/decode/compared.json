@@ -1,0 +1,34 @@
+{
+ "g1:Q1": {
+  "contract": "example_exact_topk@1.0",
+  "args": [
+   {
+    "name": "scores",
+    "shape": [
+     240,
+     256
+    ],
+    "dtype": "float32"
+   },
+   {
+    "name": "bias",
+    "shape": [
+     256
+    ],
+    "dtype": "float32"
+   }
+  ],
+  "metric": "mismatches",
+  "inputs": "made up: 16 recorded calls",
+  "reference": "made up: the reference of the contract, ids sorted within a row",
+  "source": "made up",
+  "native": {
+   "values": 0,
+   "ids": 0
+  },
+  "aklr": {
+   "values": 0,
+   "ids": 0
+  }
+ }
+}
