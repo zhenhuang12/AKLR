@@ -437,11 +437,17 @@ def test_the_bounds_are_read_from_the_tree_the_pack_names(tmp_path):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text)
     (tmp_path / "index.json").write_text(json.dumps({"inputs": {"tree": {"path": str(tmp_path)}}}))
+
+    # Another test may have imported the real package before this test started.
+    def loaded():
+        return {k: v for k, v in sys.modules.items() if k == "aklr" or k.startswith("aklr.")}
+
+    before = loaded()
     assert rank.bounds_of(tmp_path) == {
         "near@1.0": ["out: SQNR >= 45 dB", "cache: error <= 0 + 0.01 * |reference|"],
         "exact@1.0": [],
     }
-    assert "aklr" not in sys.modules
+    assert loaded() == before
 
 
 def test_a_directory_that_is_no_tree_stops_it(tmp_path, capsys):
