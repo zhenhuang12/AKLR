@@ -969,3 +969,36 @@ def test_a_draft_model_needs_a_license_too(tmp_path, request_of):
         ("draft", "restricted"),
     ]
     assert with_weights(tmp_path, request_of, accepted_licenses=["org/draft"])["verdict"] == "pass"
+
+
+@pytest.mark.parametrize("paths", [None, [{"routes": "sglang"}]], ids=["every path", "routes only"])
+def test_a_capture_runs_with_every_contract_on(request_of, paths):
+    changed = {"purpose": "capture"} | ({"paths": paths} if paths else {})
+    env = {"AKLR_AITER_PLUGIN": "1", "AKLR_SGLANG_PLUGIN": "1"}
+    assert preflight.evaluate(request_of(env=env | {"AKLR_DISABLE": "0"}, **changed))["verdict"] == "pass"
+    doc = preflight.evaluate(request_of(env=env | {"AKLR_DISABLE": "gemm@1.0"}, **changed))
+    assert doc["verdict"] == "blocked" and "plugin" in not_verified(doc), doc["why"]
+    assert "AKLR_DISABLE turns off gemm@1.0" in doc["why"], doc["why"]
+
+
+@pytest.mark.parametrize("purpose", ["takeover", "capture", "replay", "control"])
+def test_an_aiter_that_was_not_read_is_not_verified(tmp_path, request_of, purpose):
+    env = {"AKLR_AITER_PLUGIN": "1", "AKLR_SGLANG_PLUGIN": "1"}
+    env |= {"AKLR_DISABLE": "1"} if purpose == "control" else {}
+    sources = {"aiter": str(tmp_path / "aiter"), "aiter_image": str(tmp_path / "absent")}
+    read = preflight.evaluate(request_of(purpose=purpose, env=env))
+    assert read["verified"]["aiter"]["ok"], read["why"]
+    doc = preflight.evaluate(request_of(purpose=purpose, env=env, sources=sources))
+    assert doc["verdict"] == "blocked" and "aiter" in not_verified(doc), doc["why"]
+
+
+def test_a_value_the_request_and_the_recipe_disagree_on_is_not_written_down(tmp_path, request_of):
+    made = recipe()
+    made["launch"]["env"] |= {"HF_TOKEN": "", "MODE": "recipe-says"}
+    (tmp_path / "recipe.json").write_text(json.dumps(made))
+    env = {"AKLR_AITER_PLUGIN": "1", "AKLR_SGLANG_PLUGIN": "1"}
+    doc = preflight.evaluate(request_of(env=env | {"HF_TOKEN": "made-up-credential", "MODE": "run-says"}))
+    assert doc["verdict"] == "blocked" and "server_params" in not_verified(doc), doc["why"]
+    assert "HF_TOKEN" in doc["why"] or any("HF_TOKEN" in row["why"] for row in doc["checks"]), doc["checks"]
+    written = json.dumps(doc)
+    assert not [value for value in ("made-up-credential", "run-says", "recipe-says") if value in written]

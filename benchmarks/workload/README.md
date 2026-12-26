@@ -85,9 +85,13 @@ python3 benchmarks/workload/preflight.py weights --request request.json --hub <h
 }
 ```
 
-`purpose` is `capture` (sample with AKLR on, whatever it takes over), `takeover` (something has to be taken over),
+`purpose` is `capture` (sample with AKLR on, every contract included: `AKLR_DISABLE` naming one blocks it; whatever it
+takes over), `takeover` (something has to be taken over),
 `control` (AKLR off) or `replay`. The exit code is 0 for `pass` and `partial`, 3 for `blocked`, and anything else,
 like a missing document, is to be taken as blocked.
+
+Whatever the purpose, the AITER the server runs has to be read, or `aiter` is not verified. The document names a
+variable the request sets differently from the recipe, never either value.
 
 The document's `verified` holds four items, each `{"ok": ..., "why": ...}`: `image`, `aiter`, `plugin` and
 `server_params`. Any one that is not `ok` blocks. `partial` is only about paths AKLR cannot take, listed in

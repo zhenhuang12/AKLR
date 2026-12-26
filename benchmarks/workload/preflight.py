@@ -702,7 +702,7 @@ def server_params(recipe: dict, request: dict, asked: dict, framework: str) -> l
         return [*wrong, "the recipe has no launch environment"]
     for key, value in env.items():
         if key not in SWITCHES and "${" not in str(value) and asked.get(key, str(value)) != str(value):
-            wrong.append(f"the request sets {key}={asked[key]}, the recipe {value}")
+            wrong.append(f"the request sets {key} to another value than the recipe")
     return wrong
 
 
@@ -874,10 +874,9 @@ def evaluate(request: dict, ignore: frozenset = frozenset()) -> dict:
         sides = [Side("image", own, given, image_versions, ignore), stacked]
     target = sides[0]
     wrong = []
-    if target.library is None and purpose in ("takeover", "capture"):
+    if target.library is None:
         wrong = [f"the {target.name} AITER the server runs could not be read: {target.error}"]
-    said = f"the {target.name} AITER was read" if target.library else "not read; AKLR is not taking over"
-    check("aiter_source", wrong, said, "read_source")
+    check("aiter_source", wrong, f"the {target.name} AITER was read", "read_source")
     wrong = [f"the {side.name} AITER: {side.mistrusted}" for side in sides if side.mistrusted]
     check("aiter_checkout", wrong, "no AITER source differs from its commit", "clean_checkout")
 
@@ -1016,6 +1015,10 @@ def evaluate(request: dict, ignore: frozenset = frozenset()) -> dict:
     if purpose == "capture":
         wrong = [] if mode == "enabled" else ["a capture runs with AKLR on"]
         wrong += [] if env.get(PLUGIN_SWITCH[name]) == "1" else [f"{PLUGIN_SWITCH[name]}=1 is not set"]
+        # a contract turned off, on a listed path or in a route's kernels, reads as a gap of AKLR's too
+        if (disable := env.get("AKLR_DISABLE") or "0") not in ("0", "1"):
+            off = sorted(item.strip() for item in disable.split(",") if CONTRACT.fullmatch(item.strip()))
+            wrong += [f"AKLR_DISABLE turns off {', '.join(off[:8])}"] if off else []
         if asks and (setting := switch_problem("provider", name, env)):
             wrong.append(f"AITER {target.short} can ask AKLR and the server does not let it: {setting}")
         wrong += [f"{p['id']}: {p['why']}" for p in judged if (p["fix"] or {}).get("code") == "set_env"][:3]
