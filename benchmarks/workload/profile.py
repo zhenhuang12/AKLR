@@ -5,6 +5,11 @@ The capture meets what TraceLens reads from an SGLang trace (its docs/how-to/gen
 shapes, stacks and detailed step annotations of every rank, unmerged, and for the kernels a CUDA graph replays, which
 run no Python, the traces of the graphs' own capture. SGLang 1.0.0 has all of these without a patch.
 
+Beside the traces, the manifest records the switches that decide who serves a call. Two records are asked for by
+name. What AKLR's routes read: route_probe/, mounted on this server alone. What a reader of the stacks needs to know of
+the server: in sources/ the Python files of the engine and AITER that its environment imports, to name their lines, and
+in processes/ what each of its processes says it loaded (process_record/).
+
 Each phase has a window of its own, because one short window can hold a single phase only. How much of the workload's time
 a phase takes follows from the measurement without the profiler. SGLang's own `profile_by_stage` is not used: a prefill
 that ends before its number of steps overwrites the trace of the decode.
@@ -14,8 +19,12 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import re
 import secrets
+import shutil
+import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -47,12 +56,30 @@ CLIENT_STARTED = "Starting main benchmark run..."
 PROFILER_ARGUMENTS = ("--enable-profile-cuda-graph",)
 # SGLang's profiler endpoints take only the key its server was started with. This one is good for this process alone.
 ADMIN_KEY = secrets.token_hex()
+# The switches that decide who serves a call; the manifest holds the server's values, null where it has none.
+SWITCHES = ("AKLR_AITER_PLUGIN", "AKLR_SGLANG_PLUGIN", "AKLR_VLLM_PLUGIN", "AKLR_DISABLE", "AITER_PLUGINS")
+# where packages are, told without importing them
+FIND_PACKAGES = (
+    "import importlib.util, json, sys; print(json.dumps({name: (spec.submodule_search_locations or [None])[0] "
+    "if (spec := importlib.util.find_spec(name)) else None for name in sys.argv[1:]}))"
+)
 STEP = re.compile(r'"name": "step\[(\w+)')
 # In a TraceLens checkout: gives shapes to the kernels that do not go through PyTorch's dispatcher (Triton, FlyDSL).
 SHAPE_TOOL = Path("TraceLens/TraceUtils/generic_shape_profiler")
+# Records what AKLR's routes read when they are asked (route_probe/README.md): for a profiled server alone, when
+# asked for.
+ROUTE_PROBE = Path(__file__).resolve().parent / "route_probe"
+# Each server process's own statement of what it runs (process_record/README.md): asked for with the sources.
+PROCESS_RECORD = Path(__file__).resolve().parent / "process_record"
 
 
-def check_request(plan: dict, tracelens: Path | None) -> None:
+def check_request(
+    plan: dict, tracelens: Path | None, timing_only: bool = False, route_record: bool = False
+) -> None:
+    if timing_only and tracelens is not None:
+        raise Refused("a profile of the steps' times alone records no shapes: no --tracelens")
+    if timing_only and route_record:
+        raise Refused("a profile of the steps' times alone mounts no probe: no --route-record")
     if plan["framework"]["id"] != "sglang":
         raise Refused("profile supports SGLang only")
     if len(plan["workloads"][0]["concurrency"]) != 1:
@@ -156,7 +183,43 @@ def _capture(phase: str, server: Server, conc: int, ranks: range, capture: dict)
     return {**window, "exported_at": utc_now()}
 
 
-def run(session: Session, tracelens: Path | None) -> str:
+def _keep_sources(env: dict[str, str], framework: str, out: Path) -> dict[str, str]:
+    """Copy to sources/ the Python files of the engine and AITER that a process in the server's environment imports,
+    and name them in sources.json: the stacks' line numbers are held against them. A package that is not found is
+    left out."""
+    asked = [sys.executable, "-c", FIND_PACKAGES, framework, "aiter"]
+    found = subprocess.run(asked, env=env, cwd=out, capture_output=True, text=True, timeout=300)
+    roots = json.loads(found.stdout.splitlines()[-1]) if found.returncode == 0 else {}
+    kept = {}
+    for package, root in roots.items():
+        if root:
+            shutil.copytree(root, out / "sources" / package / package, ignore=_but_python)
+            kept[package] = f"sources/{package}"
+    if kept:
+        write_json(out / "sources.json", kept)
+    return kept
+
+
+def _but_python(directory: str, names: list[str]) -> list[str]:
+    return [
+        name
+        for name in names
+        if name == "__pycache__" or not (name.endswith(".py") or os.path.isdir(os.path.join(directory, name)))
+    ]
+
+
+def run(
+    session: Session,
+    tracelens: Path | None,
+    waves_before_window: int = WAVES_BEFORE_WINDOW,
+    timing_only: bool = False,
+    route_record: bool = False,
+    keep_sources: bool = False,
+) -> str:
+    """``timing_only``: capture the steps and the kernels for their times alone: stacks, shapes and the trace of the
+    graphs' capture are left off, each of which slows the engine. ``route_record``: mount the route probe.
+    ``keep_sources``: copy the engine's and AITER's Python files beside the traces, and, unless ``timing_only``, have
+    each server process state what it loaded."""
     (version,), plan, host, out = session.versions, session.plan, session.host, session.out
     (workload,) = plan["workloads"]
     (conc,) = workload["concurrency"]
@@ -164,20 +227,39 @@ def run(session: Session, tracelens: Path | None) -> str:
     # A profile needs the dry run: it compiles the kernels, and times the waves the window waits for.
     waves = workload["dry_run_prompts_per_conc"] or workload["num_prompts_per_conc"]
     warm_up = {**workload, "dry_run_prompts_per_conc": waves}
-    env = {"SGLANG_TORCH_PROFILER_DIR": str(traces), "SGLANG_GRAPH_BATCH_CAPTURE": "1"}
+    env, arguments, hooks = {"SGLANG_TORCH_PROFILER_DIR": str(traces)}, (), []
+    if not timing_only:
+        env["SGLANG_GRAPH_BATCH_CAPTURE"] = "1"
+        arguments = PROFILER_ARGUMENTS
+    if route_record:
+        env["PS_ROUTE_ATTRS_DIR"] = str(out / "route_attrs")
+        hooks.append(ROUTE_PROBE)
+    if keep_sources and not timing_only:
+        env["PS_PROCESS_RECORD_DIR"] = str(out / "processes")
+        hooks.append(PROCESS_RECORD)
     if tracelens is not None:
-        env |= {"TRACELENS_SHAPE_DISCOVERY": "1", "PYTHONPATH": str(tracelens / SHAPE_TOOL)}
+        env["TRACELENS_SHAPE_DISCOVERY"] = "1"
+        hooks.append(tracelens / SHAPE_TOOL)
+    if hooks:
+        # each hooks in through a sitecustomize: ours run the next one on the path, so the shape tool's comes last
+        env["PYTHONPATH"] = os.pathsep.join(map(str, hooks))
     capture = {
         "output_dir": str(traces),
         "activities": ["CPU", "GPU"],
-        "with_stack": True,
-        "record_shapes": True,
+        "with_stack": not timing_only,
+        "record_shapes": not timing_only,
         "detailed_annotations": True,
         "merge_profiles": False,
     }
-    session.results["capture"] = {"arguments": PROFILER_ARGUMENTS, "env": env, "request": capture}
+    session.results["capture"] = {
+        "arguments": arguments,
+        "env": env,
+        "request": capture,
+        "waves_before_window": waves_before_window,
+    }
     env = {**env, "SGLANG_ADMIN_API_KEY": ADMIN_KEY}
-    with session.server(version, out / "server", env, PROFILER_ARGUMENTS) as server:
+    served = session.server_environment(version, env)
+    with session.server(version, out / "server", env, arguments) as server:
         if down := await_ready(server, plan["recipe"]["runtime"], host):
             raise RuntimeError(down)
         timing = {}
@@ -190,7 +272,7 @@ def run(session: Session, tracelens: Path | None) -> str:
             _wait(
                 lambda: CLIENT_STARTED in log.read_text(), server, timeout, "start of the client's requests"
             )
-            time.sleep(timing["dry_run_s"] / waves * WAVES_BEFORE_WINDOW)
+            time.sleep(timing["dry_run_s"] / waves * waves_before_window)
             ranks = range(plan["recipe"]["gpus"])
             windows = [_capture(phase, server, conc, ranks, capture) for phase in WINDOWS]
             is_load_held = load.poll() is None
@@ -206,7 +288,10 @@ def run(session: Session, tracelens: Path | None) -> str:
         "graph_captures": [
             _file_entry(file, out) for file in sorted((traces / "graph_capture_profile").glob("*.json.gz"))
         ],
+        "switches": {name: served.get(name) for name in SWITCHES},
     }
+    if keep_sources:
+        manifest["sources"] = _keep_sources(served, plan["framework"]["id"], out)
     write_json(out / "manifest.json", manifest)
     problems = [f"{trace['file']} has no GPU kernel" for trace in manifest["traces"] if not trace["kernels"]]
     problems += [
@@ -214,7 +299,7 @@ def run(session: Session, tracelens: Path | None) -> str:
         for trace in manifest["traces"]
         if not STEPS[trace["phase"]] & set(trace["steps"])
     ]
-    if not manifest["graph_captures"]:
+    if not (timing_only or manifest["graph_captures"]):
         problems.append("no trace of the CUDA graphs' capture")
     if not is_load_held:
         problems.append("the client ended before the windows did")
