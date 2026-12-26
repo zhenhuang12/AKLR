@@ -138,6 +138,13 @@ def test_a_question_without_a_review_at_all_is_held(world):
     assert ids(got, "hold") == ["Q2"]
 
 
+def test_a_hold_this_does_not_know_still_holds_and_is_named(world):
+    """The checker may learn a reason before the ranking does."""
+    held = {"to": "hold", "holds": ["params_incomplete", "new <reason>"], "said": []}
+    got, text = world(question("Q2", ["h2"], dispatch=held))
+    assert ids(got, "hold") == ["Q2"] and "what every argument of the contract is; new &lt;reason>" in text
+
+
 def test_a_hold_outranks_a_low_gain(world):
     got, _ = world(question("Q3", ["h3"], review=False))
     assert ids(got, "hold") == ["Q3"] and not got["low"]

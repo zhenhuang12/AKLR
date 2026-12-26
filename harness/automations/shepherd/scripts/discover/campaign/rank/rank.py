@@ -74,6 +74,7 @@ HOLDS = {
     "less_exact": "the kernel that exists is less exact than the native one",
     "rule_unread": "whether it keeps the plugin rule could not be decided",
     "does_not_bind": "the arguments do not bind as they are written",
+    "params_incomplete": "the answer does not say what every argument of the contract is",
     "incomplete": "the cost, the risk, why it is not served or the two sides' number formats are missing",
     "doubted": "the analysis itself has doubts",
     "not_confirmed": "the independent review did not confirm it",
@@ -380,7 +381,8 @@ def details(question, which, times):
         )
     if question["holds"]:
         said = "; ".join(
-            HOLDS[h] + (f" ({plain(why)})" if why else "") for h, why in question["holds"].items()
+            HOLDS.get(h, plain(h)) + (f" ({plain(why)})" if why else "")
+            for h, why in question["holds"].items()
         )
         out.append(f"- **Why it is on hold**: {said}")
     if question["earlier"]:
