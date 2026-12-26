@@ -1,0 +1,368 @@
+{
+ "questions": [
+  {
+   "id": "Q1",
+   "verdict": "declined",
+   "covers": [
+    "h02"
+   ],
+   "share": 0.085,
+   "after_wiring": "ready",
+   "dispatch": {
+    "to": "suggest",
+    "holds": [],
+    "said": []
+   },
+   "reached": {
+    "h02": 1.0
+   },
+   "originals": [
+    {
+     "id": "g1:Q1",
+     "verdict": "declined",
+     "covers": [
+      "h02"
+     ],
+     "why": "The route asks for this contract, and its condition on the number of rows sends the call back.",
+     "call_site": {
+      "file": "sglang/srt/models/example.py",
+      "line": 318,
+      "function": "ExampleMoE.select_experts"
+     },
+     "after_wiring": "ready",
+     "args": [
+      {
+       "name": "scores",
+       "shape": [
+        240,
+        256
+       ],
+       "dtype": "float32"
+      },
+      {
+       "name": "bias",
+       "shape": [
+        256
+       ],
+       "dtype": "float32"
+      }
+     ],
+     "takeover": {
+      "contract": "example_exact_topk@1.0",
+      "params": {
+       "scores": "scores",
+       "bias": "bias",
+       "topk": 8
+      },
+      "change": "Let the route pass the row counts that have a measured point."
+     },
+     "declines": {
+      "file": "aklr/plugins/sglang/example/routes.py",
+      "line": 64,
+      "source": "if scores.shape[0] > 128:",
+      "values": {
+       "scores.shape[0]": 240
+      }
+     },
+     "cost": "One condition of one route.",
+     "risk": "Other callers of the route see the wider condition as well.",
+     "plugin_rule": "ok",
+     "plugin_rule_basis": "The framework function computes the bias, the groups and the selection."
+    }
+   ],
+   "review": {
+    "stands": true,
+    "reason": "The condition and the measured point were read in the tree.",
+    "by": "r1"
+   }
+  },
+  {
+   "id": "Q2",
+   "verdict": "route_missing",
+   "covers": [
+    "h01"
+   ],
+   "share": 0.152,
+   "after_wiring": "needs_points",
+   "dispatch": {
+    "to": "suggest",
+    "holds": [],
+    "said": []
+   },
+   "reached": {
+    "h01": 1.0
+   },
+   "originals": [
+    {
+     "id": "g1:Q2",
+     "verdict": "route_missing",
+     "covers": [
+      "h01"
+     ],
+     "why": "The contract takes the call: two dense matrices, one of them transposed.",
+     "call_site": {
+      "file": "sglang/srt/models/example.py",
+      "line": 210,
+      "function": "ExampleAttention.project_queries"
+     },
+     "after_wiring": "needs_points",
+     "after_wiring_note": "no point for 240 rows",
+     "args": [
+      {
+       "name": "x",
+       "shape": [
+        240,
+        5120
+       ],
+       "dtype": "bfloat16"
+      },
+      {
+       "name": "weight",
+       "shape": [
+        1536,
+        5120
+       ],
+       "dtype": "bfloat16"
+      }
+     ],
+     "takeover": {
+      "contract": "gemm@1.0",
+      "params": {
+       "a": "x",
+       "b": "weight",
+       "trans_b": true
+      },
+      "change": "Add a route on the function that projects the queries."
+     },
+     "not_served_because": {
+      "says": "No route hangs on this function or on one that calls it.",
+      "file": "sglang/srt/models/example.py",
+      "line": 210
+     },
+     "numerics": {
+      "native": {
+       "says": "sums in fp32, writes bf16",
+       "file": "aiter/ops/gemm.py",
+       "line": 88
+      },
+      "aklr": {
+       "says": "sums in fp32, writes bf16",
+       "file": "aklr/ops/gemm/contract.py",
+       "line": 30
+      },
+      "same": true
+     },
+     "cost": "One route and one point.",
+     "risk": "The weight is shared with the draft model.",
+     "plugin_rule": "ok",
+     "plugin_rule_basis": "The framework function reshapes, multiplies and splits the heads."
+    }
+   ],
+   "review": {
+    "stands": true,
+    "reason": "The arguments bind as written.",
+    "by": "r1"
+   }
+  },
+  {
+   "id": "Q3",
+   "verdict": "route_missing",
+   "covers": [
+    "h03"
+   ],
+   "share": 0.048,
+   "after_wiring": "ready",
+   "dispatch": {
+    "to": "suggest",
+    "holds": [],
+    "said": []
+   },
+   "reached": {
+    "h03": 1.0
+   },
+   "originals": [
+    {
+     "id": "g1:Q3",
+     "verdict": "route_missing",
+     "covers": [
+      "h03"
+     ],
+     "why": "A normalization without a residual add.",
+     "call_site": {
+      "file": "sglang/srt/models/example.py",
+      "line": 402,
+      "function": "ExampleLayer.normalize"
+     },
+     "after_wiring": "ready",
+     "args": [
+      {
+       "name": "x",
+       "shape": [
+        240,
+        5120
+       ],
+       "dtype": "bfloat16"
+      }
+     ],
+     "takeover": {
+      "contract": "rmsnorm@1.0",
+      "params": {
+       "x": "x"
+      },
+      "change": "Add a route on the layer's normalization."
+     },
+     "not_served_because": {
+      "says": "No route hangs here.",
+      "file": "sglang/srt/models/example.py",
+      "line": 402
+     },
+     "cost": "One route.",
+     "risk": "None known.",
+     "plugin_rule": "ok",
+     "plugin_rule_basis": "The function picks the weight and the epsilon."
+    }
+   ],
+   "review": {
+    "stands": false,
+    "reason": "The epsilon that the caller passes was not found in the source.",
+    "by": "r1"
+   }
+  },
+  {
+   "id": "Q4",
+   "verdict": "points_missing",
+   "covers": [
+    "h04"
+   ],
+   "share": 0.001,
+   "after_wiring": "needs_points",
+   "dispatch": {
+    "to": "suggest",
+    "holds": [],
+    "said": []
+   },
+   "reached": {
+    "h04": 1.0
+   },
+   "originals": [
+    {
+     "id": "g1:Q4",
+     "verdict": "points_missing",
+     "covers": [
+      "h04"
+     ],
+     "why": "The route asks for the contract; the size has no point.",
+     "call_site": {
+      "file": "sglang/srt/models/example.py",
+      "line": 455,
+      "function": "ExampleHead.scale"
+     },
+     "after_wiring": "needs_points",
+     "args": [
+      {
+       "name": "x",
+       "shape": [
+        8,
+        5120
+       ],
+       "dtype": "bfloat16"
+      }
+     ],
+     "takeover": {
+      "contract": "rmsnorm@1.0",
+      "params": {
+       "x": "x"
+      },
+      "change": "Measure the point."
+     },
+     "not_served_because": {
+      "says": "The route answers no_workload.",
+      "file": "aklr/plugins/sglang/example/routes.py",
+      "line": 91
+     },
+     "cost": "One point.",
+     "risk": "None known.",
+     "plugin_rule": "ok",
+     "plugin_rule_basis": "The route is there."
+    }
+   ],
+   "review": {
+    "stands": true,
+    "reason": "Read in the tree.",
+    "by": "r1"
+   }
+  },
+  {
+   "id": "Q5",
+   "verdict": "taken_over",
+   "covers": [
+    "h05"
+   ],
+   "share": 0.65,
+   "originals": [
+    {
+     "id": "g1:Q5",
+     "verdict": "taken_over",
+     "covers": [
+      "h05"
+     ],
+     "why": "The launch passes AKLR's dispatcher."
+    }
+   ],
+   "review": {
+    "stands": true,
+    "reason": "",
+    "by": "r1"
+   }
+  },
+  {
+   "id": "Q6",
+   "verdict": "copy_only",
+   "covers": [
+    "h06"
+   ],
+   "share": 0.038,
+   "originals": [
+    {
+     "id": "g1:Q6",
+     "verdict": "copy_only",
+     "covers": [
+      "h06"
+     ],
+     "why": "It writes the cache and computes nothing."
+    }
+   ],
+   "review": {
+    "stands": true,
+    "reason": "",
+    "by": "r1"
+   }
+  },
+  {
+   "id": "Q7",
+   "verdict": "undecided",
+   "covers": [
+    "h07"
+   ],
+   "share": 0.028,
+   "originals": [
+    {
+     "id": "g1:Q7",
+     "verdict": "undecided",
+     "covers": [
+      "h07"
+     ],
+     "why": "",
+     "missing": "The sample does not hold the shape of the second argument."
+    }
+   ],
+   "review": {
+    "stands": null,
+    "reason": "",
+    "by": "r1"
+   }
+  }
+ ],
+ "conflicts": [],
+ "near": []
+}

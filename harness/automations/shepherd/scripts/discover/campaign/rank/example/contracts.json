@@ -1,0 +1,31 @@
+{
+ "example_exact_topk@1.0": {
+  "outputs": [
+   "values",
+   "ids"
+  ],
+  "optional": [],
+  "written_in_place": [],
+  "bounds": []
+ },
+ "gemm@1.0": {
+  "outputs": [
+   "out"
+  ],
+  "optional": [],
+  "written_in_place": [],
+  "bounds": [
+   "out: SQNR >= 45 dB"
+  ]
+ },
+ "rmsnorm@1.0": {
+  "outputs": [
+   "normalized"
+  ],
+  "optional": [],
+  "written_in_place": [],
+  "bounds": [
+   "normalized: error <= 0.01 + 0.01 * |reference|"
+  ]
+ }
+}

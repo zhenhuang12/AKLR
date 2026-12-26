@@ -1,0 +1,37 @@
+{
+ "id": "h02",
+ "stacks": [
+  {
+   "frames": [
+    {
+     "package": "aiter",
+     "rel": "aiter/ops/topk.py",
+     "file": "/src/aiter/ops/topk.py",
+     "line": 41,
+     "function": "biased_grouped_topk"
+    },
+    {
+     "package": "sglang",
+     "rel": "sglang/srt/models/example.py",
+     "file": "/src/sglang/srt/models/example.py",
+     "line": 318,
+     "function": "ExampleMoE.select_experts"
+    },
+    {
+     "package": "torch",
+     "rel": "torch/nn/modules/module.py",
+     "file": "/src/torch/nn/modules/module.py",
+     "line": 1775,
+     "function": "_call_impl"
+    },
+    {
+     "package": "sglang",
+     "rel": "sglang/srt/model_executor/model_runner.py",
+     "file": "/src/sglang/srt/model_executor/model_runner.py",
+     "line": 2210,
+     "function": "ModelRunner.forward_decode"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,21 @@
+{
+ "step_from": "baseline",
+ "step_us_baseline": 90000.0,
+ "step_us_median": 97200.0,
+ "launch_floor_us": 4.0,
+ "request": {
+  "phase_fraction": 0.1
+ },
+ "items": {
+  "h01": {
+   "us_per_step": 5400.0,
+   "one_launch_us_median": 90.0,
+   "off_critical_path": 0.0
+  },
+  "h02": {
+   "us_per_step": 2700.0,
+   "one_launch_us_median": 45.0,
+   "off_critical_path": 540.0
+  }
+ }
+}

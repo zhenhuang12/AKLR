@@ -1,0 +1,37 @@
+{
+ "id": "h03",
+ "stacks": [
+  {
+   "frames": [
+    {
+     "package": "aiter",
+     "rel": "aiter/ops/rmsnorm.py",
+     "file": "/src/aiter/ops/rmsnorm.py",
+     "line": 57,
+     "function": "rmsnorm"
+    },
+    {
+     "package": "sglang",
+     "rel": "sglang/srt/models/example.py",
+     "file": "/src/sglang/srt/models/example.py",
+     "line": 402,
+     "function": "ExampleLayer.normalize"
+    },
+    {
+     "package": "torch",
+     "rel": "torch/nn/modules/module.py",
+     "file": "/src/torch/nn/modules/module.py",
+     "line": 1775,
+     "function": "_call_impl"
+    },
+    {
+     "package": "sglang",
+     "rel": "sglang/srt/model_executor/model_runner.py",
+     "file": "/src/sglang/srt/model_executor/model_runner.py",
+     "line": 2210,
+     "function": "ModelRunner.forward_decode"
+    }
+   ]
+  }
+ ]
+}
