@@ -36,7 +36,7 @@ Criteria:
 - A route runs the original function only after it has handed the call back, so its own frame is usually not on the launch stack; only the generic hook frames of `aklr/plugins/<framework>/hook.py` remain there. To tell which route it was, see which function the frame right inside the generic hook is, then find in the tree the route that hangs on it.
 - To say "the route declined", point to the line of the condition in the source and explain it with the arguments of this call substituted.
 - If a binding status in the evidence pack is marked "this value is not in the sample" (`not_in_sample`), the sample did not record that parameter's value: read the route's source or the call site to find which value is really passed and use the status of that value; do not pick the "usable" one.
-- Taking over must not change the native numeric formats and precision behavior. What could be wired only by changing the data format, rounding less or lowering precision does not count as takeable; say why.
+- Taking over must not change the native numeric formats and precision behavior. What could be wired only by changing the data format or lowering precision does not count as takeable; say why. A contract that rounds in fewer places than native is no such case: the kernel is taken when its measured error on the same inputs is not above the native one's. Write `same` as `false`, name the rounding in `numeric_difference`, and conclude as for any other contract.
 - `takeover.params` must bind exactly as written: whichever tensor you write (transposes and reshapes included) and whichever flags you give, the program asks AKLR's binding just that and does not rewrite it for you. For an entry that has `params_do_not_bind` in `checked.json`, correct it following the forms given there until it binds; for `params_incomplete`, name the missing tensors if the call has them.
 - If the takeover differs from native at extreme values (for example a different floor constant), say in `why` what differs and which inputs meet it, and add the field `"numeric_difference": "<one or two sentences>"`. Do not write the field when there is no difference.
 - A route must not replace an AITER function outright, nor hang on a function that only wraps one AITER call. The program marks every takeable entry with `plugin_rule`; those that do not keep it go on hold.
@@ -108,9 +108,24 @@ What happens once the interface is attached, one of two:
 | `numerics` | what precision native and AKLR each compute with, written as below |
 | `cost` | one or two sentences: how many routes to change, whether kernels or measurements must be added, which sizes to measure |
 | `risk` | one or two sentences: where results may not be bit-identical, when it may be slower, what it relies on |
-| `dispatch` | when you have a reservation of your own and think it should not be handed to the patch side now, write `{"to": "hold", "why": "<reason>"}`. Write nothing when you have none |
+| `dispatch` | when you have a reservation of your own, write `{"to": "hold", "kind": "<what it is about>", "why": "<reason>"}`, with one kind of the table below. Write nothing when you have none |
+| `takeover.removes` | only where one call of the kernel also stands for launches that other entries cover: the list of those items, such as the matmul in front that the contract computes as well |
 
 - An entry lacking any of the first four is not handed out.
+- What a reservation is about, `kind`, the lightest first. When it touches more than one, write the last of them that applies:
+
+| `kind` | What it says | What becomes of the entry |
+|---|---|---|
+| `gain` | there is little to gain, or other work is worth more | handed out, the reservation goes along: the program bounds the gain itself |
+| `speed` | AKLR's kernel may be no faster than the native one | the same: a kernel is measured before it serves |
+| `accuracy` | whether AKLR's kernel is as exact as the native one is not shown yet | the same: both errors are compared before it serves |
+| `plugin_rule` | it replaces an AITER function, or its function only wraps one AITER call | the program reads this itself: held where it finds so, handed out with the reservation where it does not |
+| `rule` | the way to attach it breaks another rule: it changes a number format or quantizes, or it only fits after a copy or as several calls | held |
+| `unneeded` | the call should not be there, or a change elsewhere makes the work pointless | held |
+| `unknown` | a fact is missing that may change the verdict; name it in `why` | held |
+
+  A reviewer reads the text of the reservation and says for itself what it is about. Only when both say one of the first four is the entry handed out; without a `kind` it is held.
+- `takeover.removes` counts toward the gain of the entry. An item that `args` names with `item` counts without being listed only where `args` takes every tensor its launch took, two or more, each with that `item`; otherwise the report names it as not counted. The program takes a listed item only when its launches pass the function of `call_site`, most of the tensors they took are in this entry's `args`, and it is not already served by AKLR, fused elsewhere or waiting; the reviewer checks that the contract computes what the item computes and that nothing else uses its result. The other entry still covers the item: do not move it into `covers`.
 - `numerics` is required for every such entry, and you must read the source on both sides yourself, not go by names or memory:
 
 ```json
@@ -193,7 +208,8 @@ Write one file only, `{OUT}/answers.json`:
         "contract": "<contract_id>",
         "params": {"<tensor parameter of the contract>": "<name in args>", "<scalar or attribute of the contract>": 0},
         "route": {"file": "<relative path>", "line": 0, "function": "<function name>"},
-        "change": "<what to change>"
+        "change": "<what to change>",
+        "removes": ["<item covered by another entry whose launches this takeover makes unnecessary>"]
       },
       "kernels": ["<names of the kernels this call really launched, as in the sample>"],
       "declines": {
@@ -211,7 +227,7 @@ Write one file only, `{OUT}/answers.json`:
       },
       "cost": "<one or two sentences>",
       "risk": "<one or two sentences>",
-      "dispatch": {"to": "hold", "why": "<only with a reservation>"},
+      "dispatch": {"to": "hold", "kind": "gain | speed | accuracy | plugin_rule | rule | unneeded | unknown", "why": "<only with a reservation>"},
       "rejected_contracts": {
         "<contract_id>": {"why": "<how what it computes differs>", "file": "<relative path inside the AKLR tree>", "line": 0}
       },

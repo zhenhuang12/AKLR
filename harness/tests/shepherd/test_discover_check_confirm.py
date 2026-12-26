@@ -215,3 +215,126 @@ def test_an_operator_of_aiter_without_a_frame_is_a_call_of_aiter(tmp_path):
     path.write_text(json.dumps(held | {"native_args": [held["native_args"][0] | {"op": "aiter::mhc_post"}]}))
     got = of(tmp_path, question("rule_unread"), said(plugin_rule=NONE), world=w)
     assert got["dispatch"]["holds"] == ["rule_unread"] and "aiter::mhc_post" in got["review"]["rule_refused"]
+
+
+def doubted(*kinds, **more):
+    texts = [f"reservation {n}" for n, _ in enumerate(kinds)]
+    out = question("doubted", **more)
+    out["dispatch"] |= {"said": texts, "kinds": list(kinds)}
+    return out
+
+
+def judged(*kinds):
+    return said(reservations=[{"kind": k, "why": "it says so"} for k in kinds])
+
+
+@pytest.mark.parametrize("kind", ["gain", "speed", "accuracy"])
+def test_a_reservation_that_is_settled_elsewhere_goes_along_and_does_not_hold(tmp_path, kind):
+    got = of(tmp_path, doubted(kind), judged("gain"))["dispatch"]
+    assert (got["to"], got["holds"]) == ("suggest", [])
+    (first,) = got["settle_first"]
+    assert first == {"kind": kind, "said": "reservation 0", "review_kind": "gain", "review": "it says so"}
+
+
+@pytest.mark.parametrize(
+    "author, reviewer, says",
+    [
+        (["rule"], ["gain"], "its author says it is about: rule"),
+        (["unneeded"], ["gain"], "its author says"),
+        (["unknown"], ["gain"], "its author says"),
+        ([None], ["gain"], "its author says it is about: None"),
+        (["gain"], ["rule"], "the reviewer says it is about: rule"),  # put as a gain, and says something else
+        (["gain"], ["unknown"], "the reviewer says"),
+        (["gain"], ["surely"], "the reviewer says"),
+        (["gain", "unneeded"], ["gain", "gain"], "its author says it is about: unneeded"),
+        (["gain", "gain"], ["gain"], "did not judge every reservation"),
+        (["gain"], [], "did not judge every reservation"),
+    ],
+)
+def test_one_word_that_the_work_may_be_wrong_keeps_it_held(tmp_path, author, reviewer, says):
+    got = of(tmp_path, doubted(*author), judged(*reviewer))
+    assert got["dispatch"]["holds"] == ["doubted"] and got["dispatch"]["to"] == "hold"
+    assert says in got["review"]["reservation_kept"] and "settle_first" not in got["dispatch"]
+
+
+@pytest.mark.parametrize("review", [said(), said(stands=False, reservations=[]), said(stands=None)])
+def test_a_review_that_does_not_confirm_or_does_not_judge_lifts_nothing(tmp_path, review):
+    assert of(tmp_path, doubted("gain"), review)["dispatch"]["holds"] == ["doubted"]
+    refused = judged("gain") | {"stands": review["stands"] if review["stands"] is not True else False}
+    assert of(tmp_path / "b", doubted("gain"), refused)["dispatch"]["holds"] == ["doubted"]
+
+
+def test_a_reservation_without_a_kind_holds_as_before(tmp_path):
+    asked = question("doubted")
+    asked["dispatch"]["said"] = ["little to gain"]
+    assert of(tmp_path, asked, judged("gain"))["dispatch"]["holds"] == ["doubted"]
+
+
+@pytest.mark.parametrize("hold", ["replaces_aiter", "numeric_difference", "does_not_bind", "incomplete"])
+def test_the_other_holds_stay_beside_a_settled_reservation(tmp_path, hold):
+    asked = doubted("gain")
+    asked["dispatch"]["holds"].append(hold)
+    got = of(tmp_path, asked, judged("gain"))["dispatch"]
+    assert (got["to"], got["holds"]) == ("hold", [hold]) and got["settle_first"]
+
+
+@pytest.mark.parametrize(
+    "author, reviewer", [("plugin_rule", "plugin_rule"), ("plugin_rule", "gain"), ("gain", "plugin_rule")]
+)
+@pytest.mark.parametrize("rule", ["ok", "replaces_aiter", "unclear", None])
+def test_a_doubt_of_the_plugin_rule_is_settled_by_the_checker_s_own_reading(tmp_path, author, reviewer, rule):
+    asked = doubted(author)
+    asked["originals"] = [DECLINED | {"plugin_rule": rule}]
+    got = of(tmp_path, asked, judged(reviewer))
+    if rule == "ok":
+        assert got["dispatch"]["to"] == "suggest" and got["dispatch"]["settle_first"][0]["kind"] == author
+    else:
+        assert got["dispatch"]["holds"] == ["doubted"]
+        assert "by its own reading the plugin rule is" in got["review"]["reservation_kept"]
+
+
+def reviewed(tmp_path, asked, *entries, files=1):
+    """The question after several entries of it, all in one review file or each in its own."""
+    held = [entries] if files == 1 else [[one] for one in entries]
+    written = [{"by": f"r{n}", "reviews": list(some)} for n, some in enumerate(held)]
+    (got,) = confirm.join(World(tmp_path).opened(), {"questions": [asked]}, written)["questions"]
+    return got
+
+
+@pytest.mark.parametrize("files", [1, 2])
+@pytest.mark.parametrize("swapped", [False, True])
+@pytest.mark.parametrize(
+    "other",
+    [
+        judged("rule"),
+        judged("accuracy"),
+        judged("gain") | {"stands": False},
+        judged("gain") | {"stands": None},
+        judged("gain", "gain"),
+        judged("gain") | {"evidence": [{"file": "aklr/none.py", "line": 1}]},
+        said(),
+    ],
+    ids=["rule", "accuracy", "refused", "cannot tell", "one too many", "no evidence", "not judged"],
+)
+def test_the_order_of_two_reviews_that_differ_decides_nothing(tmp_path, other, swapped, files):
+    entries = [other, judged("gain")] if swapped else [judged("gain"), other]
+    got = reviewed(tmp_path, doubted("gain"), *entries, files=files)
+    assert (got["dispatch"]["to"], got["review"]["stands"]) == ("hold", None)
+    assert "settle_first" not in got["dispatch"]
+
+
+@pytest.mark.parametrize("files", [1, 2])
+def test_two_reviews_that_say_the_same_count(tmp_path, files):
+    got = reviewed(tmp_path, doubted("gain"), judged("gain"), judged("gain"), files=files)
+    assert got["dispatch"]["to"] == "suggest" and len(got["dispatch"]["settle_first"]) == 1
+
+
+@pytest.mark.parametrize("empty", [None, {}, "gain"])
+@pytest.mark.parametrize("at", [0, 1])
+def test_an_empty_entry_among_the_judged_reservations_is_not_dropped(tmp_path, at, empty):
+    entry = judged("gain")
+    entry["reservations"].insert(at, empty)
+    got = reviewed(tmp_path, doubted("gain"), entry)
+    assert got["dispatch"]["to"] == "hold" and "every reservation" in got["review"]["reservation_kept"]
+    two = reviewed(tmp_path / "b", doubted("gain", "gain"), entry)
+    assert two["dispatch"]["to"] == "hold" and "no reason" in two["review"]["reservation_kept"]

@@ -94,11 +94,12 @@ def grouped(pack, entries):
 def together(said):
     """The question is handed out only when every entry of it is."""
     holds = [h for h in check.HOLDS if any(h in one["holds"] for one in said)]
-    return {
-        "to": "hold" if holds else "suggest",
-        "holds": holds,
-        "said": [s["said"] for s in said if s["said"]],
-    }
+    reserved = [s for s in said if s["said"]]
+    out = {"to": "hold" if holds else "suggest", "holds": holds, "said": [s["said"] for s in reserved]}
+    # of what kind each reservation is, None where its author did not say
+    return out | (
+        {"kinds": [s.get("kind") for s in reserved]} if any(s.get("kind") for s in reserved) else {}
+    )
 
 
 def reached(pack, members):
@@ -108,6 +109,31 @@ def reached(pack, members):
         for m in members
         for i, part in check.reached(pack, m).items()
     }
+
+
+def launches(pack, members, covers):
+    """{item: {n: its part of the item}}: which launches the question counts, of what it covers and of what its takeover
+    makes unnecessary beside that, by the stacks they came from (see check.passing). A stack of two members is one."""
+    out = {}
+    for member in members:
+        gone = [i for i in member.get("removes") or {} if i not in covers]
+        for i in [*member["covers"], *gone]:
+            if here := check.passing(pack, member["call_site"], i):
+                out.setdefault(i, {}).update(here)
+    return out
+
+
+def removed(members, covers, counted):
+    """{item: how much of it}: what the takeover makes unnecessary beside what the question covers."""
+    gone = dict.fromkeys(i for m in members for i in m.get("removes") or {} if i not in covers)
+    return {i: round(sum(counted[i].values()), 4) for i in gone}
+
+
+def left_open(members, covers, gone):
+    """{item: how much of it}: what the takeover may make unnecessary as well, and nothing shows it."""
+    held = [m.get("removes_open") or {} for m in members]
+    items = dict.fromkeys(i for one in held for i in one if i not in covers and i not in gone)
+    return {i: max(one.get(i, 0.0) for one in held) for i in items}
 
 
 # Holds of two kinds. These say that an entry's own answer is not well written, and keep back only the entry that has
@@ -135,7 +161,11 @@ def of_the_place(member):
     """What an entry of another part of the place says of the work there, with the author's words for a reservation."""
     settled = check.dispatched_as(member)["dispatch"]
     holds = [h for h in settled["holds"] if h not in OWN]
-    return {"holds": holds, "said": settled["said"] if "doubted" in holds else None}
+    return {
+        "holds": holds,
+        "said": settled["said"] if "doubted" in holds else None,
+        "kind": settled.get("kind"),
+    }
 
 
 def question_of(pack, members, place=None):
@@ -148,6 +178,9 @@ def question_of(pack, members, place=None):
     binding = [m for m in members if not (m.get("params_do_not_bind") or m.get("params_incomplete"))]
     ready = bool(binding) and all(m.get("after_wiring") == "ready" for m in binding)
     rule = min((m.get("plugin_rule", "unclear") for m in place), key=check.RULES.index) if takeable else None
+    counted = launches(pack, members, covers) if listed else {}
+    gone = removed(members, covers, counted) if listed else {}
+    unsure = left_open(members, covers, gone) if listed else {}
     return {
         "verdict": members[0]["verdict"],
         **({"after_wiring": "ready" if ready else "needs_points"} if takeable else {}),
@@ -166,6 +199,9 @@ def question_of(pack, members, place=None):
         "covers": covers,
         "share": round(sum(pack.shares[i] for i in known), 4),
         **({"reached": reached(pack, members)} if listed else {}),
+        **({"removes": gone} if gone else {}),
+        **({"removes_open": unsure} if unsure else {}),
+        **({"launches": counted} if listed else {}),
         "originals": members,
     }
 

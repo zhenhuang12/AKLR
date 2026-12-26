@@ -22,6 +22,7 @@ SAID = {
     "after_wiring": list(check.AFTER_WIRING),
     "dispatch": ["suggest", "hold"],
     "holds": check.HOLDS,
+    "reservations": check.RESERVATIONS,
 }
 
 if __name__ == "__main__":

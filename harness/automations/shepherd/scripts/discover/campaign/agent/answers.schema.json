@@ -79,5 +79,14 @@
   "params_incomplete": "params does not name every tensor the contract needs, so the binding could not be asked",
   "incomplete": "cost, risk, why it is not served or the comparison of numeric formats is missing",
   "doubted": "the answerer wrote a reservation of their own"
+ },
+ "reservations": {
+  "gain": "there is little to gain, or other work is worth more",
+  "speed": "AKLR's kernel may be no faster than the native one",
+  "accuracy": "whether AKLR's kernel is as exact as the native one is not shown yet",
+  "plugin_rule": "it replaces an AITER function, or its function only wraps one AITER call",
+  "rule": "the way to attach it breaks another rule, such as a change of number format or a copy it would need",
+  "unneeded": "the call should not be there, or a change elsewhere makes the work pointless",
+  "unknown": "a fact is missing that may change the verdict"
  }
 }

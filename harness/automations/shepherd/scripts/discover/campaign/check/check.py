@@ -508,17 +508,23 @@ def through(pack, site, stack):
     return max(found) if found else None
 
 
+def passing(pack, site, item):
+    """{n: its part of the item} of the item's stacks that pass the call site's function, ``n`` counting ``stacks`` in the
+    item's file from 0. By time where the pack gives each stack its own, else by launches; None where no stack says."""
+    stacks = pack.items[item].get("stacks", [])
+    timed = all(isinstance(s.get("us_per_step"), (int, float)) for s in stacks)
+    weight = [s["us_per_step"] if timed else s.get("launches", 1) for s in stacks]
+    if not sum(weight):
+        return None
+    here = {str(n): w for n, (s, w) in enumerate(zip(stacks, weight)) if through(pack, site, s) is not None}
+    return {n: w / sum(weight) for n, w in here.items()}
+
+
 def reached(pack, answer):
     """{item: how much of it passes the call site's function}: a change made there reaches no other launch of the
-    kernel. By time where the pack gives each stack its own, else by launches; 1 where no stack says."""
-    out = {}
-    for i in answer["covers"]:
-        stacks = pack.items[i].get("stacks", [])
-        timed = all(isinstance(s.get("us_per_step"), (int, float)) for s in stacks)
-        weight = [s["us_per_step"] if timed else s.get("launches", 1) for s in stacks]
-        here = [w for s, w in zip(stacks, weight) if through(pack, answer["call_site"], s) is not None]
-        out[i] = round(sum(here) / sum(weight), 4) if sum(weight) else 1.0
-    return out
+    kernel. 1 where no stack says."""
+    each = {i: passing(pack, answer["call_site"], i) for i in answer["covers"]}
+    return {i: 1.0 if here is None else round(sum(here.values()), 4) for i, here in each.items()}
 
 
 def on_stack(pack, answer):
@@ -2956,6 +2962,23 @@ HOLDS = {
 }
 
 
+# What a reservation of the answerer's own can be about, the lightest first. The first four are settled elsewhere: the
+# ranking bounds the gain, a kernel is measured to be no slower and no less exact than the native one before it serves,
+# and this program reads the plugin rule itself. The others say that the work may be wrong to do.
+RESERVATIONS = {
+    "gain": "there is little to gain, or other work is worth more",
+    "speed": "AKLR's kernel may be no faster than the native one",
+    "accuracy": "whether AKLR's kernel is as exact as the native one is not shown yet",
+    "plugin_rule": "it replaces an AITER function, or its function only wraps one AITER call",
+    "rule": "the way to attach it breaks another rule, such as a change of number format or a copy it would need",
+    "unneeded": "the call should not be there, or a change elsewhere makes the work pointless",
+    "unknown": "a fact is missing that may change the verdict",
+}
+SETTLED_ELSEWHERE = ("gain", "speed", "accuracy", "plugin_rule")
+# Whose launches a takeover cannot make unnecessary: another kernel already stands for them, or nothing is computed.
+NOT_REMOVED = ("taken_over", "aklr_direct", "fused_elsewhere", "waiting")
+
+
 def compared(pack, answer):
     """``numerics``: what native and AKLR each compute in, with a line of each side's own source. Said to differ, it
     is a numeric difference whether or not the answer also calls it one; a side without its line was not compared.
@@ -3019,7 +3042,7 @@ def dispatched_as(answer):
     if isinstance(
         said.get("holds"), list
     ):  # settled once already: what the author held back is under "said" now
-        said = {"to": "hold" if "doubted" in said["holds"] else None, "why": said.get("said")}
+        said = said | {"to": "hold" if "doubted" in said["holds"] else None, "why": said.get("said")}
     holds = []
     # A route that hangs there already has been let in, so whether its function only wraps one call is not asked again.
     # That it takes the place of an aiter function itself is disputed all the same.
@@ -3042,7 +3065,99 @@ def dispatched_as(answer):
     if said.get("to") == "hold" and said.get("why"):
         holds.append("doubted")
     out = {"to": "hold" if holds else "suggest", "holds": holds, "said": said.get("why")}
+    if "doubted" in holds and said.get("kind") in RESERVATIONS:
+        out["kind"] = said["kind"]
     return answer | {"dispatch": out | ({"lacking": lacking} if lacking else {})}
+
+
+def with_removed(pack, answer, verdicts):
+    """The answer with ``removes``: {item: how much of it passes the call site}, of the items whose launches the
+    takeover makes unnecessary: those ``takeover.removes`` names, and those whose tensors its arguments all take. An item
+    that another entry covers may be named, never one of its own. What does not hold is left out, and said in
+    ``removes_refused`` where the answer named it; the verdict does not hang on it. ``removes_open`` has the items of
+    which the arguments take something and not enough to tell: they are not counted, and a person can look."""
+    named = (answer.get("takeover") or {}).get("removes")
+    beside_it = [
+        a["item"] for a in answer.get("args") or [] if isinstance(a, dict) and isinstance(a.get("item"), str)
+    ]
+    if named is None and not beside_it:
+        return answer
+    if named is not None and not isinstance(named, list):
+        return answer | {"removes": {}, "removes_refused": ["takeover.removes must be a list of items"]}
+    kept, open_, refused = {}, {}, []
+    implied = [i for i in dict.fromkeys(beside_it) if i not in (named or [])]
+    for i in [*(named or []), *implied]:
+        if i in implied and not could_remove(pack, answer, i, verdicts):
+            continue
+        if not isinstance(i, str) or i not in pack.items:
+            refused.append(f"{i} is no item of the evidence pack")
+        elif i in answer["covers"]:
+            refused.append(f"{i} is covered by the entry itself")
+        elif verdicts.get(i) in NOT_REMOVED:
+            refused.append(f"{i} is {verdicts[i]}: this takeover does not make its launches unnecessary")
+        elif not (part := reached(pack, answer | {"covers": [i]})[i]) or not stacks_pass(pack, answer, i):
+            refused.append(f"{i} does not pass {answer['call_site'].get('function')}")
+        elif not takes_its_inputs(pack, answer, i, i in implied):
+            if tensors_taken(pack, answer, i, i in implied)[0]:
+                open_[i] = part
+            if i not in implied:
+                refused.append(
+                    f"most tensors of {i}'s launch are not among args: the takeover may only read its result"
+                )
+        else:
+            kept[i] = part
+    out = answer | {"removes": kept} | ({"removes_open": open_} if open_ else {})
+    return out | ({"removes_refused": refused} if refused else {})
+
+
+def could_remove(pack, answer, item, verdicts):
+    return (
+        item in pack.items
+        and item not in answer["covers"]
+        and verdicts.get(item) not in NOT_REMOVED
+        and stacks_pass(pack, answer, item)
+    )
+
+
+def tensors_taken(pack, answer, item, cited):
+    """(how many of a launch's tensors the arguments are, how many it has), of the recorded launch they take most of. An
+    argument stands for one tensor, however many have its shape. ``cited``: only the arguments said to be of that item."""
+
+    def tensors(args):
+        held = (one for a in args if isinstance(a, dict) for one in members(a))
+        return [
+            ((tuple(a["shape"]), dtype_of(a["dtype"]) if a.get("dtype") else None), a.get("stride"))
+            for a in held
+            if a.get("shape")
+        ]
+
+    args = [a for a in answer.get("args") or [] if isinstance(a, dict)]
+    passed = [key for key, _ in tensors(a for a in args if not cited or a.get("item") == item) if key[1]]
+    most = (0, 0)
+    for op in pack.items[item].get("native_args", []):
+        left = tensors(op.get("args", []))
+        size = len(left)
+        for key in passed:
+            same = [t for t in left if t[0] == key] or [t for t in left if key in behind_views([t])]
+            if same:
+                left.remove(same[0])
+        most = max(most, (size - len(left), size), key=lambda n: (n[0] / n[1] if n[1] else 0, n[0]))
+    return most
+
+
+def takes_its_inputs(pack, answer, item, implied=False):
+    """A call that does the work of another launch takes what that launch took. One that only reads its result has that
+    result among its arguments, and little else of it. The launch's own list may name the result as well, so most of it
+    is enough where the answer says that the launch goes. Where it does not say so, nothing may be missing, and one
+    tensor alone is not enough: it may as well be the result."""
+    taken, size = tensors_taken(pack, answer, item, cited=implied)
+    return taken == size > 1 if implied else 2 * taken > size
+
+
+def stacks_pass(pack, answer, item):
+    return any(
+        through(pack, answer["call_site"], stack) is not None for stack in pack.items[item].get("stacks", [])
+    )
 
 
 def merged(items, pack):
@@ -3117,6 +3232,8 @@ def check(pack, answers):
                 answer["interface"] = way
             answer = dispatched_as(answer)
         out.append(answer)
+    verdicts = {i: a["verdict"] for a in out for i in a.get("covers") or [] if isinstance(i, str)}
+    out = [with_removed(pack, a, verdicts) if a["verdict"] in LISTED else a for a in out]
     missing = sorted(set(pack.items) - set(times))
     return {
         "schema": "aklr-discovery-checked/1",

@@ -16,11 +16,14 @@ sys.path.insert(
 import merge  # noqa: E402
 from discover_check_world import (  # noqa: E402
     ARGS,
+    CALLER,
     DECLINED,
     MISSING,
     MODEL_FRAME,
+    NAMESAKE,
     ROUTE_AT,
     ROUTE_FRAME,
+    SITE,
     TAKEN,
     TOLD,
     World,
@@ -28,7 +31,12 @@ from discover_check_world import (  # noqa: E402
     binding,
     changed,
     restack,
+    tensor,
 )
+
+
+def place(at):
+    return {"file": at["rel"], "line": at["line"], "function": at["function"]}
 
 
 def undecided(covers, share, name="U"):
@@ -558,3 +566,205 @@ def test_a_refused_comparison_holds_the_other_part_unless_it_says_the_same(tmp_p
     assert "incomplete" in got["g1"]["holds"] and "incomplete" not in got["g2"]["holds"]
     assert ("numeric_difference" in got["g1"]["holds"]) is elsewhere
     assert ("numeric_difference" in got["g2"]["holds"]) is elsewhere
+
+
+# launches a takeover makes unnecessary
+
+
+def removing(tmp_path, named, other="undecided"):
+    """h04's takeover is said to make ``named`` unnecessary; h02, launched in the same function, is another entry's."""
+    w = World(tmp_path)
+    first = changed(DECLINED, id="A1", takeover__removes=named)
+    second = (
+        undecided(["h02"], 0.1) if other == "undecided" else base(other, ["h02"], 0.1, id="U", call_site=SITE)
+    )
+    groups = {"g1": [first, TAKEN | {"id": "T"}], "g2": [second, undecided(["h03"], 0.05, "V")]}
+    joined = run(tmp_path, w, **groups)[1]
+    (question,) = takeable(joined)
+    return question, question["originals"][0]
+
+
+def test_a_launch_beside_the_call_counts_as_removed_and_stays_the_other_entry_s(tmp_path):
+    question, _ = removing(tmp_path, ["h02"])
+    assert question["removes"] == {"h02": 1.0} and question["covers"] == ["h04"] and question["share"] == 0.3
+
+
+@pytest.mark.parametrize(
+    "named, says",
+    [
+        (["h03"], "h03 does not pass Model.forward"),  # another function launches it
+        (["h01"], "h01 is taken_over"),  # AKLR's own kernel stands for it already
+        (["h04"], "covered by the entry itself"),
+        (["h09"], "no item of the evidence pack"),
+        ([{"item": "h02"}], "no item of the evidence pack"),
+        ("h02", "must be a list"),
+    ],
+)
+def test_what_the_takeover_does_not_make_unnecessary_is_not_counted(tmp_path, named, says):
+    question, entry = removing(tmp_path, named)
+    assert (
+        "removes" not in question
+        and says in entry["removes_refused"][0]
+        and question["verdict"] == "declined"
+    )
+
+
+LOGITS = {"name": "logits", "shape": [48, 64], "dtype": "bfloat16"}
+
+
+@pytest.mark.parametrize(
+    "took, args, counted",
+    [
+        (([48, 7168], [4096, 7168]), ARGS, True),
+        (
+            ([48, 7168], [4096, 7168], [48, 4096]),
+            ARGS,
+            True,
+        ),  # the launch's own list names its result as well
+        (([48, 2048], [64, 2048], [48, 64]), [LOGITS], False),  # the takeover only reads what it made
+        (([48, 2048], [64, 2048]), [LOGITS], False),
+        (([48, 64], [64]), [LOGITS], False),  # a result of the shape of one of its inputs
+    ],
+)
+def test_a_launch_is_removed_only_by_a_call_that_takes_what_it_took(tmp_path, took, args, counted):
+    w = World(tmp_path)
+    path = w.pack / "items/h02.json"
+    said = json.loads(path.read_text())
+    said["native_args"][0]["args"] = [tensor(shape) for shape in took]
+    path.write_text(json.dumps(said))
+    answer = changed(DECLINED, id="A1", args=args, takeover__removes=["h02"])
+    got = merge.check.with_removed(w.opened(), answer, {"h02": "undecided"})
+    assert got["removes"] == ({"h02": 1.0} if counted else {})
+    assert counted or "may only read its result" in got["removes_refused"][0]
+
+
+def test_a_neighbour_whose_tensors_the_arguments_take_counts_without_being_named(tmp_path):
+    pack = World(tmp_path).opened()
+    near = [arg | {"item": "h02"} for arg in ARGS]
+    answer = changed(DECLINED, id="A1", args=near)
+    assert merge.check.with_removed(pack, answer, {"h02": "undecided"})["removes"] == {"h02": 1.0}
+    one = changed(DECLINED, id="A1", args=[LOGITS | {"item": "h02"}])  # it takes no tensor of the launch
+    for left_out, verdicts in ((one, {}), (answer, {"h02": "taken_over"})):
+        got = merge.check.with_removed(pack, left_out, verdicts)
+        assert got["removes"] == {} and "removes_refused" not in got
+
+
+def with_launch(tmp_path, took, **more):
+    """The pack where h02's launch took tensors of these shapes."""
+    w = World(tmp_path)
+    path = w.pack / "items/h02.json"
+    said = json.loads(path.read_text()) | more
+    said["native_args"][0]["args"] = [tensor(shape) for shape in took]
+    path.write_text(json.dumps(said))
+    return w
+
+
+@pytest.mark.parametrize(
+    "took, cites, counted",
+    [
+        (([48, 64],), 1, False),  # one tensor: its input or its result
+        (([48, 64], [48, 64]), 1, False),  # one argument is one tensor, however many look like it
+        (([48, 64], [48, 64], [48, 64], [48, 64]), 1, False),
+        (([48, 64], [48, 64], [48, 64]), 2, False),
+        (([48, 64], [48, 64]), 2, True),
+        (([48, 64], [48, 64], [48, 64]), 3, True),
+    ],
+)
+def test_without_being_named_a_launch_counts_only_when_every_tensor_of_it_is_taken(
+    tmp_path, took, cites, counted
+):
+    pack = with_launch(tmp_path, took).opened()
+    args = [LOGITS | {"name": f"x{n}", "item": "h02"} for n in range(cites)]
+    got = merge.check.with_removed(pack, changed(DECLINED, id="A1", args=args), {"h02": "undecided"})
+    assert got["removes"] == ({"h02": 1.0} if counted else {})
+    assert got.get("removes_open") == (None if counted else {"h02": 1.0}) and "removes_refused" not in got
+    other = [a | {"dtype": "float32"} for a in args]  # of another dtype: no tensor of the launch at all
+    got = merge.check.with_removed(pack, changed(DECLINED, id="A1", args=other), {"h02": "undecided"})
+    assert got["removes"] == {} and "removes_open" not in got
+
+
+def test_an_argument_of_the_entry_s_own_does_not_stand_for_one_of_the_neighbour_s(tmp_path):
+    pack = with_launch(tmp_path, ([48, 64], [48, 64])).opened()
+    args = [LOGITS | {"item": "h02"}, LOGITS | {"name": "own"}]
+    got = merge.check.with_removed(pack, changed(DECLINED, id="A1", args=args), {"h02": "undecided"})
+    assert got["removes"] == {} and got["removes_open"] == {"h02": 1.0}
+
+
+def test_what_is_open_is_said_beside_the_question(tmp_path):
+    w = with_launch(tmp_path, ([48, 64], [48, 64]))
+    groups = {
+        "g1": [changed(DECLINED, id="A1", args=[*ARGS, LOGITS | {"item": "h02"}]), TAKEN | {"id": "T"}],
+        "g2": [undecided(["h02"], 0.1), undecided(["h03"], 0.05, "V")],
+    }
+    (question,) = takeable(run(tmp_path, w, **groups)[1])
+    assert question["removes_open"] == {"h02": 1.0} and "removes" not in question
+
+
+@pytest.mark.parametrize(
+    "stacks, parts",
+    [
+        ([(MODEL_FRAME, NAMESAKE)] * 2 + [(CALLER,)] * 2, ({"0", "1"}, {"0", "1"})),
+        ([(MODEL_FRAME, NAMESAKE), (MODEL_FRAME,), (NAMESAKE,), (CALLER,)], ({"0", "1"}, {"0", "2"})),
+        ([(MODEL_FRAME,)] * 2 + [(NAMESAKE,)] * 2, ({"0", "1"}, {"2", "3"})),
+    ],
+    ids=["the same", "one of them", "none"],
+)
+def test_the_question_names_the_stacks_it_counts(tmp_path, stacks, parts):
+    """h02 is launched from two functions: one question covers what comes from the first, the other removes what comes
+    from the second. Which launches both count is told by the stacks, not by how many they are."""
+    pack = World(tmp_path).opened()
+    pack.items["h02"]["stacks"] = [{"frames": list(frames), "launches": 1} for frames in stacks]
+    pack.items["h04"]["stacks"] = [{"frames": [NAMESAKE], "launches": 1}]
+    first = changed(DECLINED, id="A1", covers=["h02"], call_site=place(MODEL_FRAME))
+    second = changed(DECLINED, id="A2", covers=["h04"], call_site=place(NAMESAKE)) | {"removes": {"h02": 0.5}}
+    one, two = (merge.question_of(pack, [entry]) for entry in (first, second))
+    assert one["reached"] == two["removes"] == {"h02": 0.5}
+    assert (one["launches"]["h02"].keys(), two["launches"]["h02"].keys()) == parts
+    assert set(one["launches"]["h02"].values()) == {0.25}
+
+
+def test_two_parts_that_remove_different_launches_of_an_item_remove_both(tmp_path):
+    pack = World(tmp_path).opened()
+    pack.items["h02"]["stacks"] = [{"frames": [f], "launches": 1} for f in (MODEL_FRAME, NAMESAKE, CALLER)]
+    members = [
+        changed(DECLINED, id=f"A{n}", covers=[item], call_site=place(at)) | {"removes": {"h02": 1 / 3}}
+        for n, (item, at) in enumerate([("h04", MODEL_FRAME), ("h03", NAMESAKE)])
+    ]
+    assert merge.question_of(pack, members)["removes"] == {"h02": 0.6667}
+
+
+def test_what_is_right_is_kept_beside_what_is_not(tmp_path):
+    question, entry = removing(tmp_path, ["h02", "h03"])
+    assert question["removes"] == {"h02": 1.0} and len(entry["removes_refused"]) == 1
+
+
+def test_an_item_that_another_part_of_the_question_covers_is_not_counted_again(tmp_path):
+    w, groups = two_declined(tmp_path)  # h04 and h02 become one question
+    groups["g1"][0] = changed(groups["g1"][0], takeover__removes=["h02"])
+    (question,) = takeable(run(tmp_path, w, **groups)[1])
+    assert sorted(question["covers"]) == ["h02", "h04"] and "removes" not in question
+    assert question["originals"][0]["removes"] == {"h02": 1.0}
+
+
+# what a reservation is about
+
+
+@pytest.mark.parametrize(
+    "kind, kept",
+    [
+        ("gain", ["gain"]),
+        ("plugin_rule", ["plugin_rule"]),
+        ("unneeded", ["unneeded"]),
+        ("surely", None),
+        (None, None),
+    ],
+)
+def test_the_kind_of_a_reservation_comes_through_the_checker_and_the_merge(tmp_path, kind, kept):
+    w, groups = two_declined(tmp_path)
+    hold = {"to": "hold", "why": "little to gain"} | ({"kind": kind} if kind else {})
+    groups["g1"][0] |= TOLD | {"dispatch": hold}
+    for question in takeable(run(tmp_path, w, **groups)[1]):  # the other part of the place as well
+        assert "doubted" in question["dispatch"]["holds"] and question["dispatch"]["said"] == [
+            "little to gain"
+        ]
+        assert question["dispatch"].get("kinds") == kept

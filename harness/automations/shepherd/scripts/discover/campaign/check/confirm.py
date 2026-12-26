@@ -7,8 +7,11 @@ A review file: {"schema": "aklr-review/1", "by": "<who>", "reviews": [{"id": "Q2
 
 A question stands only when its review says so, gives a reason and cites at least one line that the sources have;
 what else it cites and no source has is kept in "evidence_unread". Beyond that a
-review can do one thing: say of a function whose plugin rule no program could read that a route may hang on it, with
-the lines that show it. No verdict changes here, and no other hold is lifted.
+review can do two things. It can say of a function whose plugin rule no program could read that a route may hang on it,
+with the lines that show it. And it can say what a reservation of the answer's author is about: one that only doubts the
+gain, the speed, the accuracy or the plugin rule does not hold a question, since those are settled by the ranking, by the
+measurements a kernel has to pass and by the checker's own reading; it goes along as something to settle first. The author and the reviewer have to say so both, each
+for itself. No verdict changes here, and no other hold is lifted.
 """
 
 import argparse
@@ -107,6 +110,34 @@ def rule_shown(pack, question, said):
         )
 
 
+def settled(question, review):
+    """[{"kind", "said", "review_kind", "review"}] of the reservations, when every one of them is settled elsewhere by the
+    word of its author and by that of the reviewer, who was shown the text alone."""
+    dispatch = question["dispatch"]
+    said, kinds, judged = dispatch.get("said") or [], dispatch.get("kinds") or [], review.get("reservations")
+    check.need(review.get("stands") is True, "the review does not confirm the question")
+    check.need(said and len(kinds) == len(said), "a reservation does not say what it is about")
+    check.need(
+        isinstance(judged, list) and len(judged) == len(said), "the reviewer did not judge every reservation"
+    )
+    out = []
+    for text, kind, one in zip(said, kinds, judged):
+        check.need(kind in check.SETTLED_ELSEWHERE, f"its author says it is about: {kind}")
+        check.need(
+            isinstance(one, dict) and str(one.get("why") or "").strip(), "the reviewer gives no reason"
+        )
+        check.need(
+            one.get("kind") in check.SETTLED_ELSEWHERE, f"the reviewer says it is about: {one.get('kind')}"
+        )
+        if "plugin_rule" in (kind, one["kind"]):
+            rules = {original.get("plugin_rule") for original in question["originals"]}
+            check.need(
+                rules == {"ok"}, f"by its own reading the plugin rule is: {', '.join(map(str, rules))}"
+            )
+        out.append({"kind": kind, "said": text, "review_kind": one["kind"], "review": one["why"]})
+    return out
+
+
 def confirmed(pack, question, review):
     """The question with its review, which counts only as far as it is shown."""
     if review is None:
@@ -136,11 +167,39 @@ def confirmed(pack, question, review):
             if isinstance(review["plugin_rule"], dict) and review["plugin_rule"].get("rule") == "wraps_one":
                 holds[holds.index("rule_unread")] = "replaces_aiter"
         out["dispatch"] = question["dispatch"] | {"holds": holds, "to": "hold" if holds else "suggest"}
+    if "doubted" in holds:
+        try:
+            first = settled(question, review)
+            holds = [h for h in holds if h != "doubted"]
+            out["dispatch"] = out["dispatch"] | {
+                "holds": holds,
+                "to": "hold" if holds else "suggest",
+                "settle_first": first,
+            }
+        except (check.Unverified, KeyError, TypeError) as error:
+            review["reservation_kept"] = str(error)
     return out
 
 
+def outcome_of(question):
+    """What a review made of a question, without its words."""
+    dispatch = question.get("dispatch") or {}
+    kinds = [[one["kind"], one["review_kind"]] for one in dispatch.get("settle_first") or []]
+    return [question["review"]["stands"], dispatch.get("holds"), kinds]
+
+
+def agreed(pack, question, reviews):
+    """The question with its reviews. Several count only where each of them alone makes the same of it, so that their
+    order decides nothing."""
+    each = [confirmed(pack, question, review) for review in reviews or [None]]
+    if all(outcome_of(one) == outcome_of(each[0]) for one in each):
+        return each[0]
+    split = {"stands": None, "reason": f"the {len(reviews)} reviews of it disagree"}
+    return confirmed(pack, question, split | {"by": [r["by"] for r in reviews], "each": reviews})
+
+
 def join(pack, merged, files):
-    """The merged questions, each with the one review written of it. Two reviews of one question must agree to count."""
+    """The merged questions, each with what was written of it in review."""
     of = {}
     for said in files:
         for review in said.get("reviews", []):
@@ -154,16 +213,8 @@ def join(pack, merged, files):
     out = []
     for question in merged["questions"]:
         reviews = of.get(question["id"], [])
-        review = reviews[0] if reviews else None
-        if len({r.get("stands") for r in reviews}) > 1:
-            review = {
-                "stands": None,
-                "reason": "the two reviews disagree",
-                "by": [r["by"] for r in reviews],
-                "each": reviews,
-            }
-        if question["verdict"] in check.LISTED or review:
-            question = confirmed(pack, question, review)
+        if question["verdict"] in check.LISTED or reviews:
+            question = agreed(pack, question, reviews)
         out.append(question)
     return merged | {"questions": out}
 
