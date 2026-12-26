@@ -5,13 +5,14 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
 from e2e_perf import model_config
 from e2e_perf.runtime import switches
 from workload import __main__ as cli
-from workload import definition, measure, served, version
+from workload import definition, measure, profile, served, version
 
 from tests.benchmarks import fake_serving
 
@@ -397,8 +398,33 @@ def test_another_kernel_serving_the_call_is_named(tmp_path):
 # Profiling.
 
 
-def test_a_profile_captures_both_phases_of_every_rank_under_load(tmp_path, versions, host):
+@pytest.mark.parametrize(
+    "options, waves", [((), profile.WAVES_BEFORE_WINDOW), (("--waves-before-window", "5"), 5)]
+)
+def test_a_profile_captures_both_phases_of_every_rank_under_load(
+    tmp_path, versions, host, monkeypatch, options, waves
+):
+    options = (*options, "--route-record", "--keep-sources")
     host.set_client(point_s=30)
+    # what the image's environment imports: stand-ins for the engine and AITER, the latter with a compiled file too
+    site = tmp_path / "site"
+    for name, held in (("sglang", ["__init__.py"]), ("aiter", ["__init__.py", "ops/gemm.py", "ops/lib.so"])):
+        for file in held:
+            (site / name / file).parent.mkdir(parents=True, exist_ok=True)
+            (site / name / file).touch()
+    monkeypatch.setattr(
+        "e2e_perf.runtime.execution_identity",
+        lambda plan: ({"image_id": "sha256:1"}, {"PYTHONPATH": str(site)}),
+    )
+    # a wave of the dry run is said to take 1000 s, and the wait for the window is noted and not slept
+    real_dry_run, real_sleep, waited = profile.dry_run, time.sleep, []
+
+    def timed(plan, server, host_entry, workload, conc, out, record):
+        real_dry_run(plan, server, host_entry, workload, conc, out, record)
+        record["dry_run_s"] = 1000.0 * workload["dry_run_prompts_per_conc"]
+
+    monkeypatch.setattr(profile, "dry_run", timed)
+    monkeypatch.setattr(profile.time, "sleep", lambda s: waited.append(s) if s >= 100 else real_sleep(s))
     tool = tmp_path / "TraceLens/TraceLens/TraceUtils/generic_shape_profiler"
     tool.mkdir(parents=True)
     (tool / "sitecustomize.py").touch()
@@ -409,15 +435,20 @@ def test_a_profile_captures_both_phases_of_every_rank_under_load(tmp_path, versi
         versions["new"],
         "--tracelens",
         tmp_path / "TraceLens",
+        *options,
     )
     assert (code, results["outcome"], results["error"]) == (0, "captured", None)
+    assert waited == [1000.0 * waves] and results["capture"]["waves_before_window"] == waves
     (server,) = host.servers
     assert server["argv"][-1] == "--enable-profile-cuda-graph"
+    assert server["env"]["PS_ROUTE_ATTRS_DIR"] == str(tmp_path / "out/route_attrs")
     traces = str(tmp_path / "out/traces")
     assert server["env"]["SGLANG_TORCH_PROFILER_DIR"] == traces
     assert server["env"]["SGLANG_GRAPH_BATCH_CAPTURE"] == "1"
     assert server["env"]["TRACELENS_SHAPE_DISCOVERY"] == "1"
-    assert server["env"]["PYTHONPATH"].startswith(f"{tool}:")
+    assert server["env"]["PS_PROCESS_RECORD_DIR"] == str(tmp_path / "out/processes")
+    # the route probe's and the process record's sitecustomize first: each runs the next, the shape tool's last
+    assert server["env"]["PYTHONPATH"].startswith(f"{profile.ROUTE_PROBE}:{profile.PROCESS_RECORD}:{tool}:")
     prefill, stop, decode, _ = host.posts
     assert (prefill["path"], stop["path"]) == ("/start_profile", "/stop_profile")
     assert (decode["body"]["profile_id"], decode["body"]["num_steps"]) == ("decode", 16)
@@ -440,7 +471,84 @@ def test_a_profile_captures_both_phases_of_every_rank_under_load(tmp_path, versi
         "requests_in_flight"
     ] == 48
     assert [Path(trace["file"]).parts[0] for trace in manifest["graph_captures"]] == ["traces"]
+    assert manifest["switches"]["AKLR_AITER_PLUGIN"] == "1" and manifest["switches"]["AKLR_DISABLE"] == "0"
+    assert manifest["sources"] == {"sglang": "sources/sglang", "aiter": "sources/aiter"}
+    assert json.loads((tmp_path / "out/sources.json").read_text()) == manifest["sources"]
+    kept = (tmp_path / "out/sources/aiter").rglob("*.*")
+    assert sorted(str(p.relative_to(tmp_path / "out/sources/aiter")) for p in kept) == [
+        "aiter/__init__.py",
+        "aiter/ops/gemm.py",
+    ]
     assert "repetitions" not in results
+
+
+def test_a_profile_asks_the_server_for_nothing_new_unless_told_to(tmp_path, versions, host):
+    """The server's environment, arguments and requests of a plain profile: the probe and the sources are asked for."""
+    host.set_client(point_s=30)
+    tool = tmp_path / "TraceLens/TraceLens/TraceUtils/generic_shape_profiler"
+    tool.mkdir(parents=True)
+    (tool / "sitecustomize.py").touch()
+    code, results = run(
+        tmp_path, "profile", "--version", versions["new"], "--tracelens", tmp_path / "TraceLens"
+    )
+    assert (code, results["outcome"], results["error"]) == (0, "captured", None)
+    traces = str(tmp_path / "out/traces")
+    assert results["capture"]["env"] == {
+        "SGLANG_TORCH_PROFILER_DIR": traces,
+        "SGLANG_GRAPH_BATCH_CAPTURE": "1",
+        "TRACELENS_SHAPE_DISCOVERY": "1",
+        "PYTHONPATH": str(tool),
+    }
+    assert results["capture"]["arguments"] == ["--enable-profile-cuda-graph"]
+    assert results["capture"]["request"] == {
+        "output_dir": traces,
+        "activities": ["CPU", "GPU"],
+        "with_stack": True,
+        "record_shapes": True,
+        "detailed_annotations": True,
+        "merge_profiles": False,
+    }
+    (server,) = host.servers
+    assert not {"PS_ROUTE_ATTRS_DIR", "PS_PROCESS_RECORD_DIR"} & set(server["env"])
+    assert str(profile.ROUTE_PROBE) not in server["env"]["PYTHONPATH"]
+    assert str(profile.PROCESS_RECORD) not in server["env"]["PYTHONPATH"]
+    manifest = json.loads((tmp_path / "out/manifest.json").read_text())
+    assert "sources" not in manifest and manifest["switches"]["AKLR_AITER_PLUGIN"] == "1"
+    assert not (tmp_path / "out/sources").exists() and not (tmp_path / "out/sources.json").exists()
+
+
+@pytest.mark.parametrize("command", ["measure", "served"])
+def test_only_a_profile_that_asks_mounts_the_route_probe(tmp_path, versions, host, command):
+    code, _ = run(tmp_path, command, "--version", versions["new"])
+    assert code == 0 and host.servers
+    for server in host.servers:
+        assert not {"PS_ROUTE_ATTRS_DIR", "PS_PROCESS_RECORD_DIR"} & set(server["env"])
+        assert str(profile.ROUTE_PROBE) not in server["env"].get("PYTHONPATH", "")
+        assert str(profile.PROCESS_RECORD) not in server["env"].get("PYTHONPATH", "")
+
+
+def test_a_profile_of_the_steps_times_alone_leaves_off_what_slows_the_engine(tmp_path, versions, host):
+    host.set_client(point_s=30)
+    code, results = run(tmp_path, "profile", "--version", versions["new"], "--timing-only", "--keep-sources")
+    assert (code, results["outcome"], results["error"]) == (0, "captured", None)
+    (server,) = host.servers
+    assert "--enable-profile-cuda-graph" not in server["argv"]
+    assert not {"SGLANG_GRAPH_BATCH_CAPTURE", "PS_ROUTE_ATTRS_DIR", "PS_PROCESS_RECORD_DIR"} & set(
+        server["env"]
+    )
+    assert str(profile.ROUTE_PROBE) not in server["env"]["PYTHONPATH"]
+    assert results["capture"]["arguments"] in ([], ())
+    for window in (host.posts[0], host.posts[2]):
+        body = window["body"]
+        assert (body["with_stack"], body["record_shapes"]) == (False, False)
+        assert body["detailed_annotations"]
+
+
+@pytest.mark.parametrize("asked", [("--tracelens", "TraceLens"), ("--route-record",)])
+def test_the_steps_times_alone_record_no_shapes_and_mount_no_probe(tmp_path, versions, host, asked):
+    code, _ = run(tmp_path, "profile", "--version", versions["new"], "--timing-only", *asked)
+    assert code == cli.EXIT_CODES["refused"]
+    assert not host.servers
 
 
 @pytest.mark.parametrize(

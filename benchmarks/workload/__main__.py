@@ -61,6 +61,28 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument(
                 "--tracelens", type=Path, help="TraceLens checkout, for Triton kernels' shapes"
             )
+            command.add_argument(
+                "--timing-only",
+                action="store_true",
+                help="capture the steps' times alone: no stacks, shapes or graphs' capture",
+            )
+            command.add_argument(
+                "--route-record",
+                action="store_true",
+                help="also record what AKLR's routes read (route_probe/); it costs speed where it records",
+            )
+            command.add_argument(
+                "--keep-sources",
+                action="store_true",
+                help="keep what a reader of the traces needs of the server: the engine's and AITER's Python files "
+                "and each process's record of what it loaded and of AKLR's switches",
+            )
+            command.add_argument(
+                "--waves-before-window",
+                type=positive_int,
+                default=profile.WAVES_BEFORE_WINDOW,
+                help="waves of requests into the point before the first window opens (default: %(default)s)",
+            )
     return root
 
 
@@ -96,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
             show(args, plan, versions, grant)
             return 0
         if args.command == "profile":
-            profile.check_request(plan, args.tracelens)
+            profile.check_request(plan, args.tracelens, args.timing_only, args.route_record)
         out = args.out.resolve()
         work = (args.work or out / "work").resolve()
         session = Session(args.command, args.workload, plan, versions, grant, out, work)
@@ -105,7 +127,14 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_CODES["refused"]
     bodies = {
         "measure": lambda session: measure.run(session, args.repeats),
-        "profile": lambda session: profile.run(session, args.tracelens and args.tracelens.resolve()),
+        "profile": lambda session: profile.run(
+            session,
+            args.tracelens and args.tracelens.resolve(),
+            args.waves_before_window,
+            args.timing_only,
+            args.route_record,
+            args.keep_sources,
+        ),
         "served": served.run,
     }
     return EXIT_CODES[session.execute(args.hub, bodies[args.command])]

@@ -53,3 +53,19 @@ Versions switch without a reinstall: each server gets a `PYTHONPATH` directory t
 | 3 | `invalid` | A new kernel was not served, so nothing was measured; `error` has the reasons |
 
 `results.json` holds the identity of the run (AKLR commits and digests, image, weights revision, hardware, launch) and every repetition with all the client's metrics. `comparison` gives, by concurrency, each version's mean total throughput, P90 TTFT and P90 TPOT, the change from the first version to the second, and the noise: the widest spread between repetitions of one version, `null` with a single repetition. `served.json` lists what each version served, and which of AKLR's routes the engine called. `profile` writes `traces/` and `manifest.json`, whose `traces/graph_capture_profile` is TraceLens's `--capture_folder`.
+
+## SGLang profile options
+
+The default captures stacks, shapes and graph traces. Choose additional evidence for a diagnostic run.
+
+| Option | Effect |
+| --- | --- |
+| `--waves-before-window N` | Wait this many request waves before opening the first capture window. |
+| `--timing-only` | Record step timing without stacks, shapes or graph traces. Incompatible with `--route-record` and `--tracelens`. |
+| `--route-record` | Mount the optional [route probe](route_probe/README.md) on the profiled server and write branch evidence to `route_attrs/`. |
+| `--keep-sources` | Keep the framework and AITER Python sources in `sources/` alongside `sources.json`. For a full profile, also record [what each server process loaded](process_record/README.md) in `processes/`. |
+
+Keep timing baselines separate from instrumented runs. The probes can affect throughput. Check the effect on the
+target workload before using its measurements. A sample with the AITER plugin enabled needs evidence of the
+actual process settings. Source copies, server paths and branch records may contain private information.
+Keep these outputs local and review them before sharing.

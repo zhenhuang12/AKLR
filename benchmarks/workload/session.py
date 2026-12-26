@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from e2e_perf.runtime import Server, cache_weights, prepare_host, start
+from e2e_perf.runtime import Server, cache_weights, execution_env, prepare_host, start
 from utils.files import utc_now, write_json
 from utils.identity import aklr_sha, source_dirty
 from utils.inferencex import FetchError
@@ -113,6 +113,11 @@ class Session:
             self.plan["recipe"]["launch"]["env"].get("PYTHONPATH", self.host["image_env"].get("PYTHONPATH")),
         ]
         return {**launch, "PYTHONPATH": ":".join(path for path in paths if path)}
+
+    def server_environment(self, version: Version, extra_env: dict[str, str]) -> dict[str, str]:
+        """The whole environment a server of the version is started in: the image's, then the version's and
+        ``extra_env``."""
+        return {**execution_env(self.host["image_env"]), **self._server_env(version, extra_env)}
 
     @contextmanager
     def server(
