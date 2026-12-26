@@ -1,5 +1,6 @@
 """What must never be handed out, what comes first, and that nothing an agent wrote can act on GitHub."""
 
+import itertools
 import json
 import sys
 from pathlib import Path
@@ -498,6 +499,146 @@ def test_no_text_in_the_arguments_acts_on_github(world):
     assert "@someone" not in text and "<b>" not in text
 
 
+DOUBT = {"kind": "gain", "said": "little to gain @someone", "review": "only the size of it"}
+DOUBT |= {"review_kind": "gain"}
+
+
+def test_a_reservation_that_was_settled_goes_along_with_the_question(world):
+    settled = {"to": "suggest", "holds": [], "said": [DOUBT["said"]], "settle_first": [DOUBT]}
+    got, text = world(question("Q2", ["h2"], ready="needs_points", dispatch=settled))
+    assert ids(got, "kernel") == ["Q2"] and got["kernel"][0]["settle_first"] == [DOUBT]
+    assert (
+        "**Settle first** (a reservation of the analysis, about the gain)" in text and "@someone" not in text
+    )
+
+
+def test_a_reservation_that_was_not_holds_the_question(world):
+    kept = {"to": "hold", "holds": ["doubted"], "said": ["the input is always zero"], "kinds": ["unneeded"]}
+    got, text = world(question("Q2", ["h2"], ready="needs_points", dispatch=kept))
+    assert ids(got, "hold") == ["Q2"] and "the input is always zero" in text
+
+
+def test_what_a_takeover_makes_unnecessary_counts_toward_its_bound(world):
+    """h3 launches at the floor: alone there is nothing to gain. The same call also stands for h2's launches."""
+    alone = question("Q3", ["h3"], ready="needs_points")
+    assert ids(world(alone)[0], "low") == ["Q3"]
+    got, text = world(alone | {"removes": {"h2": 1.0}})
+    (one,) = got["kernel"]
+    assert one["gain_bound_of_step"] == one["gain_bound_of_removed"] == pytest.approx(0.036)
+    assert one["share_of_step"] == pytest.approx(0.004) and "do not add the bounds up" in text
+    got, _ = world(alone | {"removes": {"h2": 0.5}})
+    assert got["kernel"][0]["gain_bound_of_step"] == pytest.approx(0.018)
+
+
+def test_a_launch_that_two_questions_count_is_in_the_sum_once(world):
+    got, text = world(
+        question("Q2", ["h2"], ready="needs_points"),
+        question("Q3", ["h3"], ready="needs_points") | {"removes": {"h2": 1.0}},
+    )
+    assert got["suggested"] == 2 and "together at most 3.60% of the step" in text
+
+
+def test_the_tables_say_what_to_settle_first_and_what_overlaps(world, tmp_path):
+    """Whoever reads the table alone has to see it: the words are the program's own, never an agent's."""
+    first = [DOUBT | {"kind": kind, "review_kind": kind} for kind in ("speed", "gain", "gain")]
+    settled = {"to": "suggest", "holds": [], "said": [], "settle_first": first}
+    got, text = world(
+        question("Q2", ["h2"], ready="needs_points", dispatch=settled),
+        question("Q3", ["h3"], ready="needs_points") | {"removes": {"h2": 1.0}},
+        question("Q1", ["h1"], ready="needs_points"),
+    )
+    marks = {q["id"]: q["marks"] for q in got["kernel"]}
+    assert marks == {
+        "Q2": ["settle first: gain, speed", "overlaps Q3: do not add up"],
+        "Q3": ["overlaps Q2: do not add up"],
+        "Q1": [],
+    }
+    assert (
+        "| 3.60% | settle first: gain, speed; overlaps Q3: do not add up |" in text
+        and "| 0.40% | — |" in text
+    )
+    table = overview.overview({"decode": got})
+    assert table.count("overlaps Q") == 2 and "settle first: gain, speed" in table
+
+
+@pytest.mark.parametrize("author, reviewer", list(itertools.product(rank.SETTLE, repeat=2)))
+def test_the_note_says_what_the_author_and_what_the_reviewer_read(world, author, reviewer):
+    first = [DOUBT | {"kind": author, "review_kind": reviewer}]
+    settled = {"to": "suggest", "holds": [], "said": [], "settle_first": first}
+    got, text = world(question("Q2", ["h2"], ready="needs_points", dispatch=settled))
+    (mark,) = got["kernel"][0]["marks"]
+    assert set(mark.removeprefix("settle first: ").split(", ")) == {
+        k.replace("_", " ") for k in (author, reviewer)
+    }
+    assert (f"to the review, about the {reviewer.replace('_', ' ')}" in text) == (author != reviewer)
+
+
+def counting(name, covers, reached=None, removes=None, launches=None):
+    out = question(name, covers, ready="needs_points", reached=reached or {})
+    return out | {"removes": removes or {}, "launches": {"h2": launches} if launches else {}}
+
+
+HALVES = {"0": 0.25, "1": 0.25}
+
+
+@pytest.mark.parametrize(
+    "theirs, least, most, mark",
+    [
+        ({"0": 0.25, "1": 0.25}, 0.018, 0.018, "overlaps"),
+        ({"1": 0.25, "2": 0.25}, 0.027, 0.027, "overlaps"),
+        ({"2": 0.25, "3": 0.25}, 0.036, 0.036, None),
+        (None, 0.018, 0.036, "may overlap"),  # which half it is, nothing says
+    ],
+    ids=["the same", "one of them", "none", "not told"],
+)
+def test_the_sum_counts_the_launches_that_any_question_reaches(world, theirs, least, most, mark):
+    """h2 takes 4% of the step, a tenth of it at the floor. Each of the two reaches half of its launches."""
+    got, text = world(
+        counting("Q2", ["h2"], reached={"h2": 0.5}, launches=HALVES),
+        counting("Q3", ["h3"], removes={"h2": 0.5}, launches=theirs),
+    )
+    assert [q["gain_bound_of_step"] for q in got["kernel"]] == [pytest.approx(0.018)] * 2
+    marks = {q["id"]: q["marks"] for q in got["kernel"]}
+    assert marks == (
+        {"Q2": [f"{mark} Q3: do not add up"], "Q3": [f"{mark} Q2: do not add up"]}
+        if mark
+        else {"Q2": [], "Q3": []}
+    )
+    assert f"together at most {most:.2%} of the step" in text
+    assert (f"(from {least:.2%}, if all" in text) == (least != most)
+
+
+@pytest.mark.parametrize(
+    "counted, least, most",
+    [
+        ([(0.3, {"0": 0.3})], 0.3, 0.3),
+        ([(1.0, None), (0.5, HALVES)], 1.0, 1.0),
+        ([(0.5, None), (0.5, None), (0.5, None)], 0.5, 1.0),
+        ([(0.25, HALVES), (0.25, HALVES)], 0.25, 0.5),  # the contract takes half of the calls of each stack
+        ([(0.25, HALVES), (0.5, HALVES)], 0.5, 0.5),
+        ([(0.3333, {"0": 1 / 3}), (0.3333, {"0": 1 / 3})], 1 / 3, 1 / 3),
+        ([(0.5, HALVES), (0.5, {"1": 0.25, "2": 0.25}), (0.25, {"3": 0.25})], 1.0, 1.0),
+        ([(0.5, HALVES), (0.25, None)], 0.5, 0.75),
+    ],
+)
+def test_the_union_of_what_several_questions_count(counted, least, most):
+    for held in (counted, counted[::-1]):
+        assert rank.union_of(held) == (pytest.approx(least), pytest.approx(most))
+
+
+def test_what_may_go_as_well_is_named_and_not_counted(world):
+    got, text = world(question("Q3", ["h3"], ready="needs_points") | {"removes_open": {"h2": 0.5}})
+    (one,) = got["low"]
+    assert one["gain_bound_of_step"] == 0 and one["gain_bound_of_open"] == pytest.approx(0.018)
+    assert "**To check, not counted**: it may make 50% of h2 unnecessary as well, at most 1.80%" in text
+
+
+def test_what_the_review_corrects_is_in_the_report(world):
+    seen = {"stands": True, "reason": "read it", "by": "r1", "suggests": "the bound is 2^-8, <b>not</b> 2^-9"}
+    _, text = world(question("Q2", ["h2"], review=True) | {"review": seen})
+    assert "**The review adds**: the bound is 2^-8, &lt;b>not" in text
+
+
 # One table over the phases: they share one order only when both say what they are of a request.
 
 
@@ -545,6 +686,37 @@ def test_it_reads_what_rank_wrote(tmp_path):
     (tmp_path / "r.json").write_text(json.dumps(phase([asked("D1", "P1", 0.01, None)])))
     assert overview.main(["--out", str(tmp_path / "o.md"), f"decode={tmp_path}/r.json"]) == 0
     assert "`fD1`" in (tmp_path / "o.md").read_text() and "Load: a/b" in (tmp_path / "o.md").read_text()
+
+
+def told(name, verdict, function="Block.forward"):
+    return {"id": name, "verdict": verdict, "file": "m.py", "function": function}
+
+
+@pytest.mark.parametrize(
+    "decode, prefill, named",
+    [
+        (["route_missing"], ["new_contract"], True),
+        (["new_contract"], ["points_missing"], True),
+        (["new_contract"], ["new_contract"], False),
+        (["route_missing"], ["declined"], False),
+        (["route_missing"], ["copy_only"], False),
+        (
+            ["route_missing", "new_contract"],
+            ["route_missing", "new_contract"],
+            False,
+        ),  # two calls of one function
+    ],
+)
+def test_phases_that_say_different_things_of_one_place_are_named(decode, prefill, named):
+    phases = {
+        name: phase() | {"said_of": [told(f"Q{n}", v) for n, v in enumerate(verdicts)]}
+        for name, verdicts in (("decode", decode), ("prefill", prefill))
+    }
+    assert ("The phases say different things of one place" in overview.overview(phases)) is named
+    phases["prefill"]["said_of"] = [
+        one | {"function": "Other.forward"} for one in phases["prefill"]["said_of"]
+    ]
+    assert "different things" not in overview.overview(phases)
 
 
 # The example beside the programs, and what is read of a tree.

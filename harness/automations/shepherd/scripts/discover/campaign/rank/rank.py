@@ -59,6 +59,10 @@ NAMES = {
     "route_missing": "no route asks for the call",
     "points_missing": "wired, a kernel or its measurement is missing",
 }
+# What a reservation that goes along with a question can be about.
+SETTLE = ("accuracy", "gain", "plugin_rule", "speed")
+SHARED = ("overlaps", "may overlap")
+WHOLE = 0.9995  # of an item or a stack: the parts are rounded
 OTHERS = {
     "taken_over": "already served by AKLR",
     "new_contract": "needs a new contract and a new kernel",
@@ -108,10 +112,10 @@ class Times:
             if not (isinstance(value, (int, float)) and value > 0):
                 raise SystemExit(f"time.json has no positive {name}")
 
-    def bound(self, covers, reached=None):
-        """(share of the step, upper bound of what the step saves) of the items together. Of an item only the part a
-        change at the call site reaches can be saved."""
-        share = gain = 0.0
+    def bounds(self, covers, reached=None):
+        """{item: (its share of the step, upper bound of what the step saves of it)}. Of an item only the part a change
+        at the call site reaches can be saved."""
+        out = {}
         for i in covers:
             one = self.items.get(i)
             if not one or not all(
@@ -119,10 +123,15 @@ class Times:
             ):
                 raise SystemExit(f"time.json has no us_per_step and one_launch_us_median of {i}")
             part = one["us_per_step"] / self.step_us
-            share += part
-            if one["one_launch_us_median"] > self.floor_us:
-                gain += part * (reached or {}).get(i, 1.0) * (1 - self.floor_us / one["one_launch_us_median"])
-        return share, gain
+            launch = one["one_launch_us_median"]
+            above = 1 - self.floor_us / launch if launch > self.floor_us else 0.0
+            out[i] = (part, part * (reached or {}).get(i, 1.0) * above)
+        return out
+
+    def bound(self, covers, reached=None):
+        """The two of all the items together."""
+        each = self.bounds(covers, reached).values()
+        return sum(share for share, _ in each), sum(gain for _, gain in each)
 
 
 def read_in(pack, name):
@@ -293,6 +302,11 @@ def ranked(pack, merged, times, facts, compared):
         if question["verdict"] not in LISTED and not question.get("earlier"):
             continue
         share, gain = times.bound(question["covers"], question.get("reached"))
+        # one call of the kernel also stands for these launches, which other questions cover
+        removes = question.get("removes") or {}
+        gone = times.bound(removes, removes)[1]
+        unsure = question.get("removes_open") or {}
+        gain += gone
         holds = holds_of(question)
         which, not_compared = list_of(question, holds, gain, facts, compared)
         one = question["originals"][0]
@@ -306,9 +320,15 @@ def ranked(pack, merged, times, facts, compared):
                 "share_of_step": round(share, 6),
                 "gain_bound_of_step": round(gain, 6),
                 "reached": question.get("reached") or {},
+                "removes": removes,
+                "launches": question.get("launches") or {},
+                "gain_bound_of_removed": round(gone, 6),
+                "removes_open": unsure,
+                "gain_bound_of_open": round(times.bound(unsure, unsure)[1], 6),
                 "gain_bound_of_request": end_to_end(times, gain),
                 "priority": priority(which, gain) if which in KINDS else None,
                 "holds": holds,
+                "settle_first": (question.get("dispatch") or {}).get("settle_first") or [],
                 "accuracy_condition": condition_of(question, facts) if which in KINDS else None,
                 "not_compared": not_compared,
                 "contract": (one.get("takeover") or {}).get("contract"),
@@ -324,7 +344,44 @@ def ranked(pack, merged, times, facts, compared):
     order = {"P1": 0, "P2": 1, "P3": 2, None: 3}
     for held in lists.values():
         held.sort(key=lambda q: (order[q["priority"]], -q["gain_bound_of_step"], q["id"]))
+    listed = [q for which in KINDS for q in lists[which]]
+    for question in listed:
+        question["marks"] = marks_of(question, listed)
     return lists
+
+
+def marks_of(question, listed):
+    """What a table says beside a question in a word or two, of the program's own words: what has to be settled before the
+    work starts, by its author's word or by the reviewer's, and which questions count launches that this one counts."""
+    said = {kind for one in question["settle_first"] for kind in (one["kind"], one["review_kind"])}
+    kinds = sorted(said, key=SETTLE.index)
+    out = [f"settle first: {', '.join(kinds).replace('_', ' ')}"] if kinds else []
+    beside = {}
+    for other in listed:
+        if other is not question and (shared := share_launches(question, other)):
+            beside.setdefault(shared, []).append(other["id"])
+    return out + [f"{how} {', '.join(beside[how])}: do not add up" for how in SHARED if how in beside]
+
+
+def counted_of(question):
+    """{item: (how much of it the question counts, {n: part} of its stacks where the question names them)}."""
+    parts = {i: question["reached"].get(i, 1.0) for i in question["covers"]} | question["removes"]
+    return {i: (part, question["launches"].get(i) or None) for i, part in parts.items()}
+
+
+def share_launches(one, other):
+    """ "overlaps", "may overlap" or None: whether two questions count the same launches."""
+    here, there = counted_of(one), counted_of(other)
+    out = None
+    for i in here.keys() & there.keys():
+        (part, stacks), (part_there, stacks_there) = here[i], there[i]
+        if WHOLE <= max(part, part_there) or (
+            stacks and stacks_there and stacks.keys() & stacks_there.keys()
+        ):
+            return SHARED[0]
+        if not (stacks and stacks_there):
+            out = SHARED[1]
+    return out
 
 
 def end_to_end(times, gain):
@@ -369,6 +426,18 @@ def details(question, which, times):
             f"- **Out of reach**: a change here reaches {said}, and the bound counts only that; the other launches come from "
             "other functions, or are calls the contract does not take"
         )
+    if question["removes"]:
+        gone = ", ".join(f"{r:.0%} of {i}" for i, r in question["removes"].items())
+        out.append(
+            f"- **Launches it makes unnecessary**: {gone}, {question['gain_bound_of_removed']:.2%} of the bound above. Where "
+            "the table's note names another question that counts them too, do not add the bounds up"
+        )
+    if question["removes_open"]:
+        may = ", ".join(f"{r:.0%} of {i}" for i, r in question["removes_open"].items())
+        out.append(
+            f"- **To check, not counted**: it may make {may} unnecessary as well, at most {question['gain_bound_of_open']:.2%} "
+            "of the step more. Its arguments take a tensor of these launches, which can also be their result"
+        )
     for said in dict.fromkeys(
         m["calls_not_asked"] for m in question["originals"] if m.get("calls_not_asked")
     ):
@@ -379,12 +448,21 @@ def details(question, which, times):
         out.append(
             f"- **Note**: {beside:.0%} of this time runs beside the main stream; saving it may not shorten the step"
         )
+    for one in question["settle_first"]:
+        kind, seen = (one[k].replace("_", " ") for k in ("kind", "review_kind"))
+        also = f"; to the review, about the {seen}" if seen != kind else ""
+        out.append(
+            f"- **Settle first** (a reservation of the analysis, about the {kind}{also}): {plain(one['said'])} "
+            f"The review: {plain(one['review'])}"
+        )
     if question["holds"]:
         said = "; ".join(
             HOLDS.get(h, plain(h)) + (f" ({plain(why)})" if why else "")
             for h, why in question["holds"].items()
         )
         out.append(f"- **Why it is on hold**: {said}")
+    if suggests := plain((question["review"] or {}).get("suggests")):
+        out.append(f"- **The review adds**: {suggests}")
     if question["earlier"]:
         last = question["originals"][0]
         for one in question["earlier"]:
@@ -467,15 +545,50 @@ def details(question, which, times):
     return out
 
 
+def union_of(counted):
+    """(the least, the most) of an item that several questions count together, each given as (part, {n: part} or None). A
+    stack that two of them name is counted once. The two differ where a question does not name its stacks, or counts only
+    some calls of a stack that another one counts too: which of them are the same is not known then."""
+    named = [(part / sum(stacks.values()), stacks) for part, stacks in counted if stacks]
+    unnamed = [part for part, stacks in counted if not stacks]
+    least = most = 0.0
+    for n, weight in {n: w for _, stacks in named for n, w in stacks.items()}.items():
+        parts = [1.0 if part >= WHOLE else part for part, stacks in named if n in stacks]
+        least += weight * max(parts)
+        most += weight * min(1.0, sum(parts))
+    return max(least, *unnamed, 0.0), min(1.0, most + sum(unnamed))
+
+
+def together(questions, times):
+    """{item: (the least, the most)}: between which the bound lies of what the step saves of it by all the questions."""
+    counted = {}
+    for question in questions:
+        for item, one in counted_of(question).items():
+            counted.setdefault(item, []).append(one)
+    whole = {item: gain for item, (_, gain) in times.bounds(counted).items()}
+    return {item: tuple(whole[item] * part for part in union_of(held)) for item, held in counted.items()}
+
+
+def at_most(questions, times):
+    """{item: what the step saves of it at most by all the questions}."""
+    return {item: most for item, (_, most) in together(questions, times).items()}
+
+
 def report(lists, merged, times, about):
     given = lists["reuse"] + lists["kernel"]
     out = ["## What AKLR could take over in this sample", ""]
     out += [f"- {plain(k)}: {plain(v)}" for k, v in about.items()]
-    total = sum(q["gain_bound_of_step"] for q in given)
+    both = together(given, times).values()
+    least, total = (sum(one[k] for one in both) for k in (0, 1))
+    unsure = (
+        f" (from {least:.2%}, if all that may be the same launches are: the sample does not tell)"
+        if f"{least:.2%}" != f"{total:.2%}"
+        else ""
+    )
     out += [
         "",
         f"**{len(given)} to hand out** (interface reuse {len(lists['reuse'])}, kernel needed {len(lists['kernel'])}), "
-        f"together at most {total:.2%} of the step; {len(lists['check'])} to compare first, on hold {len(lists['hold'])}, "
+        f"together at most {total:.2%} of the step{unsure}; {len(lists['check'])} to compare first, on hold {len(lists['hold'])}, "
         f"low gain {len(lists['low'])}.",
     ]
     if not given:
@@ -489,13 +602,14 @@ def report(lists, merged, times, about):
     ]
     if given or lists["check"]:
         out += [
-            "| Priority | Question | Kind | Call site | Contract | At most of the step |",
-            "|---|---|---|---|---|---|",
+            "| Priority | Question | Kind | Call site | Contract | At most of the step | Note |",
+            "|---|---|---|---|---|---|---|",
         ]
         for which in KINDS:
             out += [
                 f"| {q['priority']} | {q['id']} | {KINDS[which]} | "
-                f"{code(q['call_site']['function'])} | {code(q['contract'])} | {q['gain_bound_of_step']:.2%} |"
+                f"{code(q['call_site']['function'])} | {code(q['contract'])} | {q['gain_bound_of_step']:.2%} | "
+                f"{plain('; '.join(q['marks'])) or '—'} |"
                 for q in lists[which]
             ]
         out.append("")
@@ -524,6 +638,20 @@ def report(lists, merged, times, about):
             f"{'; '.join(', '.join(c['ids']) for c in clashes)}",
         ]
     return "\n".join(out) + "\n"
+
+
+def said_of(merged):
+    """[{"id", "verdict", "file", "function"}]: what was concluded at each call site, for a reader of several phases."""
+    out = []
+    for question in merged["questions"]:
+        sites = {
+            (str(site.get("file")), str(site.get("function")))
+            for one in question.get("originals") or []
+            if isinstance(site := one.get("call_site"), dict)
+        }
+        told = {"id": question["id"], "verdict": question["verdict"]}
+        out += [told | {"file": file, "function": function} for file, function in sorted(sites)]
+    return out
 
 
 def cut(text):
@@ -576,6 +704,7 @@ def main(argv=None):
         "merged_sha256": hashlib.sha256(args.merged.read_bytes()).hexdigest(),
         "suggested": len(lists["reuse"]) + len(lists["kernel"]),
         "to_compare": len(lists["check"]),
+        "said_of": said_of(merged),
         **lists,
     }
     (args.out / "ranked.json").write_text(json.dumps(said, ensure_ascii=False, indent=1) + "\n")

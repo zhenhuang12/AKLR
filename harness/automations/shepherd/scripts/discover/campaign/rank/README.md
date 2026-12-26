@@ -40,9 +40,20 @@ diff $OUT/decode/report.md example/expected/decode.md && diff $OUT/overview.md e
 - **A contract's bounds do not settle the accuracy, not even bounds of zero.** AKLR holds a kernel to its contract's
   reference and never to the native kernel, and a bound of zero can go with a comparison of the contract's own, such as
   one of ids in any order. What an answer says of the numerics settles nothing either.
+- **A reservation of the analysis does not hold a question by itself.** One that only doubts the gain, the speed,
+  the accuracy or the plugin rule goes along as `settle_first`, when its author and the reviewer both say that it is about
+  that: the bound here settles the first, the measurements a kernel has to pass settle the next two, and the checker reads
+  the plugin rule itself. One that says the way breaks another rule, that the work is not needed, or that a fact is missing holds it, and so does one that nobody classified.
 - **The gain is an upper bound.** It is the question's share of the step times (1 - launch floor / median launch). It
   knows nothing of memory bandwidth, so it is far too high for a kernel that already runs at the memory's speed.
-- **Two phases share one order only when the pack says how much of a request each phase is.**
+- **One call can stand for several launches.** `removes` names the items, covered by other questions, whose launches the
+  takeover makes unnecessary; they count toward its bound, and once in the sum over all questions. `removes_open` names
+  those of which nothing shows that they go; they are not counted, and the report says so.
+- **The sum over all questions counts a launch once.** `launches` says of each question which sampled stacks of an item
+  it counts, by their place in the item's list. Where that is missing, or a contract takes only some calls of a stack,
+  the report gives the largest sum possible and the least, and the note says `may overlap`.
+- **Two phases share one order only when the pack says how much of a request each phase is.** Where one phase says of a
+  call site that a contract takes the call and the other that a new one is needed, the table over the phases names it.
 
 ## The comparison
 

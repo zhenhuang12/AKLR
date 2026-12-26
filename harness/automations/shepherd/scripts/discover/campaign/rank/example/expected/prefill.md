@@ -8,10 +8,10 @@
 
 Every gain is an upper bound and was not measured on a GPU; a profiled step is longer than one without the profiler.
 
-| Priority | Question | Kind | Call site | Contract | At most of the step |
-|---|---|---|---|---|---|
-| P2 | Q1 | kernel needed | `ExampleAttention.project_queries` | `gemm@1.0` | 2.87% |
-| P1 | Q2 | compare first | `ExampleMoE.select_experts` | `example_exact_topk@1.0` | 2.73% |
+| Priority | Question | Kind | Call site | Contract | At most of the step | Note |
+|---|---|---|---|---|---|---|
+| P2 | Q1 | kernel needed | `ExampleAttention.project_queries` | `gemm@1.0` | 2.87% | — |
+| P1 | Q2 | compare first | `ExampleMoE.select_experts` | `example_exact_topk@1.0` | 2.73% | — |
 
 ### Kernel needed: the contract takes the call, a kernel or its measurement is missing (1)
 

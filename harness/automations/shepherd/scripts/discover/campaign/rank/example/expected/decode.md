@@ -8,10 +8,10 @@
 
 Every gain is an upper bound and was not measured on a GPU; a profiled step is longer than one without the profiler.
 
-| Priority | Question | Kind | Call site | Contract | At most of the step |
-|---|---|---|---|---|---|
-| P1 | Q1 | interface reuse | `ExampleMoE.select_experts` | `example_exact_topk@1.0` | 2.50% |
-| P2 | Q2 | kernel needed | `ExampleAttention.project_queries` | `gemm@1.0` | 6.00% |
+| Priority | Question | Kind | Call site | Contract | At most of the step | Note |
+|---|---|---|---|---|---|---|
+| P1 | Q1 | interface reuse | `ExampleMoE.select_experts` | `example_exact_topk@1.0` | 2.50% | — |
+| P2 | Q2 | kernel needed | `ExampleAttention.project_queries` | `gemm@1.0` | 6.00% | — |
 
 ### Interface reuse: wiring alone reaches a kernel that is measured (1)
 

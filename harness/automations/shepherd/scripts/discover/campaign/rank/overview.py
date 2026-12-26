@@ -13,11 +13,11 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rank import KINDS, code, plain  # noqa: E402
+from rank import KINDS, LISTED, NAMES, code, plain  # noqa: E402
 
 HEAD = [
-    "| # | Priority | Question | Phase | Kind | Call site | Contract | At most of the step | At most of a request |",
-    "|---|---|---|---|---|---|---|---|---|",
+    "| # | Priority | Question | Phase | Kind | Call site | Contract | At most of the step | At most of a request | Note |",
+    "|---|---|---|---|---|---|---|---|---|---|",
 ]
 
 
@@ -26,6 +26,31 @@ def rows_of(phases):
         for which in KINDS:
             for question in said[which]:
                 yield phase, which, question
+
+
+def disagreements(phases):
+    """The call sites where one phase says that a contract takes the call and another that a new one is needed. The
+    phases pass other sizes, so both may be right: a person looks."""
+    at = {}
+    for phase, said in phases.items():
+        for one in said.get("said_of") or []:
+            at.setdefault((one["file"], one["function"]), []).append((phase, one))
+    out = []
+    for (_, function), told in sorted(at.items()):
+        takes = [t for t in told if t[1]["verdict"] in LISTED]
+        needs = [t for t in told if t[1]["verdict"] == "new_contract"]
+        if {phase for phase, _ in takes} - {phase for phase, _ in needs} and {phase for phase, _ in needs} - {
+            phase for phase, _ in takes
+        }:
+            said = "; ".join(
+                f"{phase} {plain(one['id'])}: {NAMES[one['verdict']]}" for phase, one in takes + needs
+            )
+            out.append(f"- {code(function)}: {said}")
+    return (
+        ["**The phases say different things of one place.** Read both before work starts:", "", *out, ""]
+        if out
+        else []
+    )
 
 
 def overview(phases):
@@ -43,6 +68,7 @@ def overview(phases):
         for p, s in phases.items()
     )
     out += [f"**{counts}**", ""]
+    out += disagreements(phases)
     if not rows:
         return (
             "\n".join(
@@ -73,7 +99,8 @@ def overview(phases):
         out.append(
             f"| {n} | {q['priority']} | {q['id']} | {phase} | "
             f"{KINDS[which]} | {code(q['call_site']['function'])} | "
-            f"{code(q['contract'])} | {q['gain_bound_of_step']:.2%} | {request} |"
+            f"{code(q['contract'])} | {q['gain_bound_of_step']:.2%} | {request} | "
+            f"{plain('; '.join(q.get('marks') or [])) or '—'} |"
         )
     return "\n".join(out) + "\n"
 
