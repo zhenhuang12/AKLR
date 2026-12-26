@@ -49,6 +49,8 @@ OPENED_BY_NAME = (
     "route_attrs",
     "route_attrs/route_attrs.*.json",
     "**/preflight/runtime_check.json",
+    "processes",
+    "processes/process.*.json",
     "**/server.log",
 )
 

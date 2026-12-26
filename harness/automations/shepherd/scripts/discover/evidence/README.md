@@ -85,9 +85,11 @@ A capture can include records from the [route probe](https://github.com/zhenhuan
 In their absence, `route_attributes.json` says which evidence is missing. A reviewer cannot infer the branch
 inputs or the return location of a route from a stack frame alone. Use an independent baseline for timing.
 
-Packaging works on a retained sample. The profiling options for saving route records and the matching
-framework sources are separate changes. With an active AITER plugin interface, the gate needs the serving
-process's own switch record. Missing evidence for that record can prevent a pack from being built.
+With `AKLR_AITER_PLUGIN=1`, the manifest records the requested setting. The gate checks the actual
+provider against the serving processes' records in `processes/process.<pid>.json` or the dependency
+check in `server/preflight/runtime_check.json`. Without process evidence or a confirming route log,
+the gate refuses the sample. A conflicting record is also a reason to investigate. The collector is a
+separate change. Keep process records local because they may contain file paths.
 
 ## Needs
 

@@ -678,17 +678,30 @@ def aiter_said(process):
     return None, False
 
 
+def stated_processes(sample):
+    """What served processes said of themselves: the dependency check's record, where the run kept it, and the process
+    record's processes/process.<pid>.json. Each is marked with the record it is from."""
+    out = []
+    for path in sorted(sample.root.glob("**/preflight/runtime_check.json")):
+        for process in json.loads(path.read_text()).get("processes") or []:
+            out.append(process | {"record": "preflight/runtime_check.json"})
+    for path in sorted(sample.root.glob("processes/process.*.json")):
+        out.append(json.loads(path.read_text()) | {"record": "processes/process.*.json"})
+    return out
+
+
 def check_runtime(report, sample):
-    """What the served processes themselves said they imported (the dependency check's probe, where the run kept it)."""
-    found = sorted(sample.root.glob("**/preflight/runtime_check.json"))
-    if not found:
-        return []
+    """What the served processes themselves said they imported."""
     try:
-        processes = [p for path in found for p in json.loads(path.read_text()).get("processes") or []]
-    except (OSError, ValueError, AttributeError) as error:
+        processes = stated_processes(sample)
+    except (OSError, ValueError, TypeError, AttributeError) as error:
         report.add(
-            "runtime-record", f"{found[0].name} cannot be read: {type(error).__name__}", "copy it again"
+            "runtime-record",
+            f"a record of the served processes cannot be read: {type(error).__name__}: {error}"[:300],
+            "copy it again",
         )
+        return []
+    if not processes:
         return []
     imports = {}
     for process in processes:
@@ -706,8 +719,7 @@ def check_runtime(report, sample):
     ):
         report.add(
             "aiter-no-plugin",
-            "the served processes imported an AITER with no plugin interface (the run's own "
-            "dependency check says so)",
+            "the served processes imported an AITER with no plugin interface (their own record says so)",
             "serve with the stack's AITER, or say the image's AITER is meant (aiter_stack: \"image\")",
         )
     for name, found_versions in imports.items():
@@ -777,7 +789,8 @@ def switch_records(sample, processes):
             out.append(("manifest.json", {k: said[k] for k in SWITCHES if k in said}))
     for process in processes:
         if isinstance(env := process.get("env"), dict):  # every AKLR_* of the process: absent is unset
-            out.append(("preflight/runtime_check.json", {k: env.get(k) for k in SWITCHES}))
+            record = process.get("record", "preflight/runtime_check.json")
+            out.append((record, {k: env.get(k) for k in SWITCHES}))
     for version in ((sample.results or {}).get("versions") or {}).values():
         if env := (version.get("launch") or {}).get("env"):  # what the launch added: absent says nothing
             out.append(("results.json", {k: env[k] for k in SWITCHES if k in env}))
@@ -834,7 +847,7 @@ def check_switch(report, sample, processes, aiter):
     if not stated and not logs:
         report.add(
             "plugin-switch",
-            "nothing of the served process itself (preflight/runtime_check.json, server.log) "
+            "nothing of the served process itself (preflight/runtime_check.json, processes/, server.log) "
             "to hold AKLR_AITER_PLUGIN against",
             "keep the run's server folder with the sample",
         )
@@ -849,7 +862,7 @@ def check_switch(report, sample, processes, aiter):
             "plugin-switch",
             "AKLR_AITER_PLUGIN=1, and neither a model process's own statement nor a route line "
             "in server.log confirms it",
-            "keep server/preflight/runtime_check.json with the sample",
+            "sample with the process record (profile --keep-sources) or keep the run's dependency record",
         )
     elif not on and True in stated:
         report.add(
