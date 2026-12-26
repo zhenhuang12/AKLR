@@ -122,6 +122,7 @@ def row(question, scrub):
         "contract": question.get("contract") and scrub(question["contract"]),
         "gain_bound_of_step": number(question.get("gain_bound_of_step")),
         "gain_bound_of_request": number(question.get("gain_bound_of_request")),
+        "marks": [scrub(mark) for mark in question.get("marks") or [] if isinstance(mark, str)],
     }
 
 

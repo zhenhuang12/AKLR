@@ -193,6 +193,22 @@ def test_the_reply_keeps_what_is_ready_apart_from_what_is_compared_first(tmp_pat
     assert len(github.comments) == 2 and "URL again" in github.comments[0]["body"]
 
 
+def test_the_tables_of_the_reply_carry_the_reminders(tmp_path):
+    """The table is what most people read: a doubt to settle first and a bound counted twice belong in it."""
+    marks = ["settle first: accuracy, gain", "overlaps Q3: do not add up"]
+    held = results(
+        tmp_path,
+        kernel=[question("Q2", marks=marks), question("Q4")],
+        check=[question("Q3", marks=marks[1:])],
+    )
+    github = GitHub()
+    assert publish.publish(github, 7, held, "success", "URL")
+    ready, first = github.comments[0]["body"].split("### To compare first (1)")
+    rows = {line.split("|")[3].strip(): line for line in ready.splitlines() if "| Q" in line}
+    assert "| settle first: accuracy, gain; overlaps Q3: do not add up |" in rows["Q2"]
+    assert rows["Q4"].endswith("| — |") and "overlaps Q3: do not add up |" in first
+
+
 def test_the_reply_says_that_there_is_nothing_to_hand_out(tmp_path):
     github = GitHub()
     assert publish.publish(github, 7, results(tmp_path), "success", "URL")

@@ -73,6 +73,7 @@ def cells(phase, q):
         as_code(q.get("contract")),
         share(q["gain_bound_of_step"]),
         share(q["gain_bound_of_request"]),
+        plain("; ".join(q.get("marks") or [])) or "—",
     ]
 
 
@@ -85,7 +86,15 @@ def summary(phases):
     about = next((said["about"] for said in phases.values() if said["about"]), {})
     out = [TITLE, ""]
     out += [f"- {plain(k)}: {plain(v)}" for k, v in about.items()]
-    columns = ["Question", "Phase", "Call site", "Contract", "At most of the step", "At most of a request"]
+    columns = [
+        "Question",
+        "Phase",
+        "Call site",
+        "Contract",
+        "At most of the step",
+        "At most of a request",
+        "Note",
+    ]
     lists = {phase: said["lists"] for phase, said in phases.items()}
     ready = ordered(lists, READY)
     out += ["", f"### To hand out ({len(ready)})", ""]

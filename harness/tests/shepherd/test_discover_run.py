@@ -147,6 +147,18 @@ def test_a_reviewer_is_asked_to_judge_a_plugin_rule_no_program_could_read():
     assert review.claim(dict(QUESTION, dispatch={"holds": ["rule_unread"]}))["judge_plugin_rule"] is True
 
 
+def test_a_reviewer_is_shown_a_reservation_and_not_what_its_author_calls_it():
+    held = {"holds": ["doubted"], "said": ["little to gain, and the input is always zero"], "kinds": ["gain"]}
+    told = review.claim(dict(QUESTION, dispatch=held))
+    assert told["judge_reservations"] == held["said"] and "kinds" not in json.dumps(told)
+    assert "judge_reservations" not in review.claim(dict(QUESTION, dispatch=held | {"holds": []}))
+    entry = {"id": "Q1", "stands": True, "reason": "read", "evidence": []}
+    judged = ["gain", {"kind": "unneeded", "why": "always zero", "more": 1}, None]
+    read = review.read_reviews(json.dumps({"reviews": [entry | {"reservations": judged}]}).encode(), {"Q1"})
+    # each keeps its place: the answer is held against the texts one by one
+    assert read["Q1"]["reservations"] == [{}, {"kind": "unneeded", "why": "always zero"}, {}]
+
+
 def test_only_a_refusal_with_a_place_to_check_goes_back():
     def asked(n, stands, evidence):
         said = {"stands": stands, "reason": "r", "evidence": evidence}
@@ -636,7 +648,15 @@ def test_a_change_the_second_review_turns_down_is_not_decided_and_the_verified_p
     }
     new = {
         "questions": [
-            asked("Q1", "route_missing", ["u01", "u02"], False, share=0.3, reached={"u01": 1.0, "u02": 0.9}),
+            asked(
+                "Q1",
+                "route_missing",
+                ["u01", "u02"],
+                False,
+                share=0.3,
+                reached={"u01": 1.0, "u02": 0.9},
+                launches={"u01": {"0": 1.0}, "u02": {"0": 0.9}},
+            ),
             asked("Q3", "new_contract", ["u03"], True, share=0.1),
         ]
     }
@@ -645,6 +665,7 @@ def test_a_change_the_second_review_turns_down_is_not_decided_and_the_verified_p
     left, back, other = new["questions"]
     assert (left["id"], left["verdict"], left["covers"], left["share"]) == ("Q1", "undecided", ["u02"], 0.2)
     assert left["reached"] == {"u02": 0.9} and left["review"]["stands"] is False
+    assert left["launches"] == {"u02": {"0": 0.9}}
     assert left["originals"] == [{"id": "g1:u02", "covers": ["u02"], "why": "about u02"}]
     assert [q["verdict"] for q in left["earlier"]] == ["new_contract"]
     assert back == first["questions"][0] | {"id": "Q1-kept1"} and other["id"] == "Q3"
