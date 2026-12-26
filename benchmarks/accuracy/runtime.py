@@ -316,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         execution, image_env = execution_identity(plan)
         hardware = observed_hardware()
-        validate_hardware(hardware, plan["hardware"])
+        validate_hardware(hardware, plan["hardware"] | {"recipe_gpus": plan["recipe"]["gpus"]})
         # The server and the client's tokenizer both read the one snapshot; the results record its revision.
         model_path = snapshot(plan["weights"], Path(args.hub))
         run["weights"] = {**plan["weights"], "revision": model_path.name}

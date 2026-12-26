@@ -271,7 +271,7 @@ GSM8K 的任务和 chat-completions 补丁（`infx/evals`）来自 [`benchmarks/
 | `display_name` / `family` | 报告中显示的名称；模型系列，其 recipe 放在 `recipes/<family>/` |
 | `weights.repo` | Hugging Face 仓库 |
 | `concurrency` | GSM8K 并发，正整数 |
-| `targets.<target-id>.hardware` | `gpu_name_pattern`、`gpu_arch`、`gpu_count`：所有可见 GPU 都须匹配，数量须等于 `gpu_count` |
+| `targets.<target-id>.hardware` | `gpu_name_pattern`、`gpu_arch`、`gpu_count`：所有可见 GPU 都须匹配。整机有 `gpu_count` 块；作业可以只占其中一部分，但不少于 recipe 的 `gpus` |
 | `targets.<target-id>.frameworks` | `sglang` 和/或 `vllm` 的列表；每个框架是一个组，各有 recipe |
 
 ### 4.2 Recipe

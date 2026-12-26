@@ -91,8 +91,11 @@ def registry_inspection(image: str) -> dict:
 
 
 def validate_hardware(hardware: dict, expected: dict) -> None:
+    """``expected``: the target's hardware. With ``recipe_gpus``, the cards the recipe runs on, a job that holds a
+    part of the host passes too: at least that many, at most the target's."""
     devices = hardware["devices"]
-    if not devices or len(devices) != expected["gpu_count"]:
+    least = expected.get("recipe_gpus", expected["gpu_count"])
+    if not devices or not least <= len(devices) <= expected["gpu_count"]:
         raise ValueError("visible GPU count differs from the target's hardware requirement")
     for device in devices:
         if (

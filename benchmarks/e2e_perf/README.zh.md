@@ -235,7 +235,7 @@ models:
 | `weights.repo`| Hugging Face 仓库 |
 | `concurrency` | 非空、互不相同的正整数列表；每个 workload 在每个并发数上各跑一次 |
 | `targets.<target-id>` | 硬件目标，ID 规则相同，例如 `mi355x` |
-| `hardware.gpu_name_pattern` / `gpu_arch` / `gpu_count`（target 内） | 每块可见 GPU 须匹配名称正则与架构，GPU 数量须等于 `gpu_count` |
+| `hardware.gpu_name_pattern` / `gpu_arch` / `gpu_count`（target 内） | 每块可见 GPU 须匹配名称正则与架构。整机有 `gpu_count` 块；作业可以只占其中一部分，但不少于 recipe 的 `gpus` |
 | `frameworks`（target 内） | `sglang`、`vllm` 列表；每个框架是一个独立的组，使用独立的 recipe |
 
 所有已配置的组都会测量，没有 `enabled` 开关。服务镜像由 plan 从 [`stack.json`](../../stack.json) 读取对应框架的 CI 镜像。

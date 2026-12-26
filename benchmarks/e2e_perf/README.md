@@ -236,7 +236,7 @@ models:
 | `weights.repo` / `weights.revision` | Hugging Face repository, and an optional commit SHA. Without one the server loads the snapshot the hub's `refs/main` names, else the repository's only snapshot, and the results record the revision it loaded; the run key then does not follow the hub's copy, so a new copy is measured on the next change to the group |
 | `concurrency` | Non-empty list of distinct positive integers; every workload runs at each |
 | `targets.<target-id>` | Hardware target, with the same ID rules, such as `mi355x` |
-| Target-level `hardware.gpu_name_pattern` / `gpu_arch` / `gpu_count` | Every visible GPU must match the name regex and architecture, and the GPU count must equal `gpu_count` |
+| Target-level `hardware.gpu_name_pattern` / `gpu_arch` / `gpu_count` | Every visible GPU must match the name regex and architecture, and the host has `gpu_count` of them; a job may hold fewer, down to the recipe's `gpus` |
 | Target-level `frameworks` | List of `sglang` and/or `vllm`; each is one group with its own recipe |
 
 Every configured group is measured; there is no `enabled` flag. Plan takes the server image from the framework's CI image in [`stack.json`](../../stack.json).
