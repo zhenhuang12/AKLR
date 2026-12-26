@@ -1,0 +1,83 @@
+{
+ "schema": "aklr-discovery/1",
+ "common": [
+  "id",
+  "covers",
+  "verdict",
+  "share",
+  "share_of",
+  "why",
+  "evidence"
+ ],
+ "verdicts": {
+  "taken_over": [
+   "call_site",
+   "kernels"
+  ],
+  "aklr_direct": [
+   "call_site",
+   "kernels"
+  ],
+  "declined": [
+   "call_site",
+   "args",
+   "takeover",
+   "declines"
+  ],
+  "route_missing": [
+   "call_site",
+   "args",
+   "takeover"
+  ],
+  "points_missing": [
+   "call_site",
+   "args",
+   "takeover"
+  ],
+  "new_contract": [
+   "call_site",
+   "args",
+   "missing"
+  ],
+  "fused_elsewhere": [
+   "call_site",
+   "args",
+   "fused"
+  ],
+  "copy_only": [
+   "call_site"
+  ],
+  "waiting": [
+   "waiting"
+  ],
+  "undecided": [
+   "missing"
+  ]
+ },
+ "takeable": [
+  "declined",
+  "route_missing"
+ ],
+ "listed": [
+  "declined",
+  "route_missing",
+  "points_missing"
+ ],
+ "after_wiring": [
+  "ready",
+  "needs_points"
+ ],
+ "dispatch": [
+  "suggest",
+  "hold"
+ ],
+ "holds": {
+  "replaces_aiter": "replaces an AITER function outright, or one that only wraps one AITER call",
+  "numeric_difference": "differs from native at extreme values (such as the precision floor)",
+  "rule_unread": "the program cannot tell whether the plugin rule is kept",
+  "does_not_bind": "the arguments do not bind as written",
+  "params_incomplete": "params does not name every tensor the contract needs, so the binding could not be asked",
+  "incomplete": "cost, risk, why it is not served or the comparison of numeric formats is missing",
+  "doubted": "the answerer wrote a reservation of their own"
+ }
+}

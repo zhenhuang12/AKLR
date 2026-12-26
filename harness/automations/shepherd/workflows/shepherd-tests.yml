@@ -1,6 +1,6 @@
 name: Shepherd tests
 
-# The CPU tests of the shepherd's scripts; no torch, GPU or credentials.
+# The CPU tests of the shepherd's scripts; no GPU or credentials, and torch only in binding-tests.
 on:
   pull_request:
     paths: &paths
@@ -27,3 +27,17 @@ jobs:
       - run: python -m pip install pytest pyyaml
       - run: python -m pytest -v harness/tests/shepherd
       - run: node --test harness/tests/shepherd/*.test.cjs
+  # The checker's cases that bind a call import AKLR's contracts, and those import torch.
+  binding-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest pyyaml -r requirements/lint.txt
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pytest -v harness/automations/shepherd/scripts/discover/campaign/check
