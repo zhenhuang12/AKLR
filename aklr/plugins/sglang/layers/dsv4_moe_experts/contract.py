@@ -71,7 +71,11 @@ DEEPSEEK_V4_MOE_EXPERTS = OpContract(
         "row drawn on its own, and which experts are hot changes with the seed. A kernel may not assume which "
         "experts are hot, that any is, nor that none is hotter than measured: "
         "any ids in [0, n_routed - 1], distinct within a row's "
-        "routed columns, are valid. Rows padded by the engine route to expert 0 at weight 0. The engine zero-pads "
+        "routed columns, are valid. The layers of the workload differ much from the one drawn here: some route to "
+        "about 100 experts, some to about 245. A kernel made for the drawn 157 alone was faster on most layers and "
+        "slower on those with the most experts, by 2% to 15%, mostly in its gate-up launch, which cost most of its "
+        "gain in the engine. Time a kernel at about 100, 157 and 245 distinct experts, and keep it no slower than "
+        "the baseline at each. Rows padded by the engine route to expert 0 at weight 0. The engine zero-pads "
         "the intermediate size to a multiple of 128 (576 of 640 at TP4: gate, up and down weights and scales are "
         "zero past it); a kernel may skip columns whose weights are zero but may not assume where they start."
     ),
