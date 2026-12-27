@@ -336,6 +336,28 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={"has_extend_kv": True, "has_extend_indices": True, "has_extend_indptr": True},
         layout_variant_name="row_major",
     ),
+    # DeepSeek-V4.1-Flash's low-ratio indexer on target verify shrunk: 2 requests of 4 rows, its 32 index heads
+    # and top-512, a 12-page table (768 keys, so a row selects) and its 4 guard columns over a 32-page pool; the
+    # page-64 pool, then aiter's page8 one
+    *(
+        PointSpec(
+            contract_id="dsv4_low_ratio_indexer_decode_topk@1.0",
+            axes={"n_rows": 8, "n_heads": 32, "n_pages": 32, "n_columns": 16, "topk": 512},
+            dtypes={
+                "q_fp4": "float4_e2m1",
+                "q_scale": "float8_e8m0",
+                "weights": "bfloat16",
+                "k_payload": "float4_e2m1",
+                "k_scale": "float8_e8m0",
+                "page_table": "int32",
+                "seq_lens": "int32",
+                "out": "int32",
+            },
+            attrs={"rows_per_request": 4, "page8": page8},
+            layout_variant_name="row_major",
+        )
+        for page8 in (False, True)
+    ),
     # GLM-5.2's DSA indexer shrunk: 16 heads (32 on GLM-5.2) and narrow projections, its
     # 128-value heads and keys, 64-value RoPE part and one index-K page as sglang holds them on
     # aiter
