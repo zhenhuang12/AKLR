@@ -192,9 +192,8 @@ def test_aside_leaves_the_call_to_sglang(monkeypatch):
     assert experts.asked == [] and fused.asked == []
 
 
-def test_contract_draws_routed_ids_shared_by_groups_of_rows():
-    """The routed columns' ids lie in [0, n_routed - 1] and repeat over each group of nine rows, as the verify
-    rows of a request share most of their picks."""
+def test_contract_draws_distinct_routed_ids_row_by_row():
+    """The routed columns' ids lie in [0, n_routed - 1], distinct within a row, and rows do not repeat."""
     case = OpCase.of(CONTRACT_ID)
 
     ids = case.inputs()["topk_ids"]
@@ -203,4 +202,4 @@ def test_contract_draws_routed_ids_shared_by_groups_of_rows():
     assert ids.dtype == torch.int32
     assert int(ids.min()) >= 0 and int(ids.max()) <= n_routed - 1
     assert all(len(set(row)) == ids.shape[1] for row in ids.tolist())
-    assert torch.equal(ids[1:9], ids[:1].expand(8, -1))
+    assert not torch.equal(ids[1:9], ids[:1].expand(8, -1))

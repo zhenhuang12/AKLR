@@ -2776,7 +2776,7 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         layout_variant_name="row_major",
     ),
     # DeepSeek-V4.1-Flash's MoE experts at TP4 (hidden 5120, intermediate 640, top 6 and the shared expert) with
-    # 8 routed experts: two verify steps of nine rows sharing their picks
+    # 8 routed experts
     PointSpec(
         contract_id="deepseek_v4_moe_experts@1.0",
         axes={"n_tokens": 18, "model_dim": 5120, "n_experts": 9, "topk": 7, "inter_dim": 640},

@@ -12,7 +12,7 @@ from aklr.core.contract.semantics import (
     GateUpInterleavedScales,
     GateUpInterleavedWeight,
     LogUniformDistribution,
-    SharedPageRowsDistribution,
+    SkewedRowsDistribution,
 )
 from aklr.core.contract.spec import (
     CompareSpec,
@@ -34,9 +34,6 @@ __all__ = ["CONTRACTS", "DEEPSEEK_V4_MOE_EXPERTS"]
 _FP4 = DTypeSpec(any_of=(DType.FLOAT4_E2M1,))
 _E8M0 = DTypeSpec(any_of=(DType.FLOAT8_E8M0,))
 _FINITE = FiniteDistribution()
-
-# Rows of one request's verify step share their picks; nine is the step's rows a request (DSpark's block).
-_ROWS_SHARING_PICKS = 9
 
 
 def _e8m0_scale_distribution(fan_in: str):
@@ -66,13 +63,14 @@ DEEPSEEK_V4_MOE_EXPERTS = OpContract(
         "expert's output. The math and the arguments are fused_moe@1.0's for this call (gate_mode 'interleave', "
         "silu, per_1x32, weighted in stage 2, aiter's gate_up_interleaved preshuffle of weights and scales), so "
         "that fused_moe's kernels start from it.\n"
-        "The benchmark draws the routing as decode on DeepSeek-V4.1-Flash routes, not uniformly: every 9 "
-        "consecutive rows (a request's verify step) have the same routed picks, so 288 rows touch about 151 "
-        "distinct routed experts. Measured on the served workload (288 rows x 6 routed picks, 40 layers): 155 "
-        "distinct routed experts a layer on average (p10 100, p50 156, p90 204); the k-th hottest expert has "
-        "176 picks at k=1, 137 at 2, 76 at 5, 42 at 10, 21 at 20, 9 at 40, 3 at 80; the shared expert has one "
-        "pick a row (288). A kernel may not assume that rows repeat, that a row's picks are shared with any other "
-        "row, nor that no expert is hotter than measured: any ids in [0, n_routed - 1], distinct within a row's "
+        "The benchmark draws the routing as decode on DeepSeek-V4.1-Flash routes, not uniformly: a few hot experts "
+        "take most picks and a long tail takes one to three each. Measured on the served workload (288 rows x 6 "
+        "routed picks, 40 layers): 155 distinct routed experts a layer on average (p10 101, p50 155, p90 207); the "
+        "k-th hottest expert has 176 picks at k=1, 137 at 2, 76 at 5, 42 at 10, 21 at 20, 9 at 40, 3 at 80; the "
+        "shared expert has one pick a row (288). The drawn routing has the same counts within a few percent, each "
+        "row drawn on its own, and which experts are hot changes with the seed. A kernel may not assume which "
+        "experts are hot, that any is, nor that none is hotter than measured: "
+        "any ids in [0, n_routed - 1], distinct within a row's "
         "routed columns, are valid. Rows padded by the engine route to expert 0 at weight 0. The engine zero-pads "
         "the intermediate size to a multiple of 128 (576 of 640 at TP4: gate, up and down weights and scales are "
         "zero past it); a kernel may skip columns whose weights are zero but may not assume where they start."
@@ -123,13 +121,13 @@ DEEPSEEK_V4_MOE_EXPERTS = OpContract(
         "topk_ids": TensorSpec(
             description=(
                 "Routed experts per row in the first topk - 1 columns, in [0, n_routed - 1] and distinct within a "
-                "row; the last column stands for the shared expert n_routed whatever it holds. Drawn with every "
-                f"{_ROWS_SHARING_PICKS} consecutive rows sharing their picks; a kernel may assume neither that nor "
-                "any bound on how often an expert is picked."
+                "row; the last column stands for the shared expert n_routed whatever it holds. Drawn with "
+                "a few hot experts and a long tail; a kernel may not assume that, nor any bound on how often an "
+                "expert is picked."
             ),
             shape=("n_tokens", "topk"),
             dtype=DTypeSpec(any_of=(DType.INT32,)),
-            distribution=SharedPageRowsDistribution(lo=0, hi="n_experts - 2", group=_ROWS_SHARING_PICKS),
+            distribution=SkewedRowsDistribution(lo=0, hi="n_experts - 2"),
         ),
         "w1_scale": TensorSpec(
             description="Per 1 x 32 block of w1.",
