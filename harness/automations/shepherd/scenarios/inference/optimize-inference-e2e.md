@@ -239,6 +239,11 @@ measured the wrong thing.
    measured, and with an experiment where they do not settle it. Go on with a direction that you find. Write in your ledger entry what the kernels should have given and what the round measured.
    One kernel should give `1 / (1 - share * (1 - 1 / speedup)) - 1`, with the share of the calls that it covers and its slowest speedup
    over the served kernel, or over the baseline where AKLR served none. For several, add up their `share * (1 - 1 / speedup)`.
+   `speedup` in the results of a kernel run is over the baseline. When the run started from the kernel that serves the calls today,
+   its gain over today is `speedup / start_speedup`, both measured on one machine: 1.17 from 1.16 is no gain, and the hotspot is
+   as open as before. Then look for another direction, such as another backend or algorithm, while the other runs work. A result
+   without `start_speedup` has the time of the start as the `best` of the first round in `results/logs/<id>/forge_loop.log`. Do not
+   compare a time of a kernel run with one of the trace to decide on a small difference: the machines differ by up to a fifth.
 
 Inform the user with `add_comment`, once, when the `max_gain` of all remaining hotspots together cannot reach the goal, and go
 on with those worth doing.

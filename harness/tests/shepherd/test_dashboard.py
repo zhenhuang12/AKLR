@@ -353,7 +353,7 @@ def request_with_a_round():
         artifacts={"plan": plan("baseline"), "snapshot-0-1-final": result("baseline")},
     )
     point = {"axes": {"m": 1, "n": 2}, "speedup": 1.2, "microseconds": 50, "over_served": None}
-    kernel = result("gate", points=[point], delivered=KERNEL)
+    kernel = result("gate", points=[point], delivered=KERNEL, start_speedup=1.16)
     served = [{"axes": {"n": 2, "m": 1}, "microseconds": 40}]
     artifacts = {"plan": plan("gate", schema="gate", served=served), "snapshot-0-1-final": kernel}
     repository.add_run(7, conclusion="success", artifacts=artifacts)
@@ -376,7 +376,7 @@ def test_an_inference_request_shows_its_gain_and_what_each_round_decided():
         in body
     )
     # Faster alone, and slower than what the trace showed.
-    row = r"[gate](https://github.com/o/r/actions/runs/7) | 1.200x | 0.800x | -2.0% (2 together) | ❌ dropped: worse beyond the noise\: total\_token\_throughput\, p90\_ttft\_ms |"
+    row = r"[gate](https://github.com/o/r/actions/runs/7) | 1.200x, from 1.160x | 0.800x | -2.0% (2 together) | ❌ dropped: worse beyond the noise\: total\_token\_throughput\, p90\_ttft\_ms |"
     assert row in body and "| `flydsl/norm/2c` | - | - |" in body
 
 

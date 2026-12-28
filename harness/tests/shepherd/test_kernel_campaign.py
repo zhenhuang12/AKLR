@@ -51,7 +51,7 @@ elif arguments[0] == "loop":
         for speedup in session["rounds"]:
             rounds.write(json.dumps({{"commit": "HEAD", "kept": bool(speedup), "mean_case_speedup": speedup or None}}) + "\n")
             cases = [{{"speedup": speedup}}]
-            (experiments / "dashboard.json").write_text(json.dumps({{"cases": cases}}))
+            (experiments / "dashboard.json").write_text(json.dumps({{"cases": cases, "start": {{"mean_case_speedup": 1.1}}}}))
     if "brings_in" in session:
         (fake / session["brings_in"]).touch()
     if session.get("is_cut_off"):
@@ -210,6 +210,7 @@ def test_a_loop_without_directions_left_delivers_the_validated_kernel(campaign, 
         "over_served": None,
     }
     assert result.details["points"] == [point] and result.details["delivered"] == kernel
+    assert result.details["start_speedup"] == 1.1
     assert (
         tmp_path / "results/kernels/aklr/plugins/aiter/gemm/impls/flydsl/gemm/1b.json"
     ).read_text() == KERNEL

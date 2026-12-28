@@ -114,7 +114,7 @@ class InferenceDashboard(Dashboard):
             return {"Alone": "-", "Over what serves today": "-"}
         if target.state == "running":
             return {"Alone": as_text(target.columns.get("Best alone")), "Over what serves today": "-"}
-        return {"Alone": format_speedup(alone(target)), "Over what serves today": over_served(target)}
+        return {"Alone": describe_alone(target), "Over what serves today": over_served(target)}
 
     def history(self, limit):
         steps = sorted([*self.rounds, *self.acceptances], key=lambda step: step.run, reverse=True)
@@ -156,7 +156,7 @@ class InferenceDashboard(Dashboard):
             rows.append(
                 {
                     "Change": link(kernel) if kernel else as_code(name),
-                    "Alone": format_speedup(alone(kernel)) if kernel else "-",
+                    "Alone": describe_alone(kernel) if kernel else "-",
                     "Over what serves today": over_served(kernel) if kernel else "-",
                     f"End-to-end {METRICS[details['metric']].replace('Total ', '')}": describe_gain(
                         trial, details["metric"]
@@ -174,6 +174,16 @@ def alone(kernel):
     """The speedup over the baseline at the slowest Point, measured without the model. None when there is none."""
     speedups = [point["speedup"] for point in kernel.details.get("points", []) if point["speedup"]]
     return min(speedups, default=None)
+
+
+def describe_alone(kernel):
+    """The speedup over the baseline, with that of the kernel it started from, which may be the one that serves today."""
+    start = kernel.details.get("start_speedup")
+    return (
+        f"{format_speedup(alone(kernel))}, from {format_speedup(start)}"
+        if start
+        else format_speedup(alone(kernel))
+    )
 
 
 def over_served(kernel):

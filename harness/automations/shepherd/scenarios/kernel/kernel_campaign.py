@@ -124,7 +124,13 @@ class KernelCampaign:
 
     def _result(self, outcome, reason, points=(), delivered=None):
         """`delivered` is the path of a kernel that AKLR accepted."""
-        details = {"devices": self.devices, "points": list(points), "delivered": delivered}
+        details = {
+            "devices": self.devices,
+            "points": list(points),
+            "delivered": delivered,
+            # Over the baseline, like the speedup of the points: only what is above it was won here.
+            "start_speedup": self._read_dashboard().get("start", {}).get("mean_case_speedup"),
+        }
         return Result(target=self.target, outcome=outcome, reason=reason, details=details)
 
     def _step(self, stage, command, hours=1.0, is_required=True, sandbox=None):
@@ -317,9 +323,11 @@ class KernelCampaign:
 
     def _has_reached_goal(self):
         """Whether the loop measured the goal's speedup on every Point, so that it can stop."""
-        dashboard = self.agent.read(self.experiments / "dashboard.json")
-        points = (parse_json(dashboard) or {}).get("cases", [])
+        points = self._read_dashboard().get("cases", [])
         return self.target.speedup is not None and bool(points) and is_reached(self.target.speedup, points)
+
+    def _read_dashboard(self):
+        return parse_json(self.agent.read(self.experiments / "dashboard.json")) or {}
 
     def _loop_ending(self):
         state = self.agent.read(self.experiments / "run_state.json")
