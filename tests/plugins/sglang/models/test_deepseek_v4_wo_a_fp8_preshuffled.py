@@ -16,7 +16,8 @@ from aklr.plugins.sglang import hook
 from aklr.plugins.sglang.models.deepseek_v41 import fp8_preshuffled as route
 
 ROUTES = {declared.target: declared.route for declared in hook.routes()}
-PROJECT = ROUTES["sglang.srt.models.deepseek_v4.MQALayer._project_wo_a"]
+# deepseek_v4_o_proj's route of MQALayer._project_wo_a hands a shuffled layer to this one
+PROJECT = route._project_wo_a
 POST_LOAD = ROUTES["sglang.srt.models.deepseek_v4.DeepseekV4ForCausalLM.post_load_weights"]
 
 

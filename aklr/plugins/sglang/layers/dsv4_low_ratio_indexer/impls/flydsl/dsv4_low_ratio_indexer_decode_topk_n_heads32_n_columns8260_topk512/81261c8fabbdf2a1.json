@@ -1,0 +1,185 @@
+{
+  "schema_version": 5,
+  "name": "dsv4_low_ratio_indexer_decode_topk_n_heads32_n_columns8260_topk512",
+  "contract_id": "dsv4_low_ratio_indexer_decode_topk@1.0",
+  "description": "DeepSeek-V4.1's low-ratio indexer on decode and target verify (sglang's low_ratio_index_topk_hip_decode: aiter's row-group FP4 paged MQA logits, then the paged top-k). Row r sees the first seq_lens[r] keys of its pages, key j in slot j % 64 of page page_table[r, j // 64]. Its score of key j is sum_h weights[r, h] * relu(q[r, h] . k_j), q and k decoded as E2M1 times their E8M0 scale per 32 dims. out[r] holds the slots page_table[r, j // 64] * 64 + j % 64 of the row's selected keys, in any order, then -1: every visible key when seq_lens[r] <= topk, else the topk best scored.",
+  "op_type": "dsv4_low_ratio_indexer",
+  "axes": {
+    "n_rows": {
+      "type": "var",
+      "description": "Rows of the call: a request's rows_per_request verify rows back to back (one a request on decode)."
+    },
+    "n_heads": {
+      "type": "const",
+      "value": 32,
+      "description": "Index heads, all of them on every rank (DeepSeek-V4.1-Flash: 32)."
+    },
+    "n_pages": {
+      "type": "var",
+      "description": "64-slot pages of the ratio's index-K pool: any size (a schema serving one serves them all)."
+    },
+    "n_columns": {
+      "type": "const",
+      "value": 8260,
+      "description": "Page-table columns: the server's widest context at the ratio, in pages, padded, then four guard columns (8260 for 528384 keys)."
+    },
+    "topk": {
+      "type": "const",
+      "value": 512,
+      "description": "Keys a row selects: index_topk."
+    }
+  },
+  "attrs": {
+    "rows_per_request": 1,
+    "page8": false
+  },
+  "inputs": {
+    "q_fp4": {
+      "shape": [
+        "n_rows",
+        "n_heads",
+        128
+      ],
+      "dtype": "float4_e2m1",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Each row's index query per head, 128 dims, the lower nibble the even dim."
+    },
+    "q_scale": {
+      "shape": [
+        "n_rows",
+        1,
+        4,
+        16,
+        4
+      ],
+      "dtype": "float8_e8m0",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -5,
+        "log2_hi": -2
+      },
+      "description": "The query's E8M0 scale of head h and dims [32 c, 32 c + 32) at [row, 0, c, h % 16, h // 16]; the slots of heads past n_heads are not read."
+    },
+    "weights": {
+      "shape": [
+        "n_rows",
+        "n_heads"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Each row's head weights, the head-weight scale already applied."
+    },
+    "k_payload": {
+      "shape": [
+        "n_pages",
+        1,
+        4,
+        64,
+        32
+      ],
+      "dtype": "float4_e2m1",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "The index keys' E2M1 codes, 64 slots a page, in the page8 attr's byte order."
+    },
+    "k_scale": {
+      "shape": [
+        "n_pages",
+        1,
+        4,
+        64
+      ],
+      "dtype": "float8_e8m0",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -5,
+        "log2_hi": -2
+      },
+      "description": "The index keys' E8M0 scales, one a key per 32 dims, in the page8 attr's byte order."
+    },
+    "page_table": {
+      "shape": [
+        "n_rows",
+        "n_columns"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "shared_page_rows",
+        "lo": 0,
+        "hi": "n_pages - 1",
+        "group": 1
+      },
+      "description": "Each row's pages, then padding and four guard columns, every entry a page of the pool; a request's rows hold the same row, a kernel may read the first of them."
+    },
+    "seq_lens": {
+      "shape": [
+        "n_rows"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "shared_page_rows",
+        "lo": 0,
+        "hi": 9216,
+        "group": 1
+      },
+      "description": "Each row's visible keys, at most (n_columns - 4) * 64; non-decreasing over a request's rows. Drawn the same over a request's rows, up to the 9216 keys of the 8K-in / 1K-out workload."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "n_rows",
+        "topk"
+      ],
+      "dtype": "int32",
+      "description": "Each row's selected slots in any order, then -1."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_rows": 6,
+        "n_pages": 663479
+      }
+    },
+    {
+      "axes": {
+        "n_rows": 12,
+        "n_pages": 663479
+      }
+    },
+    {
+      "axes": {
+        "n_rows": 18,
+        "n_pages": 663479
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bounded"
+  },
+  "kernel": {
+    "language": "flydsl",
+    "targets": [
+      {
+        "arch": "gfx950",
+        "hardware": "MI355X"
+      }
+    ],
+    "entry_point": "kernel.py::run",
+    "sources": []
+  }
+}

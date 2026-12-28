@@ -27,6 +27,7 @@ aklr/plugins/
 │   │       ├── baseline.py   SGLang's original implementation, the baseline for kernel performance
 │   │       └── impls/        kernel implementations, one JSON file per kernel
 │   ├── layers/               mirrors SGLang's srt/layers/, with the same layout
+│   ├── distributed/          mirrors SGLang's srt/distributed/: routes from its collectives (tp_all_reduce, its group's quick all-reduce)
 │   ├── monokernels/          specs for SGLang's --enable-amd-monokernel, one package per model: spec.py and its layer ops, or the launches vendored for it
 │   └── speculative/          steps around SGLang's speculative decoding (srt/speculative/): its own kernels, launched less often
 │       └── dspark/           the ops of DSpark's decode step (dspark_*); api.py's verify logits, verify tail and step boundary routes call them
@@ -156,6 +157,19 @@ behind it; a call the op does not take runs SGLang's code, and `AKLR_DISABLE=<co
 - DSpark commit KV inject (`TargetHiddenKvInjector._inject_mla`, `deepseek_v41_draft_inject`): the committed rows'
   SWA slots and their KV stored into the three draft stages' SWA caches in one launch, on SGLang's one projection of
   all stages: each stage's KV, a column block of its output, and its kv_norm weight as SGLang holds them.
+
+## DeepSeek-V4.1's mHC boundary with the call that reduces it (`models/deepseek_v41_hc_pair`)
+
+SGLang 1.0.0 runs each mHC boundary as a launch that writes the collapse, the residual after a pending post and the
+partials of the mixing statistics, then a second launch that reduces them: the norm of the collapse that hosts the
+reduce + sinkhorn (`rmsnorm_with_sinkhorn`, before the attention), or the reduce + sinkhorn alone
+(`HcCoefficients.materialize`, before the router). `models/deepseek_v41` serves each launch with an op of its own.
+Here the route on `hc_boundary_fused_deferred` hands SGLang its buffers and coefficients whose boundary is still
+pending (`PendingBoundary`, over SGLang's `HcCoefficients`): their `materialize()` runs `deepseek_v41_hc_pair_*sinkhorn`,
+and `models/deepseek_v41`'s route on `rmsnorm_with_sinkhorn` offers the norm to `deepseek_v41_hc_pair_*rmsnorm*`
+first. Where the pair op declines, and wherever the partials are read before, the boundary launches as SGLang
+launches it, so `models/deepseek_v41`'s ops serve as before; with no kernel of a pair op loaded, nothing is
+deferred.
 
 ## DeepSeek-V4.1's routes with no op behind them
 

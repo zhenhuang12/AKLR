@@ -580,6 +580,39 @@ class SharedPageRowsDistribution(Distribution):
         return bool(((tensor >= self.lo) & (tensor <= self.hi)).all())
 
 
+class SkewedRowsDistribution(Distribution):
+    """Integers in [lo, hi]. Drawn as rows distinct along the last dim that favor a few hot
+    values, as a trained router picks experts: value number i of a random ranking has weight
+    exp(-i / decay) / (i + 1), each row an independent weighted draw without replacement."""
+
+    kind: Literal["skewed_rows"] = "skewed_rows"
+    lo: str | int
+    hi: str | int
+    decay: float = Field(default=80.0, gt=0, allow_inf_nan=False)
+    expr_fields = ("lo", "hi")
+
+    def accepts_dtype(self, dtype):
+        return IntRangeDistribution(lo=self.lo, hi=self.hi).accepts_dtype(dtype)
+
+    def sample(self, shape, dtype, generator):
+        import torch
+
+        rows, n = math.prod(shape[:-1]), shape[-1]
+        span = self.hi - self.lo + 1
+        if n > span:
+            raise ValueError(f"{n} distinct values a row from [{self.lo}, {self.hi}]")
+        ranks = torch.randperm(span, generator=generator).double() + 1
+        log_weights = -ranks / self.decay - torch.log(ranks + 1)
+        # the largest n of log weight + Gumbel noise are a weighted draw without replacement
+        uniform = torch.rand((rows, span), generator=generator, dtype=torch.float64)
+        noise = -torch.log(-torch.log(uniform))
+        picked = (log_weights + noise).topk(n, dim=-1).indices + self.lo
+        return picked.reshape(shape).to(torch_dtypes(dtype)[0])
+
+    def contains(self, tensor, dtype):
+        return bool(((tensor >= self.lo) & (tensor <= self.hi)).all())
+
+
 class LeadingFiniteDistribution(Distribution):
     """Any finite value in the first ``filled`` entries along ``dim``, zeros in the rest: a
     tensor padded for a kernel that takes a multiple of entries (query heads padded to 8).
@@ -1005,6 +1038,7 @@ DistributionUnion = Annotated[
     | Mxfp8NopeRowsDistribution
     | DsaIndexKCacheDistribution
     | SharedPageRowsDistribution
+    | SkewedRowsDistribution
     | LeadingFiniteDistribution
     | DrawnIntRangeDistribution
     | DrawnSparseTopkDistribution

@@ -52,6 +52,10 @@ def op(monkeypatch):
         monkeypatch.setitem(sys.modules, module.__name__, module)
     recorder = Op()
     monkeypatch.setattr(route, "fused_moe", recorder)
+    # deepseek_v4_moe_experts, offered the rank-local target call first, without a kernel for it
+    # (tests/plugins/sglang/test_deepseek_v4_moe_experts_route.py covers it)
+    no_kernel = SimpleNamespace(fallback_reason=lambda **kwargs: FallbackReason.NO_SCHEMA)
+    monkeypatch.setattr(route, "deepseek_v4_moe_experts", no_kernel)
     return recorder
 
 

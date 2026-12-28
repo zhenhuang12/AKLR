@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 
-"""sglang's own call site of aiter's per-token FP8 GEMM, served by AKLR's ``gemm_a8w8``.
+"""sglang's own call sites of aiter's GEMMs: the per-token FP8 one, served by AKLR's ``gemm_a8w8``, and the
+16-bit one of DeepSeek's MoE router, served by AKLR's ``gemm``.
 
 sglang's per-token FP8 linear (``fp8_utils.apply_fp8_linear``) calls aiter's ``gemm_a8w8_bpreshuffle``
 through a global of its module. With aiter's plugin interface AKLR serves that op as a provider
@@ -14,7 +15,7 @@ from __future__ import annotations
 import torch
 
 from aklr.core.runtime.dispatch import FallbackReason
-from aklr.plugins.aiter.provider.gemm.api import gemm_a8w8
+from aklr.plugins.aiter.provider.gemm.api import gemm, gemm_a8w8
 from aklr.plugins.sglang.hook import sglang_route
 
 __all__: list[str] = []
@@ -52,3 +53,12 @@ def _serve(XQ, WQ, x_scale, w_scale, bias=None, dtype=torch.bfloat16, check=Fals
     shuffled = WQ.view(WQ.shape)
     shuffled.is_shuffled = True
     return gemm_a8w8(XQ, shuffled, x_scale, w_scale, out_dtype=dtype)
+
+
+@sglang_route("sglang.srt.models.deepseek_v2.aiter_dsv3_router_gemm", versions=("1.0.0",))
+def _aiter_dsv3_router_gemm(hidden_states, weight):
+    """MoEGate's router logits on ROCm: sglang's ``tgemm.mm(hidden_states, weight.detach(),
+    otype=hidden_states.dtype)``, aiter's tuned 16-bit GEMM of the (n_experts, hidden) weight, whose
+    aiter in sglang's image does not ask AKLR. AKLR's ``gemm`` takes it as is; shapes, dtypes and a
+    shuffled weight are its contract's to decline."""
+    return gemm(hidden_states, weight.detach(), out_dtype=hidden_states.dtype)

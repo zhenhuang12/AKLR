@@ -284,6 +284,80 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={"has_freqs": True, "has_positions": True},
         layout_variant_name="padded_pages",
     ),
+    # DeepSeek-V4's OPUS sparse prefill shrunk: 16 heads (TP4), 8 queries; a SWA layer (one source, a CSR of
+    # 8 x 16 capacity over 32 rows), then a compressor layer (the compressed top-k, then the SWA rows)
+    PointSpec(
+        contract_id="dsv4_sparse_prefill@1.0",
+        axes={
+            "n_tokens": 8,
+            "n_heads": 16,
+            "n_rows": 32,
+            "n_indices": 128,
+            "n_extend_rows": 1,
+            "n_extend_indices": 1,
+            "n_offsets": 9,
+        },
+        dtypes={
+            "q": "bfloat16",
+            "kv": "bfloat16",
+            "indices": "int32",
+            "indptr": "int32",
+            "attn_sink": "float32",
+            "extend_kv": None,
+            "extend_indices": None,
+            "extend_indptr": None,
+            "output": "bfloat16",
+        },
+        attrs={"has_extend_kv": False, "has_extend_indices": False, "has_extend_indptr": False},
+        layout_variant_name="row_major",
+    ),
+    PointSpec(
+        contract_id="dsv4_sparse_prefill@1.0",
+        axes={
+            "n_tokens": 8,
+            "n_heads": 16,
+            "n_rows": 24,
+            "n_indices": 64,
+            "n_extend_rows": 32,
+            "n_extend_indices": 128,
+            "n_offsets": 9,
+        },
+        dtypes={
+            "q": "bfloat16",
+            "kv": "bfloat16",
+            "indices": "int32",
+            "indptr": "int32",
+            "attn_sink": "float32",
+            "extend_kv": "bfloat16",
+            "extend_indices": "int32",
+            "extend_indptr": "int32",
+            "output": "bfloat16",
+        },
+        attrs={"has_extend_kv": True, "has_extend_indices": True, "has_extend_indptr": True},
+        layout_variant_name="row_major",
+    ),
+    # DeepSeek-V4.1-Flash's low-ratio indexer on target verify shrunk: 2 requests of 4 rows, its 32 index heads
+    # and top-512, a 12-page table (768 keys, so a row selects) and its 4 guard columns over a 32-page pool; the
+    # page-64 pool, then aiter's page8 one
+    *(
+        PointSpec(
+            contract_id="dsv4_low_ratio_indexer_decode_topk@1.0",
+            axes={"n_rows": 8, "n_heads": 32, "n_pages": 32, "n_columns": 16, "topk": 512},
+            dtypes={
+                "q_fp4": "float4_e2m1",
+                "q_scale": "float8_e8m0",
+                "weights": "bfloat16",
+                "k_payload": "float4_e2m1",
+                "k_scale": "float8_e8m0",
+                "page_table": "int32",
+                "seq_lens": "int32",
+                "out": "int32",
+            },
+            attrs={"rows_per_request": 4, "page8": page8},
+            layout_variant_name="row_major",
+        )
+        for page8 in (False, True)
+    ),
     # GLM-5.2's DSA indexer shrunk: 16 heads (32 on GLM-5.2) and narrow projections, its
     # 128-value heads and keys, 64-value RoPE part and one index-K page as sglang holds them on
     # aiter
@@ -1966,6 +2040,24 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         )
         for padded in (False, True)
     ),
+    # the same router from its input: the router GEMM and the top-k in one call, the hidden size shrunk
+    *(
+        PointSpec(
+            contract_id="deepseek_v4_router_gate@1.0",
+            axes={"n_tokens": 5, "model_dim": 128, "n_experts": 64, "n_slots": 4},
+            dtypes={
+                "hidden_states": "bfloat16",
+                "gate_weight": "bfloat16",
+                "correction_bias": "float32",
+                "num_token_non_padded": "int32" if padded else None,
+                "topk_weights": "float32",
+                "topk_ids": "int32",
+            },
+            attrs={"n_shared": 1, "renormalize": True, "has_num_token_non_padded": padded},
+            layout_variant_name="row_major",
+        )
+        for padded in (False, True)
+    ),
     # Kimi-K3.1 TP8's MoE front with the shared down projection in the call, at the kernel's size
     PointSpec(
         contract_id="kimi_k3_moe_front_shared@1.0",
@@ -2358,6 +2450,55 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={"sinkhorn_iters": 20},
         layout_variant_name="row_major",
     ),
+    # the norm after a boundary with its coefficients pending: alone, with its fp8-grid values, with MXFP8
+    *(
+        PointSpec(
+            contract_id=f"deepseek_v41_rmsnorm_sinkhorn{suffix}@1.0",
+            axes={"n_tokens": 6, "hc_mult": 4, "n_mix": 24, "n_slices": 4, "hidden_size": 256},
+            dtypes={
+                "x": "bfloat16",
+                "weight": "bfloat16",
+                **{t: "float32" for t in ("part_mix", "part_sq", "hc_scale", "hc_base")},
+                "normed": "bfloat16",
+                **quant,
+                **{t: "float32" for t in ("pre", "post", "comb")},
+            },
+            attrs={"sinkhorn_iters": 20},
+            layout_variant_name="row_major",
+        )
+        for suffix, quant in (
+            ("", {}),
+            ("_fp8_grid", {"fake_quantized": "bfloat16"}),
+            ("_mxfp8", {"quantized": "float8_e4m3fn", "scales": "uint8"}),
+        )
+    ),
+    # the mHC boundary with the call that reduces its partials, with and without a pending post: its coefficients
+    # alone, or the norm of its collapse alone, with its fp8-grid values, with MXFP8
+    *(
+        PointSpec(
+            contract_id=f"deepseek_v41_hc_pair{'_post' if post else ''}_{second}@1.0",
+            axes={"n_tokens": 6, "hc_mult": 4, "hidden_size": 256, "n_mix": 24},
+            dtypes={
+                **({"x": "bfloat16"} if post else {}),
+                "residual": "bfloat16",
+                **({"pending_post": "float32", "pending_comb": "float32"} if post else {}),
+                **{t: "float32" for t in ("pre_prev", "hc_fn", "hc_scale", "hc_base")},
+                **({} if second == "sinkhorn" else {"weight": "bfloat16"}),
+                **({"residual_out": "bfloat16"} if post else {}),
+                **outputs,
+                **{t: "float32" for t in ("pre", "post", "comb")},
+            },
+            attrs={"sinkhorn_iters": 20},
+            layout_variant_name="row_major",
+        )
+        for post in (False, True)
+        for second, outputs in (
+            ("sinkhorn", {"y": "bfloat16"}),
+            ("rmsnorm", {"normed": "bfloat16"}),
+            ("rmsnorm_fp8_grid", {"normed": "bfloat16", "fake_quantized": "bfloat16"}),
+            ("rmsnorm_mxfp8", {"normed": "bfloat16", "quantized": "float8_e4m3fn", "scales": "uint8"}),
+        )
+    ),
     # DeepSeek-V4.1's grouped output-LoRA projection, two groups as TP4 shards them
     PointSpec(
         contract_id="deepseek_v41_wo_a_mxfp8@1.0",
@@ -2547,6 +2688,58 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         attrs={"rows_per_request": 6},
         layout_variant_name="padded_pages",
     ),
+    # DeepSeek-V4.1-Flash's query projection with its K store shrunk: a 256-wide hidden, a query rank of 64, two
+    # heads, one DSpark verify row block over two pages of 64 records, the weights in aiter's (16, 16) shuffle
+    PointSpec(
+        contract_id="deepseek_v4_q_proj@1.0",
+        axes={
+            "n_tokens": 6,
+            "hidden": 256,
+            "q_rank": 64,
+            "q_cols": 1024,
+            "n_positions": 64,
+            "n_swa_pages": 2,
+            "swa_page": 64,
+        },
+        dtypes={
+            "x": "float8_e4m3fn",
+            "x_scale": "float8_e8m0",
+            "wqkv_a": "float8_e4m3fn",
+            "wqkv_a_scale": "float8_e8m0",
+            "q_norm_weight": "bfloat16",
+            "wq_b": "float8_e4m3fn",
+            "wq_b_scale": "float8_e8m0",
+            "kv_norm_weight": "bfloat16",
+            "freqs": "float32",
+            "positions": "int64",
+            "swa_loc": "int32",
+            "swa_cache": "uint8",
+            "q": "bfloat16",
+            "q_lora": "float8_e4m3fn",
+            "q_lora_scale": "uint8",
+        },
+        attrs={},
+        layout_variant_name="shuffled_padded_pages",
+    ),
+    # DeepSeek-V4.1-Flash's attention output projection at TP4 shrunk: two heads of 512 in two groups, a rank of 64, a
+    # 64-wide hidden, one DSpark verify row block, both weights in aiter's (16, 16) shuffle
+    PointSpec(
+        contract_id="deepseek_v4_o_proj@1.0",
+        axes={"m": 6, "n_heads": 2, "n_groups": 2, "rank": 64, "hidden": 64, "n_positions": 64},
+        dtypes={
+            "x": "bfloat16",
+            "positions": "int64",
+            "cos": "bfloat16",
+            "sin": "bfloat16",
+            "w_a": "float8_e4m3fn",
+            "w_a_scale": "float8_e8m0",
+            "w_b": "float8_e4m3fn",
+            "w_b_scale": "float8_e8m0",
+            "out": "bfloat16",
+        },
+        attrs={},
+        layout_variant_name="shuffled_16x16",
+    ),
     # gfx950's aiter MXFP8 linear (DeepSeek-V4.1's attention projections and shared expert) shrunk: one DSpark
     # sglang's block-fp8 linear on gfx950 for a bf16 input (DeepSeek-V4's wqkv_a shrunk): a 6-row verify block,
     # two 128-row weight-scale blocks, two 128-wide K steps, the weight in aiter's 16 x 16 shuffle
@@ -2570,6 +2763,36 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
         },
         attrs={},
         layout_variant_name="row_major",
+    ),
+    # the same linear on a weight sglang keeps in aiter's (16, 16) shuffle (DeepSeek-V4.1-Flash's dense
+    # projections, its Engram wkv included) shrunk: four 16-row tiles, two 32-row weight-scale blocks
+    PointSpec(
+        contract_id="mxfp8_linear_preshuffled@1.0",
+        axes={"m": 6, "n": 64, "k": 256},
+        dtypes={
+            "x": "float8_e4m3fn",
+            "x_scale": "float8_e8m0",
+            "w": "float8_e4m3fn",
+            "w_scale": "float8_e8m0",
+            "out": "bfloat16",
+        },
+        attrs={},
+        layout_variant_name="shuffled_16x16",
+    ),
+    # DeepSeek-V4.1's wo_a as sglang 1.0.0 runs it on ROCm (_wo_a_bmm), two groups as TP4 shards them, shrunk:
+    # four 16-row tiles and two 32-row scale blocks a group's weight, kept in aiter's (16, 16) shuffle
+    PointSpec(
+        contract_id="mxfp8_batched_linear@1.0",
+        axes={"m": 6, "n_groups": 2, "n": 64, "k": 256},
+        dtypes={
+            "x": "float8_e4m3fn",
+            "x_scale": "float8_e8m0",
+            "w": "float8_e4m3fn",
+            "w_scale": "float8_e8m0",
+            "out": "bfloat16",
+        },
+        attrs={},
+        layout_variant_name="shuffled_16x16",
     ),
     # an MXFP8 dense linear as sglang runs it on gfx950: bf16 rows, the fp8 weight and its e8m0 bytes
     PointSpec(
@@ -2820,6 +3043,50 @@ SMALL_POINTS: tuple[PointSpec, ...] = (
             "out": "bfloat16",
         },
         attrs={"topk": 6, "ep_size": 8, "capacity": 512},
+        layout_variant_name="gate_up_interleaved",
+    ),
+    # SGLang's TP all-reduce in its quick all-reduce's INT6 wire format (DeepSeek-V4.1-Flash's prefill sums), one
+    # rank (the generic tests draw one rank's inputs)
+    PointSpec(
+        contract_id="tp_all_reduce@1.0",
+        axes={"n_tokens": 4, "hidden_size": 256},
+        dtypes={"inp": "bfloat16", "out": "bfloat16"},
+        attrs={"tp_size": 1, "codec": "int6"},
+        layout_variant_name="row_major",
+    ),
+    # the same sum as aiter's custom all-reduce takes it, bf16 as it is (DeepSeek-V4.1-Flash's decode sums), one rank
+    PointSpec(
+        contract_id="tp_all_reduce@1.0",
+        axes={"n_tokens": 4, "hidden_size": 256},
+        dtypes={"inp": "bfloat16", "out": "bfloat16"},
+        attrs={"tp_size": 1, "codec": "bf16"},
+        layout_variant_name="row_major",
+    ),
+    # the TP group's in-place sum of an Engram lookup's rows as int32 words (DeepSeek-V4.1-Flash's prefill: 24 heads
+    # of 256 bf16 values, 3072 words a row) shrunk to 4 heads of 32 values, one rank
+    PointSpec(
+        contract_id="engram_rows_all_reduce@1.0",
+        axes={"n_tokens": 4, "width": 64},
+        dtypes={"inp": "int32", "out": "int32"},
+        attrs={"tp_size": 1},
+        layout_variant_name="row_major",
+    ),
+    # DeepSeek-V4.1-Flash's MoE experts at TP4 (hidden 5120, intermediate 640, top 6 and the shared expert) with
+    # 8 routed experts
+    PointSpec(
+        contract_id="deepseek_v4_moe_experts@1.0",
+        axes={"n_tokens": 18, "model_dim": 5120, "n_experts": 9, "topk": 7, "inter_dim": 640},
+        dtypes={
+            "hidden_states": "bfloat16",
+            "w1": "float4_e2m1",
+            "w2": "float4_e2m1",
+            "topk_weights": "float32",
+            "topk_ids": "int32",
+            "w1_scale": "float8_e8m0",
+            "w2_scale": "float8_e8m0",
+            "out": "bfloat16",
+        },
+        attrs={},
         layout_variant_name="gate_up_interleaved",
     ),
 )

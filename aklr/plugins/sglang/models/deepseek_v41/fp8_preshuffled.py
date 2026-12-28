@@ -213,10 +213,10 @@ def _post_load_weights(orig, self, is_nextn=False, weight_names=None):
     return result
 
 
-@sglang_route("sglang.srt.models.deepseek_v4.MQALayer._project_wo_a", versions=("1.0.0",))
 def _project_wo_a(self, o, *, positions, forward_batch, inv_rope, wo_a_quant_freqs):
     """_project_wo_a of a layer whose wo_a is shuffled: sglang's quantization (the paged decode's, or aiter's fused
-    inverse RoPE and group quant), then the FlyDSL BMM. A layer left row-major stays sglang's."""
+    inverse RoPE and group quant), then the FlyDSL BMM. A layer left row-major stays sglang's. One route takes a
+    target: deepseek_v4_o_proj's route of MQALayer._project_wo_a hands a shuffled layer here first."""
     if not getattr(self, "_aklr_wo_a_shuffled", False):
         return FallbackReason.OUT_OF_CONTRACT
     from sglang.srt.models import deepseek_v4
