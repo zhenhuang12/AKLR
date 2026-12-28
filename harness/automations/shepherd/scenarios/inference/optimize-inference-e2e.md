@@ -229,7 +229,9 @@ measured the wrong thing.
    The same check runs again before anything is dispatched. When it fails, nothing of the round takes effect.
 5. **Test end to end, usually once all kernels are done.** A round takes long and a whole machine, and it tests all new kernels
    together, so one round for all of them is the default. The end of every kernel and plugin run wakes you. Continue or dispatch
-   what follows it. A round takes the kernels of the runs that have ended, and the others go on beside it and are
+   what follows it. The round waits for the targets that were dispatched together, also where a run continues an interrupted one
+   of them. It does not wait for a target that came later, such as another direction for a hotspot whose run ended `unmet`:
+   otherwise each new one would put the round off again. A round takes the kernels of the runs that have ended, and the others go on beside it and are
    tested in a later one. Dispatch it earlier when the evidence says that this brings the goal closer: the finished kernels may
    reach it by themselves, for instance, or a single slow run holds up all others. Say in `reason` what the round is to settle, and
    why you did not wait if you did not. When nothing is
