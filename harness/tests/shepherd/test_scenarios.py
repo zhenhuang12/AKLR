@@ -90,6 +90,16 @@ def test_a_step_in_a_container_needs_neither_bash_nor_a_local_action(name):
             assert not step.get("uses", "").startswith("./"), step
 
 
+def test_shepherd_is_started_by_the_app():
+    """GitHub sends no event for the end of a run that a workflow's own token started: three failed rounds of issue 193
+    were never repeated."""
+    for job, command in (("request", "ask"), ("wake", "wake")):
+        (step,) = [
+            step for step in EVENTS["jobs"][job]["steps"] if f"dispatch {command}" in step.get("run", "")
+        ]
+        assert step["env"] == {"GH_TOKEN": "${{ steps.app.outputs.token }}"}
+
+
 def test_a_published_job_uses_only_steps_that_it_has():
     """gh-aw v1.4.8 lets a job use the App token of `on.github-app` without the step that creates it."""
     for path in sorted((ROOT / ".github/workflows").glob("*.lock.yml")):

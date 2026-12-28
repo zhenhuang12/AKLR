@@ -37,10 +37,12 @@ jobs:
         (github.event.comment.body == '/shepherd' || startsWith(github.event.comment.body, '/shepherd ')) &&
         !startsWith(github.event.comment.body, '/shepherd stop') &&
         !(github.event.issue.pull_request && contains(github.event.issue.labels.*.name, 'upgrade-stack'))))
+    environment: &shepherd
+      name: shepherd
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: write
       contents: read
     # Together with `wake`, so that an issue never gets two rounds at once.
     concurrency: &rounds
@@ -51,7 +53,20 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: harness/automations/shepherd
-      - run: python3 -m common.dispatch ask
+      # GitHub starts no workflow for the end of a run that a workflow's own token started, so the end of a round would go
+      # unnoticed: a failed one would not be repeated, nor a comment written meanwhile be read.
+      - &app
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
+        with:
+          client-id: ${{ vars.SHEPHERD_APP_ID }}
+          private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
+          permission-actions: write
+          permission-issues: read
+          permission-pull-requests: read
+      - env: &as_app
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 -m common.dispatch ask
 
   # A stack upgrade pull request has no scenario. From aw_context, gh-aw checks the permission of the person who asked.
   maintain:
@@ -103,31 +118,18 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (github.event.action == 'completed' || contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name))
     concurrency: *rounds
-    environment:
-      name: shepherd
-      deployment: false
+    environment: *shepherd
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: write
       contents: read
-      issues: read
-      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           sparse-checkout: harness/automations/shepherd
-      - id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
-        with:
-          client-id: ${{ vars.SHEPHERD_APP_ID }}
-          private-key: ${{ secrets.SHEPHERD_APP_PRIVATE_KEY }}
-          permission-actions: read
-          permission-issues: read
-          permission-pull-requests: read
-      - env:
-          GH_READ_TOKEN: ${{ steps.app.outputs.token }}
+      - *app
+      - env: *as_app
         run: python3 -m common.dispatch wake
 
   dashboard:

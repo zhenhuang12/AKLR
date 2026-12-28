@@ -22,7 +22,8 @@ on:
         description: 'Targets as a JSON array whose fields the playbook defines (empty to read them from the issue)'
         type: string
   roles: [admin, maintainer, write]
-  bots: ["github-actions[bot]"]
+  # shepherd-events.yml starts it as the App.
+  bots: ["aklr-shepherd[bot]"]
   status-comment: false
   permissions:
     # To refuse a request from a fork's pull request.
