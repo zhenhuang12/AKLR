@@ -146,7 +146,7 @@ class Scenario(ABC, Generic[TargetT]):
                 f"- Run: {run}",
                 f"- Commit: `{plan['head']}`",
                 f"- Why: {as_code(plan.get('reason') or 'dispatched by a person')}",
-                f"- Every goal met: {json.dumps(achieved)}",
+                f"- Every target succeeded: {json.dumps(achieved)}",
                 "",
                 *table_lines([self._report_row(*pair) for pair in zip(targets, results)]),
                 "",

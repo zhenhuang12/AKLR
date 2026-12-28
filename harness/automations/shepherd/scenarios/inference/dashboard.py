@@ -2,7 +2,7 @@
 
 from common.github import as_code, as_text
 from common.progress.dashboard import Dashboard, folded, link, section
-from scenarios.inference.decision import percent
+from scenarios.inference.decision import measurement, percent
 from scenarios.inference.version import Candidate
 from scenarios.inference.workload_target import E2E_TARGET_ID
 
@@ -19,6 +19,8 @@ class InferenceDashboard(Dashboard):
         ended = [target for target in facts.targets if target.state in ("success", "unmet")]
         steps = [target for target in ended if target.id == E2E_TARGET_ID and "trials" in target.details]
         self.rounds = [step for step in steps if "mode" not in step.details]
+        # The first round measures the baseline that every total gain is over.
+        self.baseline = next((step for step in reversed(self.rounds) if "baseline" in step.details), None)
         self.acceptances = [step for step in steps if "mode" in step.details]
         # A delivery is measured against a newer main, so its gain is not that of the request.
         self.measured = [step for step in steps if step.details.get("mode") != "delivery"]
@@ -38,6 +40,12 @@ class InferenceDashboard(Dashboard):
         if not self.measured:
             return "## Measuring the baseline, no end-to-end result yet"
         details = self.measured[-1].details
+        if self.baseline and self.measured[-1] is self.baseline:
+            metric = details["metric"]
+            text = (
+                f"## Baseline measured: {METRICS[metric]} {measurement(metric, details['baseline'][metric])}"
+            )
+            return text if details["goal"] is None else f"{text}, to improve by {details['goal']:.1%}"
         gain, goal = details["total_gain"], details["goal"]
         text = f"## {METRICS[details['metric']]} {percent(gain)}"
         if goal is None:
@@ -45,6 +53,26 @@ class InferenceDashboard(Dashboard):
         if gain >= goal:
             return f"{text}, goal of {percent(goal)} reached"
         return f"{text}, {goal - gain:.1%} short of the goal of {percent(goal)}"
+
+    def counts(self):
+        return "\n\n".join(filter(None, [super().counts(), self.measurements()]))
+
+    def measurements(self):
+        """What the baseline and the version of the last round measured, in units."""
+        if not self.baseline:
+            return ""
+        first, last = self.baseline.details, self.rounds[-1].details
+        rows = []
+        for metric, name in METRICS.items():
+            row = {
+                "Metric": f"**{name}**" if metric == first["metric"] else name,
+                "Baseline": measurement(metric, first["baseline"][metric]),
+                "Noise": f"{first['noise'][metric]:.1%}",
+            }
+            if self.rounds[-1] is not self.baseline:
+                row["Now"] = measurement(metric, last["metrics"].get(metric))
+            rows.append(row)
+        return section(f"Measured at concurrency {first['concurrency']}", rows)
 
     def label(self, target):
         return "⏳ awaiting end-to-end test" if self.is_waiting(target) else super().label(target)
@@ -61,8 +89,11 @@ class InferenceDashboard(Dashboard):
 
     def next_step(self):
         active = self.active()
-        if any(target.id == E2E_TARGET_ID for target in active):
+        tests = [target for target in active if target.id == E2E_TARGET_ID]
+        if any(target.stage for target in tests):
             return "The end-to-end test is running."
+        if tests:
+            return "The end-to-end test waits for a machine or is being prepared."
         return "The end-to-end test follows when the kernels are done." if active else super().next_step()
 
     def columns(self, target):

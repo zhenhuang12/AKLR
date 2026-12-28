@@ -13,7 +13,7 @@ from common.dispatch import can_write, is_asked_by_person
 from common.github import Repository, as_code
 from common.scenario import Scenario
 from scenarios.inference.acceptance import Acceptance
-from scenarios.inference.decision import METRICS, percent
+from scenarios.inference.decision import METRICS, measurement, percent
 from scenarios.inference.inference_round import InferenceRound
 from scenarios.inference.inference_target import InferenceTarget
 from scenarios.inference.simulation import SimulatedWorkload
@@ -55,16 +55,29 @@ class InferenceScenario(Scenario[InferenceTarget]):
         }
 
     def report_details(self, target, result):
-        """What was measured: each decision of a round, or each concurrency of the acceptance."""
-        return [
+        """What was measured: the baseline, each decision of a round, or each concurrency of the acceptance."""
+        details = result.details if result else {}
+        baseline = []
+        if target.mode == "round" and "baseline" in details:
+            noise = details["noise"][target.metric]
+            baseline.append(
+                {
+                    "Measured": "baseline",
+                    "Decision": "-",
+                    "Why": f"the noise of {target.metric} is {noise:.1%}",
+                    **{metric: measurement(metric, value) for metric, value in details["baseline"].items()},
+                }
+            )
+        trials = [
             {
                 "Measured": as_code(", ".join(trial["tested"])),
                 "Decision": DECISIONS[trial["kept"]],
                 "Why": as_code(trial["reason"]),
                 **{metric: percent(trial["gains"].get(metric)) for metric in METRICS},
             }
-            for trial in (result.details.get("trials", []) if result else [])
+            for trial in details.get("trials", [])
         ]
+        return baseline + trials
 
 
 def check_grant(target, inputs):

@@ -57,6 +57,13 @@ def percent(gain):
     return "-" if gain is None else f"{gain:+.1%}"
 
 
+def measurement(metric, value):
+    """A measured value as text, with its unit."""
+    if value is None:
+        return "-"
+    return f"{value:,.0f} tok/s" if metric == "total_token_throughput" else f"{value:,.2f} ms"
+
+
 def dashboard_columns(round_number, total_gain, goal):
     """The scenario's own columns in the dashboard."""
     return {

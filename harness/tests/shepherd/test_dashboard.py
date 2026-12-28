@@ -349,6 +349,32 @@ def test_an_inference_request_shows_its_gain_and_what_each_round_decided():
     assert row in body and "| `flydsl/norm/2c` | - | - |" in body
 
 
+def test_an_inference_request_shows_what_was_measured_in_units():
+    """The baseline of issue 193: a gain of 0% alone said nothing."""
+    repository = Repository()
+    values = {"total_token_throughput": 29705.3, "p90_ttft_ms": 1287.93, "p90_tpot_ms": 4.528}
+    noise = {"total_token_throughput": 0.0098, "p90_ttft_ms": 0.0012, "p90_tpot_ms": 0.011}
+    measured = {"metric": "p90_tpot_ms", "concurrency": 16, "noise": noise}
+    first = {**round_details(1, 0.0, 0.0), **measured, "baseline": values, "metrics": values}
+    artifacts = {"plan": plan("e2e"), "snapshot-0-1-final": result("e2e", **first)}
+    repository.add_run(7, workflow="inference-campaign", conclusion="success", artifacts=artifacts)
+    body = repository.draw()
+    assert "## Baseline measured: P90 TPOT 4.53 ms, to improve by 10.0%" in body and "| Now |" not in body
+    assert "### Measured at concurrency 16" in body
+    assert (
+        "| Total throughput | 29,705 tok/s | 1.0% |" in body and "| **P90 TPOT** | 4.53 ms | 1.1% |" in body
+    )
+
+    repository.add_run(8, workflow="inference-campaign", artifacts={"plan": plan("e2e")})
+    assert "waits for a machine or is being prepared" in repository.draw()
+    second = {**round_details(2, 0.05, 0.05), **measured, "metrics": {**values, "p90_tpot_ms": 4.3}}
+    repository.runs[-1].update(status="completed", conclusion="success")
+    repository.artifacts[8]["snapshot-0-1-final"] = result("e2e", **second)
+    body = repository.draw()
+    assert "## P90 TPOT +5.0%, 5.0% short of the goal" in body
+    assert "| **P90 TPOT** | 4.53 ms | 1.1% | 4.30 ms |" in body
+
+
 def test_a_finished_kernel_waits_for_a_round_and_a_rejected_one_does_not():
     repository = request_with_a_round()
     point = {"axes": {"m": 1}, "speedup": 1.3, "microseconds": None, "over_served": None}
