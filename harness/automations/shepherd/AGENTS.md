@@ -87,6 +87,7 @@ Choose in this order: gh-aw, GitHub Actions, AKLR's existing tools, mature open 
 
 - All scripts report progress through `ProgressReporter` in `common/reporter.py`, and the shared publisher publishes it. A scenario provides only its own columns and builds no publishing of its own.
 - Each request has one dashboard comment. A program updates it without calling a model.
+- The label `shepherd:needs-owner` is on the issue exactly as long as a question to the user is open. The same program sets and removes it.
 - Workers do not comment. Shepherd comments only when the user has to decide, when there is a limit the user must know, or when the request ends.
 - A comment gives the conclusion first, then the evidence and the next step, so that someone who has not read the logs understands it.
 

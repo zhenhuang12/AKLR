@@ -132,8 +132,10 @@ jobs:
         run: python3 -m common.dispatch wake
 
   dashboard:
-    # A round of Shepherd may end with a question to the person, and the person's next comment answers it.
+    # A round of Shepherd may end with a question to the person. The person's next comment answers it, and a closed issue
+    # asks nothing.
     if: >-
+      github.event.action == 'closed' ||
       (github.event_name == 'workflow_run' &&
        (github.event.workflow_run.name != 'shepherd' || github.event.action == 'completed')) ||
       (github.event_name == 'issue_comment' && github.event.sender.type == 'User' &&

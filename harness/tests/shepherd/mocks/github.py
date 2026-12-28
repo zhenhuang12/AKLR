@@ -3,6 +3,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import unquote
 
 from common.dispatch import admit_worker, ask_shepherd, stop_request, wake_shepherd
 from common.github import GitHubError
@@ -22,6 +23,7 @@ class GitHub:
         self.artifacts = {}
         self.comments = []
         self.state = "open"
+        self.labels = ["shepherd"]
         self.now = datetime.now(timezone.utc) - timedelta(hours=1)
         self.stubborn_runs = set()
         # What Shepherd was last dispatched with.
@@ -144,7 +146,7 @@ class GitHub:
             return {"permission": "write" if login == "ann" else "read"}
         if path != "issues/42":
             return {"state": "closed"}
-        return {"number": 42, "state": self.state}
+        return {"number": 42, "state": self.state, "labels": [{"name": name} for name in self.labels]}
 
     def list(self, path, key=None):
         if key == "jobs":
@@ -171,7 +173,11 @@ class GitHub:
             path.write_text(text)
 
     def send(self, method, path, body):
-        if path.endswith("/dispatches"):
+        if path == "issues/42/labels":
+            self.labels += body["labels"]
+        elif method == "DELETE":
+            self.labels.remove(unquote(path.removeprefix("issues/42/labels/")))
+        elif path.endswith("/dispatches"):
             assert body["ref"] == "main" and body["inputs"]["issue"] == "42"
             self.inputs = body["inputs"]
             self._add_run("Shepherd #42", SHEPHERD)

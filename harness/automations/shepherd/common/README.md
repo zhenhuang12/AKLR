@@ -75,7 +75,7 @@ Each request has one comment that shows how it stands. Three parts can be change
 | Part | Says |
 | --- | --- |
 | `progress/facts.py` | What GitHub knows of the request, without any Markdown: every target with its reason, state, progress and result, and what Shepherd asked |
-| `progress/dashboard.py` | The default template `Dashboard`, one method for each part, and the update of the comment |
+| `progress/dashboard.py` | The default template `Dashboard`, one method for each part, and the update of the comment and of the label `shepherd:needs-owner` |
 | `scenarios/<scenario>/dashboard.py`, only where a scenario wants to look different | A subclass that overrides the parts that differ |
 
 ```python

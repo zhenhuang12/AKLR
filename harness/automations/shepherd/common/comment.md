@@ -6,7 +6,7 @@ to the comment.
 
 ## A person has to decide
 
-The notice on the dashboard goes away when a person answers with `/shepherd`. List earlier questions that are still open again in the new
+The notice on the dashboard and the label `shepherd:needs-owner` go away when a person answers with `/shepherd`. List earlier questions that are still open again in the new
 comment.
 
 ```markdown

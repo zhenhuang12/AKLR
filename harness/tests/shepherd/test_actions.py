@@ -75,6 +75,9 @@ def test_only_a_command_of_a_person_reaches_shepherd(host):
     worker = host.dispatch("a")
     assert comment("/shepherd stop") == {"stop": "success", "dashboard": "success"}, host.log
     assert host.runs[worker]["conclusion"] == "cancelled"
+    closed = person("closed")
+    jobs = host.run_workflow("shepherd-events", "issues", closed)
+    assert jobs == {"stop": "success", "dashboard": "success"}, host.log
 
 
 def test_a_refused_worker_takes_no_machine(host):

@@ -12,12 +12,15 @@ import os
 from collections import Counter
 from importlib import import_module
 from pathlib import Path
+from urllib.parse import quote
 
 from common.dispatch import Request
 from common.github import BOT, Repository, as_text, table_lines
-from common.progress.facts import read_request
+from common.progress.facts import read_notes, read_request
 
 MARKER = "<!-- aklr-shepherd-dashboard -->"
+# On the thread while Shepherd waits for an answer.
+NEEDS_OWNER = "shepherd:needs-owner"
 SCENARIOS = Path(__file__).resolve().parents[2] / "scenarios"
 # GitHub allows 65,536 characters.
 MAX_LENGTH = 60_000
@@ -171,8 +174,22 @@ def find_template(facts):
     return Dashboard
 
 
+def refresh_label(repository, request):
+    """Label the thread as long as a question is open, so that a person finds it without opening it."""
+    questions, _ = read_notes(request)
+    is_needed = bool(questions) and not request.stop_reason
+    is_labeled = NEEDS_OWNER in {label["name"] for label in request.thread["labels"]}
+    labels = f"issues/{request.issue}/labels"
+    if is_needed and not is_labeled:
+        repository.send("POST", labels, {"labels": [NEEDS_OWNER]})
+    elif is_labeled and not is_needed:
+        repository.send("DELETE", f"{labels}/{quote(NEEDS_OWNER)}", {})
+
+
 def refresh_dashboard(repository, issue, cache):
     request = Request(repository, issue)
+    # Shepherd may ask before it starts the first Worker.
+    refresh_label(repository, request)
     if not request.runs:
         return
     facts = read_request(request, cache)

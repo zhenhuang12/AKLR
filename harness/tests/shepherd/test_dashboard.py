@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "automations/shephe
 
 from common.github import BOT, GitHubError
 from common.progress import facts, snapshots
-from common.progress.dashboard import MARKER, refresh_dashboard
+from common.progress.dashboard import MARKER, NEEDS_OWNER, refresh_dashboard
 from common.progress.facts import read_run
 from common.progress.snapshots import download_checkpoints, download_results
 from common.worker_run import worker_runs
@@ -22,6 +22,8 @@ class Repository:
 
     def __init__(self):
         self.comments = [comment(1, MARKER)]
+        self.labels = ["shepherd"]
+        self.state = "open"
         self.runs = []
         # The files of each artifact, by run and artifact name.
         self.artifacts = {}
@@ -52,10 +54,17 @@ class Repository:
         return self.comments
 
     def get(self, path):
-        return {"permission": "write"} if path.startswith("collaborators/") else {"state": "open"}
+        if path.startswith("collaborators/"):
+            return {"permission": "write"}
+        return {"state": self.state, "labels": [{"name": name} for name in self.labels]}
 
     def send(self, method, path, body):
-        if method == "POST":
+        if path == "issues/42/labels":
+            self.labels += body["labels"]
+        elif method == "DELETE":
+            assert path == "issues/42/labels/shepherd%3Aneeds-owner"
+            self.labels.remove(NEEDS_OWNER)
+        elif method == "POST":
             self.comments.append(comment(2, body["body"], BOT))
         else:
             assert path == "issues/comments/2"
@@ -260,6 +269,28 @@ def test_a_question_is_shown_until_a_person_answers():
     assert "[!IMPORTANT]" in body and "issuecomment-5" in body and "allow a setting" in body
     repository.comments.append({**comment(7, "/shepherd yes"), "created_at": "2026-12-01T02:00:00Z"})
     assert "Nothing for you to do" in repository.draw()
+
+
+def test_the_issue_is_labeled_while_a_question_is_open():
+    repository = Repository()
+    # Also before the first Worker, when there is no dashboard yet.
+    ask(repository, "Decision needed: which concurrency?")
+    for _ in range(2):
+        refresh_dashboard(repository, 42, repository.cache)
+        assert repository.labels == ["shepherd", NEEDS_OWNER]
+    repository.comments.append({**comment(7, "/shepherd 16"), "created_at": "2026-12-01T02:00:00Z"})
+    for _ in range(2):
+        refresh_dashboard(repository, 42, repository.cache)
+        assert repository.labels == ["shepherd"]
+
+
+def test_a_closed_request_needs_nobody():
+    repository = Repository()
+    ask(repository, "Decision needed: which concurrency?")
+    refresh_dashboard(repository, 42, repository.cache)
+    repository.state = "closed"
+    refresh_dashboard(repository, 42, repository.cache)
+    assert repository.labels == ["shepherd"]
 
 
 def test_information_is_nothing_to_do_and_hides_no_question():
