@@ -2,7 +2,7 @@
 
 from common.github import as_code, as_text
 from common.progress.dashboard import Dashboard, folded, link, section
-from scenarios.inference.decision import measurement, percent
+from scenarios.inference.decision import compound, measurement, percent
 from scenarios.inference.version import Candidate
 from scenarios.inference.workload_target import E2E_TARGET_ID
 
@@ -58,10 +58,14 @@ class InferenceDashboard(Dashboard):
         return "\n\n".join(filter(None, [super().counts(), self.measurements()]))
 
     def measurements(self):
-        """What the baseline and the version of the last round measured, in units."""
+        """What the baseline measured, in units, and the gain over it.
+
+        Rounds run on different machines, which differ more than versions do, so no later value stands beside it.
+        """
         if not self.baseline:
             return ""
-        first, last = self.baseline.details, self.rounds[-1].details
+        first = self.baseline.details
+        is_compared = self.measured[-1] is not self.baseline
         rows = []
         for metric, name in METRICS.items():
             row = {
@@ -69,10 +73,19 @@ class InferenceDashboard(Dashboard):
                 "Baseline": measurement(metric, first["baseline"][metric]),
                 "Noise": f"{first['noise'][metric]:.1%}",
             }
-            if self.rounds[-1] is not self.baseline:
-                row["Now"] = measurement(metric, last["metrics"].get(metric))
+            if is_compared:
+                row["Gain so far"] = percent(self.gain_of(metric))
             rows.append(row)
-        return section(f"Measured at concurrency {first['concurrency']}", rows)
+        table = section(f"Measured at concurrency {first['concurrency']}", rows)
+        note = "<sub>Each gain compares two versions on one machine. The baseline is in the units of its own.</sub>"
+        return f"{table}\n\n{note}" if is_compared else table
+
+    def gain_of(self, metric):
+        details = self.measured[-1].details
+        if metric == details["metric"]:
+            return details["total_gain"]
+        trials = [trial for step in self.rounds for trial in step.details["trials"]]
+        return compound(trial["gains"][metric] for trial in trials if trial["kept"] and trial["gains"])
 
     def label(self, target):
         return "⏳ awaiting end-to-end test" if self.is_waiting(target) else super().label(target)

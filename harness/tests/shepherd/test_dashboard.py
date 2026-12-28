@@ -390,7 +390,7 @@ def test_an_inference_request_shows_what_was_measured_in_units():
     artifacts = {"plan": plan("e2e"), "snapshot-0-1-final": result("e2e", **first)}
     repository.add_run(7, workflow="inference-campaign", conclusion="success", artifacts=artifacts)
     body = repository.draw()
-    assert "## Baseline measured: P90 TPOT 4.53 ms, to improve by 10.0%" in body and "| Now |" not in body
+    assert "## Baseline measured: P90 TPOT 4.53 ms, to improve by 10.0%" in body and "Gain so far" not in body
     assert "### Measured at concurrency 16" in body
     assert (
         "| Total throughput | 29,705 tok/s | 1.0% |" in body and "| **P90 TPOT** | 4.53 ms | 1.1% |" in body
@@ -398,12 +398,20 @@ def test_an_inference_request_shows_what_was_measured_in_units():
 
     repository.add_run(8, workflow="inference-campaign", artifacts={"plan": plan("e2e")})
     assert "waits for a machine or is being prepared" in repository.draw()
-    second = {**round_details(2, 0.05, 0.05), **measured, "metrics": {**values, "p90_tpot_ms": 4.3}}
+    # As in issue 193, the second machine was a fifth faster than the first, with the same version.
+    gains = {"total_token_throughput": 0.02, "p90_ttft_ms": 0.049, "p90_tpot_ms": 0.05}
+    trials = [
+        {"tested": ["a"], "kept": True, "gains": gains, "reason": "better"},
+        {"tested": ["b"], "kept": False, "gains": gains, "reason": "worse"},
+    ]
+    metrics = {**values, "p90_tpot_ms": 3.4}
+    second = {**round_details(2, 0.05, 0.05, trials), **measured, "metrics": metrics}
     repository.runs[-1].update(status="completed", conclusion="success")
     repository.artifacts[8]["snapshot-0-1-final"] = result("e2e", **second)
     body = repository.draw()
     assert "## P90 TPOT +5.0%, 5.0% short of the goal" in body
-    assert "| **P90 TPOT** | 4.53 ms | 1.1% | 4.30 ms |" in body
+    assert "| **P90 TPOT** | 4.53 ms | 1.1% | +5.0% |" in body and "3.40 ms" not in body
+    assert "| P90 TTFT | 1,287.93 ms | 0.1% | +4.9% |" in body
 
 
 def test_a_finished_kernel_waits_for_a_round_and_a_rejected_one_does_not():
