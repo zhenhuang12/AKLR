@@ -16,6 +16,8 @@ VERSION = Path("version")
 MEASURED = Path("measured/schemas")
 SETTINGS = Path("measured/settings.json")
 PATCH = Path("results/commit.patch")
+# What a round of Shepherd made of another request's changes, for this version.
+BRING_IN = PREPARED / "bring_in.patch"
 # What a request changes, and a delivery holds.
 PLUGINS = ("aklr/plugins/", "tests/plugins/")
 
@@ -158,6 +160,18 @@ def merge_settings(*settings):
         for section, values in sections.items():
             merged.setdefault(section, {}).update(values)
     return merged
+
+
+def commit_patch(patch, message):
+    """Commit the patch file on top of the commit that VERSION has, and leave VERSION as it is. Returns the commit."""
+    git = ["git", "-C", VERSION]
+    identity = ["-c", "user.name=AKLR shepherd", "-c", "user.email=shepherd@users.noreply.github.com"]
+    try:
+        subprocess.run([*git, "apply", "--index", patch.resolve()], check=True)
+        tree = run_git("-C", VERSION, "write-tree").strip()
+        return run_git("-C", VERSION, *identity, "commit-tree", tree, "-p", "HEAD", "-m", message).strip()
+    finally:
+        subprocess.run([*git, "reset", "-q", "--hard"], check=True)
 
 
 def save_patch(checkout, added=(".",), base="HEAD"):

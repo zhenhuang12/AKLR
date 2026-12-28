@@ -21,6 +21,8 @@ class InferenceTarget(WorkloadTarget):
     settings: list = field(default_factory=list)
     # Files or directories that the request changed, to set back to the baseline: a kernel that was kept, for example.
     remove: list = field(default_factory=list)
+    # What another request reached, to add to the version: {"branch": its branch, "run": Shepherd's round that left the patch}.
+    bring_in: dict | None = None
     # The id of the comment in which a person allowed them. None: the issue itself does.
     granted_by: int | None = None
     # Runs without a GPU, on kernels made up here: each one's gain by name, null for one that is not served.
@@ -40,10 +42,23 @@ class InferenceTarget(WorkloadTarget):
         is_list = isinstance(self.remove, list) and all(map(is_plugin_path, self.remove))
         self.check(is_list, "remove", "paths below aklr/plugins/ or tests/plugins/")
         self.check(self.mode == "round" or not self.remove, "remove", "empty except for a round")
+        self.check(
+            self.bring_in is None or is_source(self.bring_in),
+            "bring_in",
+            "a request's branch and a round's run",
+        )
+        self.check(self.mode == "round" or not self.bring_in, "bring_in", "empty except for a round")
         gains = self.simulate.values() if isinstance(self.simulate, dict) else [self.simulate]
         self.check(
             all(gain is None or is_fraction(gain) for gain in gains), "simulate", "gains by name, or null"
         )
+
+
+def is_source(bring_in):
+    if not isinstance(bring_in, dict) or bring_in.keys() != {"branch", "run"}:
+        return False
+    branch, run = bring_in["branch"], bring_in["run"]
+    return isinstance(branch, str) and branch.startswith("shepherd/inference-") and type(run) is int
 
 
 def is_setting(setting):

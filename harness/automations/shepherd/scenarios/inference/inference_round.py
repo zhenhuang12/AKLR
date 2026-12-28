@@ -2,13 +2,22 @@
 
 import json
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from common.reporter import ProgressReporter
 from common.result import Outcome, Result
 from common.scenario import describe_error
 from scenarios.inference.decision import METRICS, compare, compound, dashboard_columns, next_step, percent
-from scenarios.inference.version import Candidate, Version, save_patch
+from scenarios.inference.version import (
+    BRING_IN,
+    VERSION,
+    Candidate,
+    Version,
+    commit_patch,
+    run_git,
+    save_patch,
+)
 from scenarios.inference.workload_cli import (
     TRACES,
     NotMeasuredError,
@@ -41,13 +50,14 @@ class InferenceRound:
         # What the current version measured, and what the last comparison did.
         self.metrics = rounds[-1].get("metrics", {}) if rounds else {}
         self.measured = {}
-        self.has_tests = bool(rounds and (state["candidates"] or state["skipped"] or target.settings))
+        is_new = state["candidates"] or state["skipped"] or target.settings or target.bring_in
+        self.has_tests = bool(rounds and is_new)
         self.trials = []
         self.gain = 0.0
 
     def run(self):
         candidates = [Candidate(**candidate) for candidate in self.state["candidates"]]
-        baseline = {}
+        exported = {}
         is_first = self.noise is None
         for skipped in self.state["skipped"]:
             reason = (
@@ -55,15 +65,16 @@ class InferenceRound:
             )
             self._drop([Candidate(**skipped).name], reason)
         if is_first:
-            baseline = self._measure_baseline(candidates)
+            exported = self._measure_baseline(candidates)
         else:
             candidates = self.test_interfaces(candidates)
+            exported = self.bring_in()
             self.take_back()
             self._report(f"measuring {len(candidates)} kernels")
             self.test_kernels(candidates)
             self.test_settings()
             self._report("measured")
-        details = {**self._summarize(), **baseline}
+        details = {**self._summarize(), **exported}
         is_valid = details["improved"] is not None or not self.has_tests
         outcome = Outcome.SUCCESS if is_valid else Outcome.UNMET
         reason = next_step(details["total_gain"], self.target.goal, details["rounds_without_improvement"])
@@ -101,10 +112,10 @@ class InferenceRound:
         self._report("checking what AKLR serves and exporting the Points without a schema")
         try:
             schemas = self.workload.export_schemas(self.current, EXPORT_LANGUAGE)
-        except NotMeasuredError:
-            raise
         except Exception as error:
-            # Whatever else failed, the baseline can be measured.
+            # The baseline needs every measurement. Whatever else failed, the versions can be measured.
+            if self.noise is None and isinstance(error, NotMeasuredError):
+                raise
             print(f"No schemas were added: {describe_error(error)}", flush=True)
             return {"schemas": {}, "export_failure": describe_error(error)}
         self.current = self.current.with_schemas(schemas)
@@ -124,6 +135,25 @@ class InferenceRound:
         for kernel in lost:
             self._drop([kernel.name], "its interface was dropped")
         return [kernel for kernel in kernels if kernel not in lost]
+
+    def bring_in(self):
+        """Keep what another request reached unless it is worse here. Returns the schemas that its interfaces lack.
+
+        It is tested as a whole, before the new kernels, which may be for its interfaces.
+        """
+        if not self.target.bring_in:
+            return {}
+        names = [f"from {self.target.bring_in['branch']}"]
+        if self.current.commit != self.head.commit:
+            self._drop(names, "it was made for the version with the new interfaces, which were dropped")
+            return {}
+        self._report("measuring what another request reached")
+        commit = commit_patch(BRING_IN, names[0])
+        if not self._test(replace(self.current, commit=commit), names):
+            return {}
+        # The export reads the ops there.
+        run_git("-C", VERSION, "checkout", "--quiet", "--detach", commit)
+        return self._export_schemas()
 
     def take_back(self):
         """Set what the target removes back to the baseline, whatever it costs, and measure the difference."""

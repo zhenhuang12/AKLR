@@ -44,6 +44,9 @@ FIELDS = {"id": "e2e", "workload": "m/mi355x/sglang/8k1k", "concurrency": 48}
         {"settings": ["a"]},
         {"mode": "acceptance", "settings": [{"env": {"a": "1"}}]},
         {"granted_by": "ann"},
+        {"bring_in": {"branch": "main", "run": 5}},
+        {"bring_in": {"branch": "shepherd/inference-1", "run": "5"}},
+        {"mode": "acceptance", "bring_in": {"branch": "shepherd/inference-1", "run": 5}},
         {"simulate": {"a": "fast"}},
     ],
 )

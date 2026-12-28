@@ -722,6 +722,90 @@ def test_a_version_is_checked_out_again_after_its_directory_was_removed(request_
     assert Path("version/.git").exists()
 
 
+SOURCE = "shepherd/inference-1"
+OP = "aklr/plugins/other/contract.py"
+CORE = "aklr/core/contract/semantics.py"
+MEASUREMENT = f"measured/schemas/{KERNEL.format('9')}"
+
+
+@pytest.fixture
+def bring_in(request_, monkeypatch):
+    """Run a round with the files that Shepherd made of another request's, which has OP, CORE and MEASUREMENT."""
+
+    def commit(branch, start, files):
+        checkout = request_.directory / "source"
+        subprocess.run(["git", "clone", "-q", request_.origin, checkout], check=True)
+        git(checkout, "checkout", "-qb", branch, start)
+        for path, text in files.items():
+            (checkout / path).parent.mkdir(parents=True, exist_ok=True)
+            (checkout / path).write_text(text)
+        git(checkout, "add", ".")
+        git(checkout, "commit", "-qm", "files")
+        patch = git(checkout, "diff", "HEAD~", "HEAD") + "\n"
+        git(checkout, "push", "-q", "origin", branch)
+        shutil.rmtree(checkout)
+        return patch
+
+    commit(SOURCE, "main", {OP: "theirs\n", CORE: "core\n", MEASUREMENT: schema(1.3)})
+    request_.run(simulate={})
+
+    def run(**changes):
+        files = {OP: "resolved\n", CORE: "core\n", MEASUREMENT: schema(1.3), **changes}
+        patch = commit("trial", f"origin/{BRANCH}", files)
+        handoff = request_.directory / "handoff"
+        handoff.mkdir()
+        (handoff / "bring_in.patch").write_text(patch)
+        monkeypatch.setattr(prepare, "download_handoff", lambda issue, run: handoff)
+        return request_.run(bring_in={"branch": SOURCE, "run": 5}, simulate={})
+
+    return run
+
+
+def test_what_another_request_reached_is_measured_and_kept_with_the_schemas_it_lacks(request_, bring_in):
+    schemas = {"aklr/plugins/other/impls/flydsl/k/0.json": [{"m": 96}]}
+
+    def export_schemas(self, version, language):
+        assert Path("version", OP).read_text() == "resolved\n"
+        for path in schemas:
+            Path("version", path).parent.mkdir(parents=True)
+            Path("version", path).write_text("{}")
+        return schemas
+
+    request_.monkeypatch.setattr(inference_scenario.SimulatedWorkload, "export_schemas", export_schemas)
+    details = bring_in()
+    assert decided(details) == [([f"from {SOURCE}"], True)] and details["schemas"] == schemas
+    assert {OP, CORE, MEASUREMENT, *schemas} <= set(request_.files())
+    assert git(request_.origin, "show", f"{BRANCH}:{OP}") == "resolved"
+    # It is part of the version that the next round starts from.
+    assert decided(request_.run(simulate={"a": 0.05})) == [(["a"], True)]
+
+
+def test_what_another_request_reached_stays_when_its_export_fails(request_, bring_in):
+    def export_schemas(self, version, language):
+        raise NotMeasuredError(["other@1.0"])
+
+    request_.monkeypatch.setattr(inference_scenario.SimulatedWorkload, "export_schemas", export_schemas)
+    details = bring_in()
+    assert decided(details) == [([f"from {SOURCE}"], True)]
+    assert details["export_failure"] == "kernels without measurements: other@1.0" and OP in request_.files()
+
+
+def test_what_another_request_reached_is_dropped_when_it_is_worse(request_, bring_in):
+    interface_costs(request_, 0.05)
+    details = bring_in()
+    assert decided(details) == [([f"from {SOURCE}"], False)] and details["total_gain"] == 0
+    assert not {OP, CORE, MEASUREMENT} & set(request_.files())
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{CORE: "own\n"}, {MEASUREMENT: schema(9.0)}, {"measured/settings.json": "{}\n"}, {"x.py": "x\n"}],
+)
+def test_what_is_brought_in_differs_from_the_other_request_only_in_plugins(request_, bring_in, changes):
+    with pytest.raises(SystemExit, match="is not what"):
+        bring_in(**changes)
+
+
 @pytest.mark.parametrize(
     "path", ["aklr/core/runtime/x.py", ".github/workflows/x.yml", "tests/plugins/../../x"]
 )

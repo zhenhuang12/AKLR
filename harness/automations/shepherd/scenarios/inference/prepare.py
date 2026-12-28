@@ -13,17 +13,20 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from common.github import Repository, set_output
+from common.progress.evidence import HANDOFF, download_handoffs
 from common.progress.snapshots import download_results
 from common.scenario import PLAN_FILE
 from common.worker_run import worker_runs
 from scenarios.inference.simulation import create_candidates
 from scenarios.inference.version import (
+    BRING_IN,
     CANDIDATES,
     MEASURED,
     PLUGINS,
     PREPARED,
     VERSION,
     Candidate,
+    commit_patch,
     run_git,
     with_measurements,
 )
@@ -104,6 +107,54 @@ def check_removed(paths, commit, rounds):
             "--literal-pathspecs", "diff", "--name-only", original, commit, "--", *with_measurements([path])
         ):
             sys.exit(f"{path} did not change since the baseline, so there is nothing to take back")
+
+
+def download_handoff(issue, run):
+    """The directory with what the round of Shepherd left for the request's later runs."""
+    directory = PREPARED / "artifacts"
+    download_handoffs(Repository(os.environ["GITHUB_REPOSITORY"]), int(issue), directory)
+    return directory / str(run) / HANDOFF
+
+
+def prepare_bring_in(bring_in, issue, commit, rounds):
+    """Save the patch with what another request reached. Returns its files outside of the plugins, with their blobs.
+
+    An agent wrote the patch, so what decides on a kernel or changes AKLR itself has to be what the other request has.
+    """
+    if not rounds:
+        sys.exit("bring_in needs a baseline without it: run the first round before")
+    patch = download_handoff(issue, bring_in["run"]) / BRING_IN.name
+    if not patch.is_file():
+        sys.exit(f"Shepherd's round {bring_in['run']} left no {HANDOFF}/{BRING_IN.name}")
+    shutil.copy(patch, BRING_IN)
+    source = run_git("rev-parse", f"origin/{bring_in['branch']}").strip()
+    base = run_git("merge-base", commit, source).strip()
+    changed = commit_patch(BRING_IN, "bring in")
+    others = {}
+    for path in run_git("diff", "--name-only", "--no-renames", commit, changed).splitlines():
+        if path.startswith(PLUGINS):
+            continue
+        if Path(path).is_relative_to(MEASURED):
+            is_same = read_blob(changed, path) == read_blob(source, path)
+        else:
+            others[path] = read_blob(changed, path)
+            is_same = path.startswith(("aklr/", "tests/")) and (
+                changed_lines(commit, changed, path) == changed_lines(base, source, path)
+            )
+        if not is_same:
+            sys.exit(f"{path} is not what {bring_in['branch']} has: only plugins and their tests may differ")
+    return others
+
+
+def read_blob(commit, path):
+    """The id of the file's content in the commit, or an empty text without the file."""
+    entry = run_git("ls-tree", commit, "--", path).split()
+    return entry[2] if entry else ""
+
+
+def changed_lines(old, new, path):
+    diff = run_git("diff", "--unified=0", "--no-renames", old, new, "--", path)
+    return [line for line in diff.splitlines() if line.startswith(("+", "-"))]
 
 
 def prepare_delivery(branch, commit, runs):
@@ -253,6 +304,8 @@ def main():
         state["candidates"], state["skipped"] = (
             [vars(kernel) for kernel in kernels] for kernels in (candidates, skipped)
         )
+    if target.get("bring_in"):
+        state["brought_in"] = prepare_bring_in(target["bring_in"], plan.get("issue"), commit, rounds)
     if is_delivery:
         state |= prepare_delivery(work_branch, commit, runs)
     (PREPARED / "state.json").write_text(json.dumps(state, indent=2))

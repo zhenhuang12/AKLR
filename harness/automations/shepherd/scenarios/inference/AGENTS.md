@@ -95,6 +95,7 @@ end-to-end throughput by 3.6%. A local speedup is only a clue. The end-to-end re
 
 - The accumulated version is on `shepherd/inference-<issue>`, one commit for each round, and only programs commit to it.
 - During the loop it does not follow `main`, so that nobody else's changes count as gain.
+- What another request reached comes in only when a person asked for it. Shepherd resolves the conflicts, and a round measures the result before a program commits it.
 - A change that was kept and later proved harmful can be removed, but an end-to-end test has to confirm the difference.
 - Diagnostic code and switches for capturing must not enter the accumulated version.
 

@@ -71,7 +71,8 @@ Ask with `add_comment` when something is missing or unclear, and do not dispatch
 - `remove`: what the request changed and should give up again, as paths of files or directories: a kernel that an earlier
   round kept, for example. They go back to the baseline with their measurements, whatever that costs, and the round
   measures the difference before it tests new kernels and settings. Only for a round.
-- `granted_by`: the id of the comment that allows them. Omit it when the issue itself does. The plan is refused unless a
+- `bring_in`: what another request reached, as "What another request reached" says. Only for a round.
+- `granted_by`: the id of the comment that allows the `settings`. Omit it when the issue itself does. The plan is refused unless a
   person with write permission wrote the name and the value of every setting there.
 - `simulate`: only when the request asks for a simulation. See the end.
 
@@ -79,6 +80,35 @@ The workload and the concurrency stay those of the first round, because gains ov
 request for another load needs an issue of its own.
 
 A round takes the kernels of every ended kernel run of the request that no round has tested. Do not name them.
+
+## What another request reached
+
+A person may want this request to build on what an earlier one reached. When they said so, bring it in yourself: no person has to
+merge anything. When it would help and nobody spoke of it, ask, because it counts as gain of this request.
+
+1. In a worktree of the newest commit of `shepherd/inference-<issue>`, apply what the other request's branch changed since its
+   merge base with that commit, for example with `git apply --3way`. Take these directories only: `aklr/`, `tests/plugins/`,
+   `tests/core/` and `measured/schemas/`. The settings of the other request were allowed for that one alone, and its automation
+   is older.
+2. Resolve the conflicts with both sides kept. Look also for those that git does not show: two plugins that route the same function
+   of the engine, or a test that counts what both sides added. Interfaces, kernels and tests may differ from the other branch where
+   that needs it. Files outside of `aklr/plugins/` and `tests/plugins/` may not: the measurements have to be the
+   same, and a change to the rest of AKLR has to have the same lines.
+3. Install what `add-aklr-plugin.md` installs, run `aklr export check`, the hook tests of the engine and the tests that the change
+   has, and correct what fails.
+4. Save the change as a patch with `git add -A` and `git diff --cached --binary --no-renames` to `handoff/bring_in.patch`, and
+   upload it. Check it with `git apply --check --index` in a fresh worktree of the same commit.
+5. Dispatch the round in the same answer, with `depends-on`, and `bring_in` as `{"branch": "<the other branch>", "run": <the run of
+   this round of yours>}`. It needs no new kernel, and kernel runs may go on beside it. Name in `reason` what comes in.
+
+The round measures it as a whole against the present version and keeps it unless it is worse. When it keeps it, `schemas` in its
+results has the Points that the workload calls and no file has, as after the first round, and the traces are new: diagnose
+again, and dispatch what is still open. Kernel runs for a hotspot that it covers already may have become needless. When it drops it, find out by the traces
+or an experiment what costs the time, and bring in the rest without that. A patch rests on the commit it was made for: when a plugin
+run committed meanwhile, make it again.
+
+A delivery cannot hold files outside of the plugins. When some came in, tell the user with `add_comment` that a person has
+to bring them into `main` first, and which.
 
 ## The experiment Worker
 

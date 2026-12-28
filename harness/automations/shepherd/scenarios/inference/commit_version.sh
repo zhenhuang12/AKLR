@@ -19,10 +19,14 @@ git worktree add --quiet --detach "$checkout" "$version"
 commit=$(git log -1 --format=%H --grep="^$mark\$" "$version..$tip")
 if [[ -z $commit && -s results/commit.patch ]]; then
   git -C "$checkout" apply --index "$PWD/results/commit.patch"
-  if git -C "$checkout" diff --cached --name-only --no-renames | grep -vE '^(aklr/plugins|tests/plugins|measured)/' >&2; then
-    echo "The change leaves the plugins, their tests and the measurements" >&2
-    exit 1
-  fi
+  git -C "$checkout" diff --cached --name-only --no-renames > "$checkout.changed"
+  while read -r path; do
+    # The plan job checked those that another request brings in.
+    checked=$(jq -r --arg path "$path" '.brought_in[$path] // "none"' prepared/state.json)
+    [[ $path =~ ^(aklr/plugins|tests/plugins|measured)/ ||
+      $(git -C "$checkout" rev-parse --quiet --verify ":$path") == "$checked" ]] ||
+      { echo "The change leaves the plugins, their tests and the measurements: $path" >&2; exit 1; }
+  done < "$checkout.changed"
   git -C "$checkout" commit --quiet -m "$(jq -er .details.summary "$result")" -m "$mark"
 fi
 commit=${commit:-$(git -C "$checkout" rev-parse HEAD)}
