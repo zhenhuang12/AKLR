@@ -218,7 +218,8 @@ measured the wrong thing.
    its interface has ended, and again when its kernel run was `interrupted` or a `failure`: go on with that one as the kernel playbook says. In every round each open one is either in a dispatch or in `handoff/deferred_hotspots.json`, an object of
    its id and the reason: `{"allreduce-decode": "follows allreduce-prefill, which changes the same op"}`. That
    holds also for one that is not worth the work, and for a round without a new diagnosis. Write it anew each time, because what a
-   hotspot waited for may have ended. Check it before you end the round, with the `targets` of each dispatch:
+   hotspot waited for may have ended. Only a round that dispatches nothing while runs still work may leave it out: the reasons
+   of the round before stand. Check it before you end every round, also one that only waits, with the `targets` of each dispatch:
 
    ```bash
    python3 harness/automations/shepherd/scenarios/inference/hotspot_status.py check \
