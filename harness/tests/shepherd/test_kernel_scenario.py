@@ -182,6 +182,7 @@ def test_plan_refuses_fewer_gpus_than_the_contract_of_a_kernel_names(monkeypatch
         {"points": []},
         {"points": [1]},
         {"points": [{"m": 1}, {"m": 1}]},
+        {"findings": ["a"]},
         {"served": [{"m": 1}]},
         {"served": [{"axes": {"m": 1}, "microseconds": 0}]},
         {"ranks": 0},

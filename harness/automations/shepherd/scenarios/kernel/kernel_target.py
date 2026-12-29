@@ -71,6 +71,8 @@ class KernelTarget(Target):
     served: list | None = None
     # The id of the hotspot that the kernel is for, in an inference request.
     hotspot: str = ""
+    # What the diagnosis of the workload found about these calls, for the optimization loop.
+    findings: str = ""
     # Ends the target this way on a test worker, without a schema, an agent or a kernel.
     simulate: str | None = None
 
@@ -92,6 +94,7 @@ class KernelTarget(Target):
             "a path in the repository, or null",
         )
         self.check(isinstance(self.hotspot, str), "hotspot", "the id of a hotspot")
+        self.check(isinstance(self.findings, str), "findings", "a text")
         self.check(self.points is None or is_list_of_points(self.points), "points", "distinct axes, or null")
         self.check(
             self.served is None or is_list_of_times(self.served),

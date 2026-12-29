@@ -212,7 +212,8 @@ measured the wrong thing.
    target for each regime, each in a run of its own. The hotspot with the largest `max_gain` may have several runs, in
    different backends.
 
-   Give every `kernel_campaign` the `workload` too, and each of its targets the `hotspot` that it is for, by its id.
+   Give every `kernel_campaign` the `workload` too, and each of its targets the `hotspot` that it is for, by its id, and
+   `findings`: what the hotspot's `why` and the traces say about these calls. Without it the loop searches for what you know.
 
    **Leave no hotspot behind.** A hotspot is open until a kernel run works on it, again when the run that only added
    its interface has ended, and again when its kernel run was `interrupted` or a `failure`: go on with that one as the kernel playbook says. In every round each open one is either in a dispatch or in `handoff/deferred_hotspots.json`, an object of

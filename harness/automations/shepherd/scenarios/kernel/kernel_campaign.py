@@ -54,6 +54,13 @@ A call that `stress:` says differs from the call alone is a race: often a wait t
 polls other workgroups, or scratch memory that two calls share. Find it by changing one wait or one option at a time.
 harness/skills/kernel-optimization-book/gemm/datapath.md § 4 and gemm/wait_free_fold.md have those that kernels here had.
 """
+FINDINGS = """
+## What is known about these calls
+
+From the diagnosis of the workload that the kernel is for. It is a lead: what you measure here decides.
+
+{findings}
+"""
 BEFORE_THE_LOOP = "An optimization loop makes it fast afterwards."
 AFTER_THE_LOOP = "It is already optimized, and nothing makes it faster afterwards: keep it as fast as it is."
 AGENT_OPTIONS = ("--model", MODEL, "--agent-timeout-sec", 2700)
@@ -89,6 +96,8 @@ class KernelCampaign:
         self.checker = Sandbox(WORK_DIRECTORY / target.id / "checker", gpus)
         self.task = self.agent.directory / "run"
         self.workspace = self.task / "workspace"
+        # What every round of the loop is told. Outside the workspace, which the loop sets back to the last kept kernel.
+        self.brief = self.task / "brief.md"
         self.experiments = self.workspace / "forge_experiments"
 
     def run(self):
@@ -293,6 +302,10 @@ class KernelCampaign:
         # No --gpu: it would replace the devices this target was given.
         options = ["--max-hours", round(hours, 2), "--model", MODEL, "--lanes", 1]
         options += ["--no-experience-kb", "--no-kb-warmstart", "--no-pr-kb"]
+        self._write_brief()
+        if not is_started:
+            # A resumed loop reads the same file again.
+            options += ["--program-md-file", self.brief]
         # Left by an earlier loop: its request to stop and why it ended.
         self.agent.run(["rm", "-f", self.workspace / ".stop", self.experiments / "run_state.json"])
         started = time.time()
@@ -315,6 +328,13 @@ class KernelCampaign:
             finally:
                 process.kill()
                 process.wait()
+
+    def _write_brief(self):
+        """forge_task's description of the task, with the findings, which a later run may bring."""
+        brief = self.agent.read(self.workspace / "program.md")
+        if self.target.findings:
+            brief += FINDINGS.format(findings=self.target.findings)
+        self.agent.write(self.brief, brief)
 
     def _rounds(self, kept=False):
         lines = self.agent.read(self.experiments / "kernelforge/rounds.jsonl").splitlines()

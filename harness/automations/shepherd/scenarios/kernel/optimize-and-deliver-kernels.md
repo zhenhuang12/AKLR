@@ -54,6 +54,9 @@ Escalate conflicting tradeoffs and changes to the authorized scope.
   target costs about $10 to $17 of model use. For `measure` it limits the validation in each run, which uses no model.
 - `speedup`: the factor of Reach, or omitted for Maximize.
 - `hotspot`: in an inference request, the id of the hotspot that the kernel is for. Omit it otherwise.
+- `findings`: in an inference request, what the diagnosis and earlier runs found about these calls, as a text: what takes the
+  time, with the numbers, and what was tried. The optimization loop reads nothing else of the request, not `reason` either. Give facts
+  and leads, and leave the method to it. It may change when you continue the target.
 - `served`: in an inference request, what the calls take today in the trace, whatever serves them:
   `[{"axes": {"m": 1}, "microseconds": 345}]`, the axes as in `points`. The dashboard compares the new kernel with it. Leave out
   a Point that the trace does not show.

@@ -30,18 +30,21 @@ if "prepare" in arguments:
     (fake / "prepared").write_text(str(schema) + "\n" + schema.read_text())
     (run / "workspace/forge_experiments/kernelforge").mkdir(parents=True)
     (run / "workspace/kernel.py").write_text("best")
+    (run / "workspace/program.md").write_text("the task")
     if "--starting-kernel" in arguments:
         shutil.copytree(arguments[arguments.index("--starting-kernel") + 1], run / "workspace", dirs_exist_ok=True)
     identity = ["-c", "user.name=a", "-c", "user.email=a@b"]
     for command in (["init", "-q"], ["add", "."], ["commit", "-qm", "best"]):
         subprocess.run(["git", "-C", run / "workspace", *identity, *command], check=True)
     for name in ("forge_loop.sh", "forge_loop_resume.sh"):
-        (run / name).write_text('#!/bin/sh\nexec python loop ' + name + ' ' + str(run / "workspace") + '\n')
+        (run / name).write_text('#!/bin/sh\nexec python loop ' + name + ' ' + str(run / "workspace") + ' "$@"\n')
         (run / name).chmod(0o755)
     if (fake / "refuses_start").exists():
         sys.exit("AKLR does not pass the starting kernel on every workload")
 elif arguments[0] == "loop":
     workspace = Path(arguments[2])
+    if "--program-md-file" in arguments:
+        (fake / "brief").write_text(arguments[arguments.index("--program-md-file") + 1])
     experiments = workspace / "forge_experiments"
     (experiments / "run.json").write_text("{{}}")
     sessions = json.loads((fake / "sessions").read_text())
@@ -155,7 +158,7 @@ def campaign(monkeypatch, tmp_path):
         path=None,
         published=KERNEL,
         is_measured=True,
-        findings=(),
+        rejections=(),
         **fields,
     ):
         (fake / "is_measured").unlink(missing_ok=True)
@@ -167,7 +170,7 @@ def campaign(monkeypatch, tmp_path):
         (fake / "path").write_text(path or "aklr/plugins/aiter/gemm/impls/flydsl/gemm/1b.json")
         (fake / "published").write_text(published)
         (fake / "commands").write_text("")
-        (fake / "findings").write_text(json.dumps(findings))
+        (fake / "findings").write_text(json.dumps(rejections))
         target = KernelTarget(**{"id": "a", "schema": str(schema.relative_to(tmp_path / "repo")), **fields})
         return KernelCampaign(target, [0], "http://127.0.0.1:1")
 
@@ -516,12 +519,12 @@ def finding(code, path=None):
 def test_a_platform_fault_is_a_failure_of_the_target(campaign):
     session = {"rounds": [1.3], "ends": "directions_exhausted"}
     with pytest.raises(CampaignError, match="about platform_fault"):
-        campaign(session, findings=[finding("platform_fault")]).run()
+        campaign(session, rejections=[finding("platform_fault")]).run()
 
 
 def test_a_rejection_names_its_reason(campaign):
     session = {"rounds": [1.3], "ends": "directions_exhausted"}
-    result = campaign(session, findings=[finding("no_qualifying_workload")]).run()
+    result = campaign(session, rejections=[finding("no_qualifying_workload")]).run()
     assert result.outcome == "unmet"
     assert "rejected the kernel: no_qualifying_workload: about" in result.reason
 
@@ -531,7 +534,7 @@ def measure(campaign, tmp_path, **options):
     for file in files:
         (tmp_path / "repo" / file).write_text(json.dumps(without_measurements(SERVED)))
     findings = [finding(code, files[1]) for code in options.pop("rejected_for", [])]
-    campaign(findings=findings, **options)
+    campaign(rejections=findings, **options)
     return files, measure_kernels(KernelTarget(id="m", measure=files), [0])
 
 
@@ -565,3 +568,23 @@ def test_the_agent_sees_no_private_variable(campaign, monkeypatch):
     validator = started.validator.sandbox
     assert "secret" not in started.agent.env.values() and "secret" not in validator.env.values()
     assert not [name for name in validator.env if name.startswith("ANTHROPIC")]
+
+
+def test_the_loop_is_told_what_the_diagnosis_found(campaign, tmp_path):
+    started = campaign({"rounds": [1.2], "ends": "directions_exhausted"}, findings="a zero-fill takes 4.3 us")
+    started.run()
+    brief = Path((tmp_path / "bin/brief").read_text())
+    text = brief.read_text()
+    assert text.startswith("the task") and "a zero-fill takes 4.3 us" in text
+    # The loop resets its workspace, and refuses changes there.
+    assert started.workspace not in brief.parents
+
+
+def test_a_resumed_loop_is_told_the_findings_once(campaign, tmp_path):
+    started = campaign(
+        {"rounds": [1.2], "ends": "crashed"}, {"rounds": [], "ends": "directions_exhausted"}, findings="new"
+    )
+    started.run()
+    assert (
+        Path((tmp_path / "bin/brief").read_text()).read_text().count("What is known about these calls") == 1
+    )
