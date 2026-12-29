@@ -17,7 +17,8 @@ FINAL_OUTCOMES = [outcome.value for outcome in Outcome if outcome.is_final]
 # The headings of common/comment.md, by which a comment of Shepherd is recognized.
 QUESTION = "Decision needed"
 ENDING = "Request finished"
-NOTE_HEADING = re.compile(rf"^#+ ({QUESTION}|{ENDING}): (.+)$", re.MULTILINE)
+# Shepherd also writes it as a line in bold, which must not leave a question unseen.
+NOTE_HEADING = re.compile(rf"^(?:#+ |\*\*)({QUESTION}|{ENDING}): (.+?)(?:\*\*)?$", re.MULTILINE)
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -271,6 +271,12 @@ def test_a_question_is_shown_until_a_person_answers():
     assert "Nothing for you to do" in repository.draw()
 
 
+def test_a_question_in_bold_is_found_like_a_heading():
+    found = facts.NOTE_HEADING.search("**Decision needed: continue with `a`?**\n\nIt failed.")
+    assert found.groups() == ("Decision needed", "continue with `a`?")
+    assert not facts.NOTE_HEADING.search("It says **Decision needed: a** in a sentence.")
+
+
 def test_the_issue_is_labeled_while_a_question_is_open():
     repository = Repository()
     # Also before the first Worker, when there is no dashboard yet.
