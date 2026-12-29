@@ -11,7 +11,7 @@ import re
 import shlex
 import time
 from dataclasses import asdict
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from common.reporter import ProgressReporter
 from common.result import RESULTS_DIRECTORY, Outcome, Result
@@ -31,6 +31,8 @@ LOOP_GRACE_HOURS = 1
 REPAIR_HOURS = 3
 # The development workspaces stop a machine after 6 hours. The loop ends before that, and a later run continues it.
 LOOP_HOURS_PER_RUN = 5
+# Where /tmp of the machines led when the saved states did not record the path of their files yet.
+UNRECORDED_ROOT = Path("/shared-data/aklr-job")
 # What forge_task says of a kernel that is wrong on a Point, and its driver of one that is wrong under stress.
 WRONG_ON_A_POINT = "does not pass the starting kernel"
 WRONG_UNDER_STRESS = "stress: FAIL"
@@ -94,6 +96,8 @@ class KernelCampaign:
         }
         self.agent = Sandbox(WORK_DIRECTORY / target.id / "agent", {**gpus, **model})
         self.checker = Sandbox(WORK_DIRECTORY / target.id / "checker", gpus)
+        # The path of the agent's directory in the files of the task: forge_task writes it without links.
+        self.path_in_files = self.agent.directory.resolve()
         self.task = self.agent.directory / "run"
         self.workspace = self.task / "workspace"
         # What every round of the loop is told. Outside the workspace, which the loop sets back to the last kept kernel.
@@ -108,7 +112,7 @@ class KernelCampaign:
         # The time limit counts over all runs of the target. A person who grants more raises `hours`.
         hours_used = state["hours_used"] if state else 0.0
         if can_resume:
-            self._restore(archive)
+            self._restore(state, archive)
         elif self.target.hours - hours_used < MIN_LOOP_HOURS:
             return self._result(
                 Outcome.UNMET, "the time limit was reached before the changed target could start"
@@ -473,16 +477,23 @@ class KernelCampaign:
             "target": asdict(self.target),
             "hours_used": hours_used,
             "ending": ending,
+            "directory": str(self.path_in_files),
         }
         self.progress.save_checkpoint(self.target.id, state, unfinished)
 
-    def _restore(self, archive):
+    def _restore(self, state, archive):
         # As root, tar gives the files their saved owner, which the sandbox may not have.
         extract = ["tar", "--no-same-owner", "-xzf", "-", "-C", self.agent.directory]
         with open(archive, "rb") as file:
             process = self.agent.start(extract, stdin=file)
             if process.wait():
                 raise CampaignError("the saved state could not be restored")
+        unrecorded = UNRECORDED_ROOT / self.agent.directory.relative_to("/")
+        self.path_in_files = Path(state.get("directory", unrecorded))
+        if self.path_in_files.resolve() != self.agent.directory.resolve():
+            # The machine that saved the state had the directory elsewhere.
+            self.path_in_files.parent.mkdir(parents=True, exist_ok=True)
+            self.path_in_files.symlink_to(self.agent.directory)
 
 
 def stress_command(task):

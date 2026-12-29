@@ -313,6 +313,30 @@ def test_a_later_run_resumes_the_saved_state_unless_the_schema_changed(campaign,
     assert "loop forge_loop.sh" in campaign.commands()
 
 
+@pytest.mark.parametrize("is_recorded", [True, False])
+def test_a_loop_is_resumed_where_the_work_has_another_path(campaign, monkeypatch, tmp_path, is_recorded):
+    monkeypatch.setattr(kernel_campaign, "UNRECORDED_ROOT", tmp_path / "volume")
+    volume = tmp_path / "volume" / (tmp_path / "work").relative_to("/")
+    volume.mkdir(parents=True)
+    # The first machine keeps the work in a volume, and its files name the path there.
+    (tmp_path / "work").symlink_to(volume)
+    campaign({"rounds": [1.3], "ends": "budget_exhausted"}).run()
+    state = tmp_path / "results/checkpoints/a.json"
+    saved = json.loads(state.read_text())
+    assert saved["directory"] == str(volume / "a/agent")
+    if not is_recorded:
+        del saved["directory"]
+        state.write_text(json.dumps(saved))
+    (tmp_path / "work").unlink()
+    shutil.rmtree(tmp_path / "volume")
+
+    session = {"rounds": [1.4], "ends": "directions_exhausted"}
+    assert campaign(session, hours=20).run().outcome == "success"
+    assert "loop forge_loop_resume.sh" in campaign.commands()
+    # The files still name the first path, also for the run after this one.
+    assert json.loads(state.read_text())["directory"] == str(volume / "a/agent")
+
+
 def test_a_campaign_saved_before_schemas_could_have_a_kernel_is_still_resumed(campaign):
     task = {"name": "gemm", "workloads": WORKLOADS, "kernel": {"sources": []}}
     saved = b"\0".join([json.dumps(task).encode(), b"{}", b"flydsl", b""])
