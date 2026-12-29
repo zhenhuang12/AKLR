@@ -27,7 +27,7 @@ SOURCES = ("harness/automations", "harness/scripts", ".github/workflows", "aklr"
 UNSUPPORTED = (
     r"^ +deployment: false\n",
     r"^ +queue: max\n",
-    r"^    container:\n      image: .*\n",
+    r"^    container:\n(?:      .*\n)+",
     r"^    container: .*\n",
 )
 # In the copy of the scripts: what a GPU, a model or an image is needed for.
