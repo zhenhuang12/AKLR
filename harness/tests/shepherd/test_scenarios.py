@@ -90,6 +90,12 @@ def test_a_step_in_a_container_needs_neither_bash_nor_a_local_action(name):
             assert not step.get("uses", "").startswith("./"), step
 
 
+def test_a_kernel_run_stays_off_the_machines_of_the_ci():
+    """Two runs of issue 193 took both resident nodes. prepare.py says the same for the other Workers."""
+    container = yaml.safe_load(source("kernel-campaign.yml"))["jobs"]["worker"]["container"]
+    assert container["env"] == {"AKLR_GPU_WORKSPACE": "dev"}
+
+
 def test_shepherd_is_started_by_the_app():
     """GitHub sends no event for the end of a run that a workflow's own token started: three failed rounds of issue 193
     were never repeated."""

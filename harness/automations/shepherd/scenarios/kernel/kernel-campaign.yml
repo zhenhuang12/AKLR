@@ -97,6 +97,9 @@ jobs:
     runs-on: ${{ matrix.targets[0].ranks == 1 && vars.SHEPHERD_SINGLE_GPU_RUNNER || 'aklr-gpu-mi355x' }}
     container:
       image: ${{ needs.plan.outputs.image }}
+      env:
+        # Never the runner's dedicated workspace, where the CI of AKLR queues.
+        AKLR_GPU_WORKSPACE: dev
     # The loop takes up to 12 hours; its preparation, the review, the validation and a cold image take the rest.
     timeout-minutes: 1420
     environment:
