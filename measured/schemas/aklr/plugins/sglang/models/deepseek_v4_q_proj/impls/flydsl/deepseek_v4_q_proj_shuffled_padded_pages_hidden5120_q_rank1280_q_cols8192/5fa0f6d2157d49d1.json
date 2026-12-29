@@ -1,0 +1,329 @@
+{
+  "schema_version": 5,
+  "name": "deepseek_v4_q_proj_shuffled_padded_pages_hidden5120_q_rank1280_q_cols8192",
+  "contract_id": "deepseek_v4_q_proj@1.0",
+  "description": "With dequant(v, s) an fp8 e4m3 value times its ue8m0 scale 2**(byte - 127) (one per 1 x 32 of an activation, per 32 x 32 block of a weight): qkv = bf16(dequant(x) @ dequant(wqkv_a).T); the query half qkv[:, :q_rank] RMS-normalized in f32 (eps q_norm_eps) times q_norm_weight, rounded to bf16, then each 32 consecutive columns quantized to fp8 e4m3 by the smallest power of two >= their amax / 448 (amax floored at 1e-10, exponent clamped to [1, 254], values clamped to +-448): q_lora the codes, q_lora_scale the exponent bytes. q = bf16(dequant(q_lora) @ dequant(wq_b).T) as n_heads heads of 512, the last 64 of each head turned GPT-J style (pair 2i, 2i + 1 by (cos, sin) = (freqs[position, 2i], freqs[position, 2i + 1]), in f32) and rounded to bf16. The kv half qkv[:, q_rank:] (512 wide) RMS-normalized in f32 (eps kv_norm_eps) times kv_norm_weight, its last 64 turned the same way, is written at slot swa_loc[t] of swa_cache as a V4 record: the 448 nope values E4M3 at a 64-block's E8M0 scale ceil(log2(max(amax, 1e-4) / 448)), the 64 rope values bf16. A row with a negative slot writes nothing; its query is turned all the same.",
+  "op_type": "deepseek_v4_q_proj",
+  "axes": {
+    "n_tokens": {
+      "type": "var",
+      "description": "Rows in this call."
+    },
+    "hidden": {
+      "type": "const",
+      "value": 5120,
+      "description": "The reduction of wqkv_a: the model's hidden size."
+    },
+    "q_rank": {
+      "type": "const",
+      "value": 1280,
+      "description": "The query's LoRA rank: wqkv_a's query rows and wq_b's reduction."
+    },
+    "q_cols": {
+      "type": "const",
+      "value": 8192,
+      "description": "wq_b's rows: the query heads on this rank, 512 wide each."
+    },
+    "n_positions": {
+      "type": "var",
+      "description": "Rows of the rotary table."
+    },
+    "n_swa_pages": {
+      "type": "var",
+      "description": "Pages of the SWA cache."
+    },
+    "swa_page": {
+      "type": "var",
+      "description": "Records a SWA page."
+    },
+    "qkv_rows": {
+      "type": "const",
+      "value": 1792,
+      "description": "wqkv_a's rows: the query's, then the kv's 512."
+    },
+    "qkv_blocks": {
+      "type": "const",
+      "value": 56,
+      "description": "Rows of wqkv_a's scales: one per 32 weight rows."
+    },
+    "hidden_blocks": {
+      "type": "const",
+      "value": 160,
+      "description": "Scales per row of x and of wqkv_a: one per 32 columns."
+    },
+    "q_rank_blocks": {
+      "type": "const",
+      "value": 40,
+      "description": "Scales per row of q_lora and of wq_b: one per 32 columns."
+    },
+    "n_heads": {
+      "type": "const",
+      "value": 16,
+      "description": "Query heads on this rank."
+    },
+    "q_col_blocks": {
+      "type": "const",
+      "value": 256,
+      "description": "Rows of wq_b's scales: one per 32 weight rows."
+    }
+  },
+  "attrs": {},
+  "inputs": {
+    "x": {
+      "shape": [
+        "n_tokens",
+        "hidden"
+      ],
+      "dtype": "float8_e4m3fn",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "The attention input's MXFP8 codes, which the input norm wrote (sglang's x_quant.q)."
+    },
+    "x_scale": {
+      "shape": [
+        "n_tokens",
+        "hidden_blocks"
+      ],
+      "dtype": "float8_e8m0",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -8,
+        "log2_hi": 8
+      },
+      "description": "x's scale per 1 x 32 (sglang's x_quant.scale)."
+    },
+    "wqkv_a": {
+      "shape": [
+        "qkv_rows",
+        "hidden"
+      ],
+      "dtype": "float8_e4m3fn",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "wqkv_a's weight, [qkv_rows, hidden] fp8 e4m3: in aiter's (16, 16) shuffle or row-major."
+    },
+    "wqkv_a_scale": {
+      "shape": [
+        "qkv_blocks",
+        "hidden_blocks"
+      ],
+      "dtype": "float8_e8m0",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -8,
+        "log2_hi": 8
+      },
+      "description": "wqkv_a's scale per 32 x 32 block, compact row-major: one row per 32 weight rows (sglang's weight_scale_mx_e8m0)."
+    },
+    "q_norm_weight": {
+      "shape": [
+        "q_rank"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "q_norm's weight."
+    },
+    "wq_b": {
+      "shape": [
+        "q_cols",
+        "q_rank"
+      ],
+      "dtype": "float8_e4m3fn",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "wq_b's weight, [q_cols, q_rank] fp8 e4m3: in aiter's (16, 16) shuffle or row-major."
+    },
+    "wq_b_scale": {
+      "shape": [
+        "q_col_blocks",
+        "q_rank_blocks"
+      ],
+      "dtype": "float8_e8m0",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -8,
+        "log2_hi": 8
+      },
+      "description": "wq_b's scale per 32 x 32 block, compact row-major: one row per 32 weight rows (sglang's weight_scale_mx_e8m0)."
+    },
+    "kv_norm_weight": {
+      "shape": [512],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "kv_norm's weight."
+    },
+    "freqs": {
+      "shape": [
+        "n_positions",
+        64
+      ],
+      "dtype": "float32",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Per position, the 32 rotary (cos, sin) pairs (sglang's freqs_cis as real pairs)."
+    },
+    "positions": {
+      "shape": [
+        "n_tokens"
+      ],
+      "dtype": "int64",
+      "distribution": {
+        "kind": "int_range",
+        "lo": 0,
+        "hi": "n_positions - 1",
+        "distinct": false
+      },
+      "description": "Each row's position."
+    },
+    "swa_loc": {
+      "shape": [
+        "n_tokens"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "int_range",
+        "lo": 0,
+        "hi": "n_swa_pages * swa_page - 1",
+        "distinct": true
+      },
+      "description": "Each row's slot in the SWA cache, page swa_loc // swa_page; negative: no write."
+    },
+    "swa_cache": {
+      "shape": [
+        "n_swa_pages",
+        "swa_page",
+        1,
+        584
+      ],
+      "dtype": "uint8",
+      "distribution": {
+        "kind": "deepseekv4_fp8_kv_cache"
+      },
+      "description": "The layer's SWA cache, a page's bytes its records' data (576 B: 448 E4M3 nope values and 64 bf16 rope values) then each record's 8 B (7 E8M0 codes, a code a 64-value block of the nope values, and a pad byte)."
+    },
+    "q_norm_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "q_norm's epsilon."
+    },
+    "kv_norm_eps": {
+      "shape": null,
+      "dtype": "float32",
+      "description": "kv_norm's epsilon (the attention's eps)."
+    }
+  },
+  "outputs": {
+    "q": {
+      "shape": [
+        "n_tokens",
+        "n_heads",
+        512
+      ],
+      "dtype": "bfloat16",
+      "description": "The query heads, their last 64 dims turned, bf16."
+    },
+    "q_lora": {
+      "shape": [
+        "n_tokens",
+        "q_rank"
+      ],
+      "dtype": "float8_e4m3fn",
+      "description": "The normalized query's MXFP8 codes: wq_b's operand, and the indexer's."
+    },
+    "q_lora_scale": {
+      "shape": [
+        "n_tokens",
+        "q_rank_blocks"
+      ],
+      "dtype": "uint8",
+      "description": "The ue8m0 exponent byte of each 32 columns' scale of q_lora: scale = 2**(byte - 127)."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_tokens": 96,
+        "n_positions": 1048576,
+        "n_swa_pages": 840,
+        "swa_page": 256
+      },
+      "scalars": {
+        "q_norm_eps": 9.999999682655225e-21,
+        "kv_norm_eps": 9.999999682655225e-21
+      },
+      "accuracy": "passed",
+      "speedup": 1.33,
+      "microseconds": 15.1
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "shuffled_padded_pages": {
+        "layouts": {
+          "wqkv_a": {
+            "kind": "preshuffle",
+            "tile": [16, 16]
+          },
+          "wq_b": {
+            "kind": "preshuffle",
+            "tile": [16, 16]
+          },
+          "swa_cache": {
+            "kind": "deepseekv4_kv_pages"
+          }
+        },
+        "detect_facts": [
+          {
+            "location": "tensor_attr",
+            "name": "wqkv_a.is_shuffled",
+            "expected_value": true
+          },
+          {
+            "location": "tensor_attr",
+            "name": "wq_b.is_shuffled",
+            "expected_value": true
+          },
+          {
+            "location": "arg",
+            "name": "layout",
+            "expected_value": "padded_pages"
+          }
+        ]
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bitwise"
+  },
+  "kernel": {
+    "language": "flydsl",
+    "targets": [
+      {
+        "arch": "gfx950",
+        "hardware": "MI355X"
+      }
+    ],
+    "requires": {
+      "flydsl": ">=0.4.2"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"DeepSeek-V4's attention query projection on gfx950 in three FlyDSL launches: a split-K MXFP8 GEMM (wqkv_a), the\nrow kernel of ``rows`` (norms, the query's MXFP8 quant, the kv half's RoPE and cache record), and the MXFP8 GEMM wq_b\nwhose epilogue turns the query heads' RoPE dims; the GEMMs share one LDS-ring kernel with scaled MFMAs.\"\"\"\n\nimport functools\n\nimport flydsl.compiler as flyc\nimport flydsl.expr as fx\nimport torch\nfrom flydsl._mlir.dialects import llvm as _llvm\nfrom flydsl.expr import const_expr, range_constexpr, rocdl\nfrom flydsl.expr.typing import Vector as Vec\n\nfrom . import rows\n\nBLOCK_M = 96\nBLOCK_N = 64\n# wq_b's block gives one workgroup per CU in a single dispatch round; rows past m load zeros and store out of range\nROPE_BLOCK_M = 64\nROPE_BLOCK_N = 64\nBLOCK_K = 128\nWAVES_M = 2\nN_STAGES = 4\nROPE_N_STAGES = 5\nLDS_LIMIT_BYTES = 160 * 1024\n_STREAM = fx.Stream(None)\n\n\ndef ceildiv(numer, denom):\n    return (numer + denom - 1) // denom\n\n\ndef split_row_major_2d(index, minor_extent):\n    return index // minor_extent, index % minor_extent\n\n\ndef make_fp8_buffer_tensor(arg_i8, fp8_ir_t):\n    t_i8 = fx.rocdl.make_buffer_tensor(arg_i8, max_size=False)\n    iter_i8 = fx.get_iter(t_i8)\n    f8_buf_ptr_ty = fx.PointerType.get(\n        elem_ty=fp8_ir_t,\n        address_space=rocdl.TargetAddressSpace.BufferDesc,\n        alignment=fx.PointerType(iter_i8.type).alignment,\n    )\n    iter_f8 = fx.recast_iter(f8_buf_ptr_ty, iter_i8)\n    return fx.Tensor(fx.make_view(iter_f8, fx.get_layout(t_i8)))\n\n\ndef swizzle_128(row, col):\n    offset = row * 128 + col\n    swizzle = ((offset % (16 * 128)) >> 8) << 4\n    swizzled_offset = offset ^ swizzle\n    return swizzled_offset // 128, swizzled_offset % 128\n\n\ndef compute_global_swizzle(lane_id, wave_id, K, n_rounds, preshuffled):\n    offsets = []\n    n_waves = fx.block_dim.x // 64\n    for rnd in range_constexpr(n_rounds):\n        if const_expr(preshuffled):\n            row = lane_id % 8 + wave_id * 8 + rnd * (n_waves * 8)\n            col = (lane_id // 8) * 16\n            offsets.append(\n                (row // 16) * (K * 16)\n                + (row % 16) * 16\n                + (col // 64) * 1024\n                + ((col % 64) // 16) * 256\n                + (col % 16)\n            )\n        else:\n            row = lane_id // 8 + wave_id * 8 + rnd * (n_waves * 8)\n            col = (lane_id % 8) * 16\n            r, c = swizzle_128(row, col)\n            offsets.append(r * K + c)\n    return offsets\n\n\ndef pack_i32x4_i32x8(lo, hi):\n    return lo.shuffle(hi, list(range(8)))\n\n\ndef wait_barrier(count):\n    _llvm.inline_asm(\n        res=None,\n        operands_=[],\n        asm_string=f\"s_waitcnt vmcnt({count}) lgkmcnt(0)\\ns_barrier\",\n        constraints=\"\",\n        has_side_effects=True,\n    )\n\n\nclass G2SLoader:\n    \"\"\"Global -> LDS DMA of one 128-row x 128-byte half, 16 bytes a lane.\"\"\"\n\n    def __init__(self, gl_src, gl_offsets, n_load_steps, lds_dtype, wave_id):\n        self.g2lds_atom = fx.make_copy_atom(fx.rocdl.BufferCopyLDS128b(), 128)\n        self.LdsPtr_t = fx.PointerType.get(lds_dtype, 2, 512)\n        self.gl_src = gl_src\n        self.gl_offsets = gl_offsets\n        self.n_load_steps = n_load_steps\n        self.wave_id = wave_id\n        self.n_waves = fx.block_dim.x // 64\n\n    def _lds_dst_at(self, lds_dst, step):\n        step_off = self.wave_id * 1024 + step * (self.n_waves * 1024)\n        base_i32 = fx.Int32(fx.ptrtoint(lds_dst.ptr))\n        lds_ptr = fx.inttoptr(self.LdsPtr_t, base_i32 + fx.Int32(step_off))\n        return fx.make_view(lds_ptr, fx.make_layout(1, 1))\n\n    def load(self, lds_dst, k_offset):\n        for step in range_constexpr(self.n_load_steps):\n            src = fx.slice(self.gl_src, (None, fx.Int32(self.gl_offsets[step])))\n            dst = self._lds_dst_at(lds_dst, step)\n            fx.copy(self.g2lds_atom, src, dst, soffset=fx.Int32(k_offset))\n\n\nclass S2RLoader:\n    \"\"\"LDS -> registers in the 16x16x128 MFMA operand order.\"\"\"\n\n    def __init__(self, wave_idx, n_tiles):\n        self.lane_id = fx.thread_idx.x % 64\n        self.wave_idx = wave_idx\n        self.n_tiles = n_tiles\n\n    def _vec_load_16xf8(self, lds_src, offset):\n        ptr_off = fx.add_offset(lds_src.ptr, fx.make_int_tuple(offset))\n        view = fx.make_view(fx.recast_iter(fx.Uint8, ptr_off), fx.make_layout(16, 1))\n        return view.load()\n\n    def load(self, lds_src, preshuffled=False):\n        frag = []\n        for i in range_constexpr(self.n_tiles):\n            halves = []\n            row = self.wave_idx * (self.n_tiles * 16) + i * 16 + self.lane_id % 16\n            for step in range_constexpr(2):\n                col = (self.lane_id // 16) * 16 + step * 64\n                if const_expr(preshuffled):\n                    offset = (row // 8) * 1024 + (row % 8) * 16 + (col // 16) * 128\n                else:\n                    row_swz, col_swz = swizzle_128(row, col)\n                    offset = row_swz * 128 + col_swz\n                halves.append(self._vec_load_16xf8(lds_src, offset).bitcast(fx.Int32))\n            frag.append(pack_i32x4_i32x8(halves[0], halves[1]))\n        return frag\n\n\nclass ScaleRawLds:\n    \"\"\"Row-major e8m0 scales staged whole in LDS, one slot per CHUNK K-steps.\"\"\"\n\n    CHUNK = 4\n    BYTES = 2 * 256 * 16\n\n    def __init__(self, A_scale, B_scale, K, k_base, block_m, block_m_rows, block_n, block_n_rows, n_threads, wave_id,\n                 a_row, b_row, lds, fp8_ir_t):  # fmt: skip\n        self.row_bytes = K // 32\n        self.n_threads = n_threads\n        lane = fx.thread_idx.x % 64\n        self.wave_id = wave_id\n        self.lds = lds\n        self.atom = fx.make_copy_atom(fx.rocdl.BufferCopyLDS32b(), 32)\n        self.LdsPtr_t = fx.PointerType.get(fp8_ir_t, 2, 512)\n        self.srcs = []\n        for arg, block, rows_per, n_rows in (\n            (A_scale, block_m * block_m_rows, 1, block_m_rows),\n            (B_scale, block_n * block_n_rows, 32, block_n_rows),\n        ):\n            src = fx.logical_divide(make_fp8_buffer_tensor(arg, fp8_ir_t), fx.make_layout(1, 1))\n            offs = []\n            for step in range_constexpr(ceildiv(n_rows * 4, n_threads)):\n                word = step * n_threads + wave_id * 64 + lane\n                row = block + word // 4\n                if const_expr(rows_per > 1):\n                    row = row // rows_per\n                offs.append(row * self.row_bytes + k_base // 32 + (word % 4) * 4)\n            self.srcs.append((src, offs))\n        lane_off = (lane % 16) * 16 + lane // 16\n        self.bases = [\n            fx.add_offset(lds.ptr, fx.make_int_tuple(a_row * 16 + lane_off)),\n            fx.add_offset(lds.ptr, fx.make_int_tuple(4096 + b_row * 16 + lane_off)),\n        ]\n\n    def dma(self, chunk):\n        base_i32 = fx.Int32(fx.ptrtoint(self.lds.ptr))\n        for op in range_constexpr(2):\n            src, offs = self.srcs[op]\n            for step in range_constexpr(len(offs)):\n                dst_off = chunk * self.BYTES + op * 4096 + step * (self.n_threads * 4) + self.wave_id * 256\n                lds_dst = fx.inttoptr(self.LdsPtr_t, base_i32 + fx.Int32(dst_off))\n                dst = fx.make_view(lds_dst, fx.make_layout(1, 1))\n                fx.copy(\n                    self.atom, fx.slice(src, (None, fx.Int32(offs[step]))), dst, soffset=fx.Int32(chunk * 16)\n                )\n\n    def _byte(self, op, off):\n        v = fx.make_view(\n            fx.recast_iter(fx.Uint8, fx.add_offset(self.bases[op], fx.make_int_tuple(off))),\n            fx.make_layout(1, 1),\n        )\n        return fx.Int32(v.load()[0])\n\n    def read(self, op, n_tiles, k):\n        slot = k // self.CHUNK * self.BYTES\n        return [self._byte(op, slot + t * 16 * 16 + (k % self.CHUNK) * 4) for t in range_constexpr(n_tiles)]\n\n\nclass MxMfma:\n    \"\"\"n_tiles_a x n_tiles_b scaled 16x16x128 MFMAs, one e8m0 byte per tile and lane.\"\"\"\n\n    def __init__(self, n_tiles_a, n_tiles_b):\n        self.atom = fx.make_mma_atom(\n            fx.rocdl.cdna4.MFMA_Scale(16, 16, 128, fx.Float8E4M3FN, opsel_a=0, opsel_b=0)\n        )\n        self.zero_value = fx.full(4, 0.0, fx.Float32)\n        self.n_tiles_a = n_tiles_a\n        self.n_tiles_b = n_tiles_b\n\n    def idx(self, i, j):\n        return i * self.n_tiles_b + j\n\n    def _frag(self, value, n, dtype):\n        frag = fx.make_rmem_tensor(n, dtype)\n        frag.store(Vec(value))\n        return frag\n\n    def call(self, a, b, c, sa, sb):\n        a_frags = [self._frag(v, 8, fx.Int32) for v in a]\n        b_frags = [self._frag(v, 8, fx.Int32) for v in b]\n        c_frags = [self._frag(v, 4, fx.Float32) for v in c]\n        for i in range_constexpr(self.n_tiles_a):\n            for j in range_constexpr(self.n_tiles_b):\n                cf = c_frags[self.idx(i, j)]\n                fx.gemm(self.atom, cf, a_frags[i], b_frags[j], cf, scale_a=sa[i], scale_b=sb[j])\n        return [cf.load().ir_value() for cf in c_frags]\n\n\nclass StoreC:\n    \"\"\"Stores the fp32 accumulators as out_dtype (bf16 rounds them) into slice `split` of C [n_splits, rows, cols].\"\"\"\n\n    def __init__(self, C, c_rows, c_cols, c_idx_fn, n_tiles_a, n_tiles_b, out_dtype, split, n_splits):\n        self.c_rows = c_rows\n        self.c_cols = c_cols\n        self.lane_id = fx.thread_idx.x % 64\n        self.c_idx_fn = c_idx_fn\n        self.n_tiles_a = n_tiles_a\n        self.n_tiles_b = n_tiles_b\n        self.out_dtype = out_dtype\n        self.c_base = split * (c_rows * c_cols)\n        self.c_elems = n_splits * c_rows * c_cols\n        elem_bytes = 2 if out_dtype is fx.BFloat16 else 4\n        gC = fx.rocdl.make_buffer_tensor(C, max_size=False, num_records_bytes=self.c_elems * elem_bytes)\n        self.c_div = fx.logical_divide(gC, fx.make_layout(1, 1))\n        copy = fx.rocdl.BufferCopy16b() if elem_bytes == 2 else fx.rocdl.BufferCopy32b()\n        self.out_atom_1 = fx.make_copy_atom(copy, out_dtype)\n        self.reg_1 = fx.make_rmem_tensor(fx.make_layout(1, 1), out_dtype)\n\n    def rope_positions(self, base_row, positions):\n        \"\"\"The int64 positions (low words) of this lane's accumulator rows; rows past c_rows read row 0.\"\"\"\n        r_p = rows._rsrc(positions)\n        i32 = rows._ir.IntegerType.get_signless(32)\n        pos = []\n        for ti in range_constexpr(self.n_tiles_a):\n            row = base_row + ti * 16 + (self.lane_id // 16) * 4\n            for i in range_constexpr(4):\n                live_row = (row + i < self.c_rows).select(row + i, fx.Int32(0))\n                pos.append(fx.Int32(rows._load(r_p, live_row * 8, 0, i32)))\n        return pos\n\n    def rope_freqs(self, base_col, pos, freqs):\n        \"\"\"(cos, sin) of each accumulator's pair, the row's position in the vector offset (it differs per lane).\"\"\"\n        r_f = rows._rsrc(freqs)\n        cs = {}\n        for ti in range_constexpr(self.n_tiles_a):\n            for tj in range_constexpr(self.n_tiles_b):\n                pair = ((base_col + tj * 16 + self.lane_id % 16) % rows.ROPE) // 2 * 2\n                for i in range_constexpr(4):\n                    cs[ti, tj, i] = rows._load_f32(r_f, pos[ti * 4 + i] * (rows.ROPE * 4) + pair * 4, 0, 2)\n        return cs\n\n    def store_rope(self, c_frag, base_row, base_col, cs):\n        \"\"\"bf16 store of a block of a head's last ROPE columns, each pair (2i, 2i + 1) of the rounded values turned\n        GPT-J style by its (cos, sin) in float32: lane ^ 1 holds the pair's other column.\"\"\"\n        is_odd = (self.lane_id % 2) == 1\n        for ti in range_constexpr(self.n_tiles_a):\n            row = base_row + ti * 16 + (self.lane_id // 16) * 4\n            for tj in range_constexpr(self.n_tiles_b):\n                col = base_col + tj * 16 + self.lane_id % 16\n                vec_f32 = Vec(c_frag[self.c_idx_fn(ti, tj)])\n                for i in range_constexpr(4):\n                    v = rows._round_bf16(fx.Float32(vec_f32[i]))\n                    other = rows._dpp(v, rows._DPP_XOR1)\n                    cos, sin = cs[ti, tj, i]\n                    even = is_odd.select(other, v)\n                    odd = is_odd.select(v, other)\n                    out = is_odd.select(even * sin + odd * cos, even * cos - odd * sin)\n                    fx.memref_store_vec(fx.full(1, out.to(self.out_dtype), self.out_dtype), self.reg_1)\n                    c_index = self.c_base + (row + i) * self.c_cols + col\n                    fx.copy(self.out_atom_1, self.reg_1, fx.slice(self.c_div, (None, fx.Int32(c_index))))\n\n    def store(self, c_frag, base_row, base_col):\n        for ti in range_constexpr(self.n_tiles_a):\n            row = base_row + ti * 16 + (self.lane_id // 16) * 4\n            for tj in range_constexpr(self.n_tiles_b):\n                col = base_col + tj * 16 + self.lane_id % 16\n                col_valid = col < self.c_cols\n                oob = fx.Int32(self.c_elems)\n                vec_f32 = Vec(c_frag[self.c_idx_fn(ti, tj)])\n                for i in range_constexpr(4):\n                    value = vec_f32[i] if self.out_dtype is fx.Float32 else vec_f32[i].to(self.out_dtype)\n                    fx.memref_store_vec(fx.full(1, value, self.out_dtype), self.reg_1)\n                    c_index = self.c_base + (row + i) * self.c_cols + col\n                    fx.copy(\n                        self.out_atom_1,\n                        self.reg_1,\n                        fx.slice(self.c_div, (None, fx.Int32(col_valid.select(c_index, oob)))),\n                    )\n\n\n@functools.cache\ndef _compile(N, K, splits, rope, BLOCK_M, BLOCK_N, n_stages, waves_per_eu=2):\n    \"\"\"splits > 1: block_idx.y takes K / splits of K and stores float32 partials [splits, m, N]; else bf16 [m, N].\n    rope: N is heads of rows.HEAD whose last rows.ROPE columns are turned by freqs at the row's position.\"\"\"\n    K_ITERS = K // BLOCK_K // splits\n    assert K % (BLOCK_K * splits) == 0 and K_ITERS > n_stages\n    out_dtype = fx.Float32 if splits > 1 else fx.BFloat16\n    assert not rope or (splits == 1 and rows.ROPE % BLOCK_N == 0 and rows.HEAD % BLOCK_N == 0)\n    WAVES_N = BLOCK_N // 32\n    N_THREADS = WAVES_M * WAVES_N * 64\n\n    N_TILES_A = BLOCK_M // (16 * WAVES_M)\n    N_TILES_B = BLOCK_N // (16 * WAVES_N)\n    N_ACCUMS = N_TILES_A * N_TILES_B\n    ROUND_ROWS = (N_THREADS // 64) * 8\n    N_ROUNDS_A = ceildiv(BLOCK_M, ROUND_ROWS)\n    N_ROUNDS_B = BLOCK_N // ROUND_ROWS\n    assert BLOCK_N % ROUND_ROWS == 0 and BLOCK_M % (16 * WAVES_M) == 0 and BLOCK_N % (16 * WAVES_N) == 0\n    a_lds_size = N_ROUNDS_A * ROUND_ROWS * BLOCK_K\n    b_lds_size = BLOCK_N * BLOCK_K\n    LOADS_PER_STEP = N_ROUNDS_A + N_ROUNDS_B\n    n_chunks = ceildiv(K_ITERS, ScaleRawLds.CHUNK)\n    assert ROPE_N_STAGES * (a_lds_size + b_lds_size) + n_chunks * ScaleRawLds.BYTES <= LDS_LIMIT_BYTES\n\n    @fx.struct\n    class SharedStorage:\n        S_lds: fx.Array[fx.Float8E4M3FN, n_chunks * ScaleRawLds.BYTES, 16]\n        A_lds_0: fx.Array[fx.Float8E4M3FN, a_lds_size, 16]\n        B_lds_0: fx.Array[fx.Float8E4M3FN, b_lds_size, 16]\n        A_lds_1: fx.Array[fx.Float8E4M3FN, a_lds_size, 16]\n        B_lds_1: fx.Array[fx.Float8E4M3FN, b_lds_size, 16]\n        A_lds_2: fx.Array[fx.Float8E4M3FN, a_lds_size, 16]\n        B_lds_2: fx.Array[fx.Float8E4M3FN, b_lds_size, 16]\n        A_lds_3: fx.Array[fx.Float8E4M3FN, a_lds_size, 16]\n        B_lds_3: fx.Array[fx.Float8E4M3FN, b_lds_size, 16]\n        A_lds_4: fx.Array[fx.Float8E4M3FN, a_lds_size, 16]\n        B_lds_4: fx.Array[fx.Float8E4M3FN, b_lds_size, 16]\n\n    @flyc.kernel(known_block_size=[N_THREADS, 1, 1])\n    def mxfp8_gemm_kernel(\n        A: fx.Tensor,\n        B_T: fx.Tensor,\n        C: fx.Tensor,\n        A_scale: fx.Tensor,\n        B_scale: fx.Tensor,\n        c_m: fx.Int32,\n        freqs: fx.Pointer,\n        positions: fx.Pointer,\n    ):\n        F8_IR_t = fx.Float8E4M3FN.ir_type\n        n_blocks = ceildiv(N, BLOCK_N)\n\n        lds = fx.SharedAllocator().allocate(SharedStorage).peek()\n        stages = [\n            (lds.A_lds_0, lds.B_lds_0),\n            (lds.A_lds_1, lds.B_lds_1),\n            (lds.A_lds_2, lds.B_lds_2),\n            (lds.A_lds_3, lds.B_lds_3),\n            (lds.A_lds_4, lds.B_lds_4),\n        ][:n_stages]\n\n        def st(k):\n            return stages[k % n_stages]\n\n        lane_id = fx.thread_idx.x % 64\n        wave_id = fx.thread_idx.x // 64\n        wave_m = wave_id // WAVES_N\n        wave_n = wave_id % WAVES_N\n        block_m, block_n = split_row_major_2d(fx.block_idx.x, n_blocks)\n        split = fx.block_idx.y\n        k_base = split * (K_ITERS * BLOCK_K)\n\n        A_gl_offset = (block_m * BLOCK_M) * K + k_base\n        B_K_STEP = 2 * 1024\n        B_gl_offset = (block_n * BLOCK_N) * K + split * (K_ITERS * B_K_STEP)\n\n        a_div = fx.logical_divide(make_fp8_buffer_tensor(A, F8_IR_t), fx.make_layout(1, 1))\n        b_div = fx.logical_divide(make_fp8_buffer_tensor(B_T, F8_IR_t), fx.make_layout(1, 1))\n        gl_off_a = compute_global_swizzle(lane_id, wave_id, K, N_ROUNDS_A, preshuffled=False)\n        gl_off_b = compute_global_swizzle(lane_id, wave_id, K, N_ROUNDS_B, preshuffled=True)\n        if const_expr(BLOCK_M % ROUND_ROWS != 0):\n            # Waves past BLOCK_M keep vmcnt uniform by loading out of the buffer's range: zeros, no traffic.\n            live_waves = (BLOCK_M % ROUND_ROWS) // 8\n            gl_off_a[-1] = gl_off_a[-1] + (wave_id // live_waves) * (1 << 30)\n\n        mfma = MxMfma(N_TILES_A, N_TILES_B)\n        a_g2s = G2SLoader(a_div, gl_off_a, N_ROUNDS_A, F8_IR_t, wave_id)\n        b_g2s = G2SLoader(b_div, gl_off_b, N_ROUNDS_B, F8_IR_t, wave_id)\n        a_s2r = S2RLoader(wave_m, N_TILES_A)\n        b_s2r = S2RLoader(wave_n, N_TILES_B)\n        store_c = StoreC(C, c_m, N, mfma.idx, N_TILES_A, N_TILES_B, out_dtype, split, splits)\n        raw_sc = ScaleRawLds(\n            A_scale,\n            B_scale,\n            K,\n            k_base,\n            block_m,\n            BLOCK_M,\n            block_n,\n            BLOCK_N,\n            N_THREADS,\n            wave_id,\n            wave_m * (N_TILES_A * 16),\n            wave_n * (N_TILES_B * 16),\n            lds.S_lds,\n            F8_IR_t,\n        )\n\n        c_frag = [mfma.zero_value] * N_ACCUMS\n\n        def load_step(k):\n            a, b = st(k)\n            b_g2s.load(b, B_gl_offset + k * B_K_STEP)\n            a_g2s.load(a, A_gl_offset + k * BLOCK_K)\n\n        assert N_TILES_B * 16 == 32\n\n        def read_step(k):\n            a_c, b_c = st(k)\n            b_frag = b_s2r.load(b_c, preshuffled=True)\n            return (\n                a_s2r.load(a_c),\n                b_frag,\n                raw_sc.read(0, N_TILES_A, k),\n                raw_sc.read(1, 1, k) * N_TILES_B,\n            )\n\n        base_row = block_m * BLOCK_M + wave_m * (N_TILES_A * 16)\n        base_col = block_n * BLOCK_N + wave_n * (N_TILES_B * 16)\n        # only rope blocks gather (cos, sin), after the K loop, so no prologue waits on the positions -> freqs chain\n        if const_expr(rope):\n            rope_pos = store_c.rope_positions(base_row, positions)\n        load_step(0)\n        for chunk in range_constexpr(n_chunks):\n            raw_sc.dma(chunk)\n        for k in range_constexpr(1, n_stages):\n            load_step(k)\n        wait_barrier((n_stages - 1) * LOADS_PER_STEP)\n        frags = read_step(0)\n\n        for k in range_constexpr(K_ITERS):\n            next_frags = None\n            if const_expr(k + 1 < K_ITERS):\n                last_issued = min(k + n_stages - 1, K_ITERS - 1)\n                wait_barrier((last_issued - k - 1) * LOADS_PER_STEP)\n                next_frags = read_step(k + 1)\n                # The barrier also drains every wave's LDS reads, so step k's stage is free to refill.\n                if const_expr(k + n_stages < K_ITERS):\n                    load_step(k + n_stages)\n            a_frag, b_frag, sa, sb = frags\n            c_frag = mfma.call(a_frag, b_frag, c_frag, sa, sb)\n            frags = next_frags\n\n        if const_expr(rope):\n            is_rope = (block_n % (rows.HEAD // BLOCK_N)) >= (rows.HEAD - rows.ROPE) // BLOCK_N\n            rows._scf_if(\n                is_rope,\n                lambda: store_c.store_rope(\n                    c_frag, base_row, base_col, store_c.rope_freqs(base_col, rope_pos, freqs)\n                ),\n            )\n            rows._scf_if(~is_rope, lambda: store_c.store(c_frag, base_row, base_col))\n        else:\n            store_c.store(c_frag, base_row, base_col)\n\n    @flyc.jit\n    def launch_gemm(\n        A: fx.Tensor,\n        B_T: fx.Tensor,\n        C: fx.Tensor,\n        A_scale: fx.Tensor,\n        B_scale: fx.Tensor,\n        c_m: fx.Int32,\n        freqs: fx.Pointer,\n        positions: fx.Pointer,\n        stream: fx.Stream = _STREAM,\n    ):\n        grid_x = ceildiv(c_m, BLOCK_M) * ceildiv(N, BLOCK_N)\n        mxfp8_gemm_kernel(\n            A,\n            B_T,\n            C,\n            A_scale,\n            B_scale,\n            c_m,\n            freqs,\n            positions,\n            value_attrs={\n                \"rocdl.waves_per_eu\": waves_per_eu,\n                \"rocdl.flat_work_group_size\": f\"{N_THREADS},{N_THREADS}\",\n            },\n        ).launch(grid=(grid_x, splits, 1), block=(N_THREADS, 1, 1), stream=stream)\n\n    return launch_gemm\n\n\ndef _gemm(a, a_scale, w, w_scale, out, splits=1, freqs=None, positions=None):\n    \"\"\"out = MXFP8 a [m, k] times the shuffled MXFP8 weight w [n, k], transposed: bf16 [m, n], or with splits > 1\n    the float32 partials [splits, m, n] over consecutive K ranges. With freqs and positions each head's last\n    rows.ROPE columns are turned by the row's (cos, sin) pairs.\"\"\"\n    m, k = a.shape\n    n = w.shape[0]\n    rope = freqs is not None\n    launch = _compile(\n        n,\n        k,\n        splits,\n        rope,\n        *((ROPE_BLOCK_M, ROPE_BLOCK_N, ROPE_N_STAGES) if rope else (BLOCK_M, BLOCK_N, N_STAGES)),\n    )\n    launch(\n        a.view(torch.uint8).view(-1),\n        w.view(torch.uint8).view(-1),\n        out.view(-1),\n        a_scale.view(torch.uint8).view(-1),\n        w_scale.view(torch.uint8).view(-1),\n        m,\n        _ptr(freqs if rope else a),\n        _ptr(positions if rope else a),\n        fx.Stream(torch.cuda.current_stream(a.device)),\n    )\n\n\ndef _ptr(t):\n    return flyc.from_c_void_p(fx.Int32, t.data_ptr())\n\n\ndef run(*, x, x_scale, wqkv_a, wqkv_a_scale, q_norm_weight, wq_b, wq_b_scale, kv_norm_weight, freqs, positions,\n        swa_loc, swa_cache, layout, q_norm_eps, kv_norm_eps, q, q_lora, q_lora_scale):  # fmt: skip\n    \"\"\"q, q_lora and q_lora_scale written, and each row's V4 record into swa_cache at its slot.\"\"\"\n    m = x.shape[0]\n    if m == 0:\n        return\n    assert positions.dtype == torch.int64 and swa_cache.stride(1) == rows.RECORD\n    qkv = torch.empty((rows.SPLIT_K, m, wqkv_a.shape[0]), dtype=torch.float32, device=x.device)\n    _gemm(x, x_scale, wqkv_a, wqkv_a_scale, qkv, rows.SPLIT_K)\n    stream = fx.Stream(torch.cuda.current_stream(x.device))\n    rows.norm_launch()(\n        m,\n        _ptr(qkv),\n        _ptr(q_norm_weight),\n        _ptr(kv_norm_weight),\n        _ptr(freqs),\n        _ptr(positions),\n        _ptr(swa_loc),\n        _ptr(swa_cache),\n        _ptr(q_lora),\n        _ptr(q_lora_scale),\n        swa_cache.shape[1],\n        swa_cache.stride(0),\n        float(q_norm_eps),\n        float(kv_norm_eps),\n        qkv.stride(0) * qkv.element_size(),\n        stream,\n    )\n    _gemm(q_lora, q_lora_scale, wq_b, wq_b_scale, q.view(m, -1), freqs=freqs, positions=positions)\n"
+      },
+      {
+        "path": "rows.py",
+        "content": "\"\"\"The per-row parts of DeepSeek-V4's query projection in FlyDSL for gfx950: summing the wqkv_a GEMM's SPLIT_K partials,\nthe norms, the query's MXFP8 quant and the kv half's RoPE and V4 cache record, the kv and the query half of a row in\ntwo workgroups; each wave's sum of squares meets the others' in LDS and every thread adds them in the same order.\"\"\"\n\nfrom __future__ import annotations\n\nimport functools\n\nimport flydsl.compiler as flyc\nimport flydsl.expr as fx\nfrom flydsl._mlir import ir as _ir\nfrom flydsl._mlir.dialects import arith as _arith\nfrom flydsl._mlir.dialects import llvm as _llvm\nfrom flydsl._mlir.dialects import math as _math\nfrom flydsl._mlir.dialects import memref as _memref\nfrom flydsl._mlir.dialects import rocdl as _rocdl\nfrom flydsl._mlir.dialects import scf as _scf\nfrom flydsl._mlir.dialects import vector as _vector\nfrom flydsl.compiler.kernel_function import CompilationContext\nfrom flydsl.expr.gpu import lds_space as _lds_space\nfrom flydsl.utils.smem_allocator import SmemAllocator\n\nQ_RANK = 1280\nKV = 512\nQKV = Q_RANK + KV\nNOPE = 448\nROPE = 64\nRECORD_DATA = 576\nRECORD = 584\nSPLIT_K = 8  # K splits of the wqkv_a GEMM whose float32 partials the norm kernel sums\nHEADS = 16\nHEAD = 512\nWAVE = 64\nKV_WIDTH = 4  # kv columns a lane of the kv workgroup's waves 0..KV_WAVES - 1\nKV_WAVES = KV // KV_WIDTH // WAVE\nKV_NOPE_LANES = NOPE // KV_WIDTH\nQ_WIDTH = 4  # query columns a thread of the query workgroup's waves 1..Q_WAVES\nQ_WAVES = Q_RANK // Q_WIDTH // WAVE\nNTHR = (1 + Q_WAVES) * WAVE\n\n_DPP_XOR1 = 0xB1  # quad_perm [1,0,3,2]\n_DPP_XOR2 = 0x4E  # quad_perm [2,3,0,1]\n_DPP_HMIRROR = 0x141  # row_half_mirror (xor 4 once quads are uniform)\n_DPP_ROR8 = 0x128  # row_ror:8 (xor 8 inside a 16-lane row)\n_DPP_ALL = (_DPP_XOR1, _DPP_XOR2, _DPP_HMIRROR, _DPP_ROR8)\n_STREAM = fx.Stream(None)\n\n\ndef _f32(v):\n    return fx.Float32(v)\n\n\ndef _i32(v):\n    return fx.as_ir_value(fx.Int32(v))\n\n\ndef _vt(n, elem):\n    return _ir.VectorType.get([n], elem)\n\n\ndef _dpp(v, ctrl):\n    return fx.Float32(\n        fx.rocdl.update_dpp(_ir.F32Type.get(), fx.as_ir_value(v), fx.as_ir_value(v), ctrl, 0xF, 0xF, True)\n    )\n\n\ndef _permute_pair(a, b, bit):\n    i32 = _ir.IntegerType.get_signless(32)\n    ai = _arith.BitcastOp(i32, fx.as_ir_value(a)).result\n    bi = _arith.BitcastOp(i32, fx.as_ir_value(b)).result\n    op = _rocdl.permlane16_swap if bit == 4 else _rocdl.permlane32_swap\n    pair = op(_ir.Type.parse(\"!llvm.struct<(i32, i32)>\"), ai, bi, False, True)\n    vals = [_llvm.ExtractValueOp(i32, pair, [i]).result for i in range(2)]\n    return [fx.Float32(_arith.BitcastOp(_ir.F32Type.get(), v).result) for v in vals]\n\n\ndef _wave_allsum(v):\n    for ctrl in _DPP_ALL:\n        v = v + _dpp(v, ctrl)\n    for bit in (4, 5):\n        a, b = _permute_pair(v, v, bit)\n        v = a + b\n    return v\n\n\ndef _fmax(a, b):\n    return fx.Float32(_arith.MaximumFOp(fx.as_ir_value(a), fx.as_ir_value(b)).result)\n\n\ndef _fmin(a, b):\n    return fx.Float32(_arith.MinimumFOp(fx.as_ir_value(a), fx.as_ir_value(b)).result)\n\n\ndef _abs(a):\n    return fx.Float32(_math.absf(fx.as_ir_value(a)))\n\n\ndef _rsqrt(a):\n    return fx.Float32(_math.rsqrt(fx.as_ir_value(a)))\n\n\ndef _bits(a):\n    return fx.Int32(_arith.BitcastOp(_ir.IntegerType.get_signless(32), fx.as_ir_value(a)).result)\n\n\ndef _from_bits(i):\n    return fx.Float32(_arith.BitcastOp(_ir.F32Type.get(), fx.as_ir_value(i)).result)\n\n\ndef _round_bf16(a):\n    \"\"\"a rounded to bf16 (to nearest even), back in float32.\"\"\"\n    b = _arith.TruncFOp(_ir.BF16Type.get(), fx.as_ir_value(a)).result\n    return fx.Float32(_arith.ExtFOp(_ir.F32Type.get(), b).result)\n\n\ndef _scf_if(cond, then_fn):\n    op = _scf.IfOp(fx.as_ir_value(cond), [], has_else=False)\n    with _ir.InsertionPoint(op.regions[0].blocks[0]):\n        then_fn()\n        _scf.YieldOp([])\n\n\ndef _as_index(v):\n    v = fx.as_ir_value(v)\n    if isinstance(v.type, _ir.IntegerType):\n        v = _arith.IndexCastOp(_ir.IndexType.get(), v).result\n    return v\n\n\ndef _lds_st(lds, v, idx):\n    _memref.store(fx.as_ir_value(v), lds, [_as_index(idx)])\n\n\ndef _lds_ld(lds, idx):\n    return fx.Float32(_memref.load(lds, [_as_index(idx)]))\n\n\ndef _rsrc(ptr):\n    return fx.rocdl.get_buffer_rsrc(fx.rocdl.make_buffer_ptr(ptr))\n\n\ndef _load(rsrc, voff, soff, ty):\n    return fx.rocdl.raw_ptr_buffer_load(ty, rsrc, _i32(voff), _i32(soff))\n\n\ndef _store(rsrc, voff, soff, value):\n    _rocdl.raw_ptr_buffer_store(value, rsrc, _i32(voff), _i32(soff))\n\n\ndef _load_f32(rsrc, voff, soff, n):\n    \"\"\"n float32 at byte offset voff + soff (n of 1, 2 or 4).\"\"\"\n    f32 = _ir.F32Type.get()\n    if n == 1:\n        return [fx.Float32(_load(rsrc, voff, soff, f32))]\n    v = _load(rsrc, voff, soff, _vt(n, f32))\n    return [fx.Float32(_vector.extract(v, [], [i])) for i in range(n)]\n\n\ndef _load_bf16(rsrc, voff, soff, n):\n    \"\"\"n bf16 (n of 4 or 8) at byte offset voff + soff, widened to float32.\"\"\"\n    i32 = _ir.IntegerType.get_signless(32)\n    raw = _load(rsrc, voff, soff, _vt(n // 2, i32))\n    bf = _vector.bitcast(_vt(n, _ir.BF16Type.get()), raw)\n    f = _arith.ExtFOp(_vt(n, _ir.F32Type.get()), bf).result\n    return [fx.Float32(_vector.extract(f, [], [i])) for i in range(n)]\n\n\ndef _pack_bf16(vals):\n    \"\"\"float32 values (an even count) rounded to bf16, as a vector of len(vals) // 2 i32.\"\"\"\n    n = len(vals)\n    f = _vector.from_elements(_vt(n, _ir.F32Type.get()), [fx.as_ir_value(v) for v in vals])\n    bf = _arith.TruncFOp(_vt(n, _ir.BF16Type.get()), f).result\n    return _vector.bitcast(_vt(n // 2, _ir.IntegerType.get_signless(32)), bf)\n\n\ndef _pack_fp8(vals):\n    \"\"\"4 or 8 float32 values (each within the E4M3 range) as E4M3 codes: an i32, or a vector of 2 i32.\"\"\"\n    i32 = _ir.IntegerType.get_signless(32)\n    words = []\n    for w in range(len(vals) // 4):\n        word = fx.as_ir_value(fx.Int32(0))\n        for half in range(2):\n            a, b = vals[4 * w + 2 * half], vals[4 * w + 2 * half + 1]\n            word = fx.rocdl.cvt_pk_fp8_f32(i32, a, b, word, half == 1)\n        words.append(word)\n    if len(words) == 1:\n        return words[0]\n    return _vector.from_elements(_vt(2, i32), words)\n\n\ndef _byte(v):\n    return _arith.TruncIOp(_ir.IntegerType.get_signless(8), fx.as_ir_value(fx.Int32(v))).result\n\n\ndef _clamp448(v):\n    return _fmin(_fmax(v, _f32(-448.0)), _f32(448.0))\n\n\ndef _norm_row(t, query, lds, qkv, q_norm_weight, kv_norm_weight, freqs, positions, swa_loc, swa_cache, q_lora,\n              q_lora_scale, page_size, page_stride, q_eps, kv_eps, split_stride):  # fmt: skip\n    \"\"\"query (static): waves 1..Q_WAVES hold the query half, Q_WIDTH columns a thread; else waves 0..KV_WAVES - 1\n    hold the kv half, KV_WIDTH columns a lane, a DPP row spanning one E8M0 block.\"\"\"\n    tid = fx.Int32(fx.thread_idx.x)\n    lane = tid % WAVE\n    wave = tid // WAVE\n    r_qkv = _rsrc(qkv)\n    row = t * (QKV * 4)\n    width = Q_WIDTH if query else KV_WIDTH\n    q_thread = tid - WAVE\n    col = q_thread * Q_WIDTH if query else Q_RANK + tid * KV_WIDTH\n    # the loads that do not depend on the sums are issued first, so their latency hides under the partials'\n    if query:\n        w = _load_bf16(_rsrc(q_norm_weight), col * 2, 0, Q_WIDTH)\n    else:\n        is_rope = tid >= KV_NOPE_LANES\n        pair0 = is_rope.select(tid - KV_NOPE_LANES, fx.Int32(0)) * KV_WIDTH\n        pos = fx.Int32(_load(_rsrc(positions), t * 8, 0, _ir.IntegerType.get_signless(32)))\n        slot = fx.Int32(_load(_rsrc(swa_loc), t * 4, 0, _ir.IntegerType.get_signless(32)))\n        w = _load_bf16(_rsrc(kv_norm_weight), tid * (KV_WIDTH * 2), 0, KV_WIDTH)\n        fr = _load_f32(_rsrc(freqs), pair0 * 4, pos * (ROPE * 4), KV_WIDTH)\n    n_vec = width // 4\n    parts = [\n        _load_f32(r_qkv, col * 4 + h * 16, row + s * split_stride, 4)\n        for s in range(SPLIT_K)\n        for h in range(n_vec)\n    ]\n    acc = sum(parts[0:n_vec], [])\n    for s in range(1, SPLIT_K):\n        acc = [a + p for a, p in zip(acc, sum(parts[n_vec * s : n_vec * (s + 1)], []))]\n    x = [_round_bf16(a) for a in acc]\n    ss = x[0] * x[0]\n    for i in range(1, width):\n        ss = ss + x[i] * x[i]\n    tot = _wave_allsum(ss)\n    _scf_if(lane == 0, lambda: _lds_st(lds, tot, wave))\n    fx.gpu.barrier()\n\n    if query:\n        q_ss = _lds_ld(lds, 1)\n        for i in range(2, 1 + Q_WAVES):\n            q_ss = q_ss + _lds_ld(lds, i)\n        inv = _rsqrt(q_ss / _f32(float(Q_RANK)) + q_eps)\n        v = [_round_bf16(x[i] * inv * w[i]) for i in range(Q_WIDTH)]\n        amax = _abs(v[0])\n        for i in range(1, Q_WIDTH):\n            amax = _fmax(amax, _abs(v[i]))\n        amax = _fmax(amax, _dpp(amax, _DPP_XOR1))\n        amax = _fmax(amax, _dpp(amax, _DPP_XOR2))\n        amax = _fmax(amax, _dpp(amax, _DPP_HMIRROR))\n        raw = _bits(_fmax(amax, _f32(1e-10)) * _f32(1.0 / 448.0))\n        e = ((raw >> 23) & 0xFF) + ((raw & 0x7FFFFF) != 0).select(fx.Int32(1), fx.Int32(0))\n        e = (e < 1).select(fx.Int32(1), e)\n        e = (e > 254).select(fx.Int32(254), e)\n        scale = _from_bits(e << 23)\n        codes = _pack_fp8([_clamp448(v[i] / scale) for i in range(Q_WIDTH)])\n        _store(_rsrc(q_lora), col, t * Q_RANK, codes)\n        group = 32 // Q_WIDTH\n        _scf_if(\n            (q_thread % group) == 0,\n            lambda: _store(_rsrc(q_lora_scale), q_thread // group, t * (Q_RANK // 32), _byte(e)),\n        )\n        return\n\n    kv_ss = _lds_ld(lds, 0)\n    for i in range(1, KV_WAVES):\n        kv_ss = kv_ss + _lds_ld(lds, i)\n    inv = _rsqrt(kv_ss / _f32(float(KV)) + kv_eps)\n    v = [x[i] * inv * w[i] for i in range(KV_WIDTH)]\n    turned = []\n    for j in range(KV_WIDTH // 2):\n        even, odd = v[2 * j], v[2 * j + 1]\n        cos, sin = fr[2 * j], fr[2 * j + 1]\n        turned += [even * cos - odd * sin, even * sin + odd * cos]\n    # the nope lanes: each E8M0 block's amax over the lanes of its DPP row\n    amax = _abs(v[0])\n    for i in range(1, KV_WIDTH):\n        amax = _fmax(amax, _abs(v[i]))\n    for ctrl in _DPP_ALL:\n        amax = _fmax(amax, _dpp(amax, ctrl))\n    raw = _bits(_fmax(amax, _f32(1e-4)) / _f32(448.0))\n    code = ((raw >> 23) & 0xFF) + ((raw & 0x7FFFFF) != 0).select(fx.Int32(1), fx.Int32(0))\n    scale = _from_bits(code << 23)\n    nope = _pack_fp8([_clamp448(v[i] / scale) for i in range(KV_WIDTH)])\n    rope = _pack_bf16(turned)\n\n    def _write():\n        page = slot // page_size\n        off = slot % page_size\n        base = page * page_stride\n        r_c = _rsrc(swa_cache)\n        rec = base + off * RECORD_DATA\n        _scf_if(is_rope, lambda: _store(r_c, (tid - KV_NOPE_LANES) * (KV_WIDTH * 2) + NOPE, rec, rope))\n\n        def _nope():\n            _store(r_c, tid * KV_WIDTH, rec, nope)\n            sc = base + page_size * RECORD_DATA + off * 8\n            block = 64 // KV_WIDTH\n            _scf_if((tid % block) == 0, lambda: _store(r_c, tid // block, sc, _byte(code)))\n            _scf_if(tid == 0, lambda: _store(r_c, fx.Int32(7), sc, _byte(fx.Int32(0))))\n\n        _scf_if(~is_rope, _nope)\n\n    _scf_if(slot >= 0, _write)\n\n\n@functools.cache\ndef norm_launch():\n    alloc = SmemAllocator(None, arch=\"gfx950\", global_sym_name=\"q_proj_norm_lds\")\n    alloc.ptr = (1 + Q_WAVES) * 4\n\n    @flyc.kernel(known_block_size=[NTHR, 1, 1])\n    def q_proj_norm(\n        qkv: fx.Pointer,\n        q_norm_weight: fx.Pointer,\n        kv_norm_weight: fx.Pointer,\n        freqs: fx.Pointer,\n        positions: fx.Pointer,\n        swa_loc: fx.Pointer,\n        swa_cache: fx.Pointer,\n        q_lora: fx.Pointer,\n        q_lora_scale: fx.Pointer,\n        page_size: fx.Int32,\n        page_stride: fx.Int32,\n        q_eps: fx.Float32,\n        kv_eps: fx.Float32,\n        split_stride: fx.Int32,\n    ):\n        lds_ty = _ir.MemRefType.get([1 + Q_WAVES], _ir.F32Type.get(), memory_space=_lds_space())\n        lds = _memref.view(\n            lds_ty, alloc.get_base(), _arith.ConstantOp(_ir.IndexType.get(), 0).result, sizes=[]\n        )\n        half = fx.Int32(fx.block_idx.y)\n        wave = fx.Int32(fx.thread_idx.x) // WAVE\n        # a wave holding none of its half's columns ends at once: no loads, and an ended wave leaves the barrier,\n        # whose LDS sums the live waves read only from their own half's waves\n        args = (fx.Int32(fx.block_idx.x), lds, qkv, q_norm_weight, kv_norm_weight, freqs, positions, swa_loc,\n                swa_cache, q_lora, q_lora_scale, page_size, page_stride, q_eps, kv_eps, split_stride)  # fmt: skip\n        _scf_if((half == 0) & (wave < KV_WAVES), lambda: _norm_row(args[0], False, *args[1:]))\n        _scf_if((half == 1) & (wave > 0), lambda: _norm_row(args[0], True, *args[1:]))\n\n    @flyc.jit\n    def launch(\n        n_rows: fx.Int32,\n        qkv: fx.Pointer,\n        q_norm_weight: fx.Pointer,\n        kv_norm_weight: fx.Pointer,\n        freqs: fx.Pointer,\n        positions: fx.Pointer,\n        swa_loc: fx.Pointer,\n        swa_cache: fx.Pointer,\n        q_lora: fx.Pointer,\n        q_lora_scale: fx.Pointer,\n        page_size: fx.Int32,\n        page_stride: fx.Int32,\n        q_eps: fx.Float32,\n        kv_eps: fx.Float32,\n        split_stride: fx.Int32,\n        stream: fx.Stream = _STREAM,\n    ):\n        alloc.finalized = False\n        ctx = CompilationContext.get_current()\n        with _ir.InsertionPoint(ctx.gpu_module_body):\n            alloc.finalize()\n        q_proj_norm(qkv, q_norm_weight, kv_norm_weight, freqs, positions, swa_loc, swa_cache, q_lora, q_lora_scale,\n                    page_size, page_stride, q_eps, kv_eps, split_stride).launch(grid=(n_rows, 2, 1),\n                                                                               block=(NTHR, 1, 1), stream=stream)  # fmt: skip\n\n    return launch\n"
+      }
+    ]
+  }
+}
