@@ -49,6 +49,12 @@ group='gh-aw-durable-shepherd'
 [[ $(grep -c "group: \"$group\"" "$lock") == 1 ]] || { echo "$lock has no group $group" >&2; exit 1; }
 sed -i "s/group: \"$group\"/group: \"$group-\${{ inputs.issue }}\"/" "$lock"
 
+# The session only helps the next round, which continues an earlier one without it. So a failed upload of it must not discard
+# what this round decided.
+upload='      - name: Upload durable checkpoint artifact'
+[[ $(grep -cxF "$upload" "$lock") == 1 ]] || { echo "$lock has no step that uploads the session" >&2; exit 1; }
+sed -i "/^$upload\$/a\\        continue-on-error: true" "$lock"
+
 code=0
 stale=()
 for source in "${sources[@]}"; do

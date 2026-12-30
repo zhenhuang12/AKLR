@@ -378,6 +378,13 @@ def test_every_issue_has_a_session_and_a_group_of_its_own():
     lock = yaml.safe_load((ROOT / ".github/workflows/shepherd.lock.yml").read_text())
     assert FRONTMATTER["engine"]["durable"]["retention-days"] == 65
     assert lock["concurrency"]["group"] == "gh-aw-durable-shepherd-${{ inputs.issue }}"
+    # The next round then continues an earlier session, see find_session in common/dispatch.py.
+    [upload] = [
+        step for step in lock["jobs"]["agent"]["steps"] if step.get("id") == "upload_durable_checkpoint"
+    ]
+    assert upload["continue-on-error"] is True, (
+        "a session that is not saved must not undo what the round decided"
+    )
 
 
 def test_a_comment_on_a_stack_upgrade_is_handed_over_with_the_person_who_asked(tmp_path):
