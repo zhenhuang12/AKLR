@@ -171,6 +171,17 @@ def test_only_shepherd_writes_the_comments_of_a_request():
         assert job["permissions"] == {"actions": "read", "contents": "read"}
 
 
+def test_a_step_reads_only_what_an_earlier_step_left():
+    # GitHub gives an empty text otherwise, such as no token.
+    for path in sorted((ROOT / ".github/workflows").glob("*.lock.yml")):
+        for name, job in yaml.safe_load(path.read_text())["jobs"].items():
+            later = {step["id"] for step in job.get("steps", ()) if "id" in step}
+            for step in job.get("steps", ()):
+                read = set(re.findall(r"steps\.([\w-]+)\.", json.dumps(step)))
+                assert not read & later, (path.name, name, step.get("name"))
+                later.discard(step.get("id"))
+
+
 def test_a_job_that_calls_a_workflow_grants_what_the_jobs_of_it_need():
     # GitHub refuses to start the whole run otherwise. What gh-aw's jobs need can change with its version.
     workflows = ROOT / ".github/workflows"

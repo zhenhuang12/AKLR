@@ -55,6 +55,24 @@ upload='      - name: Upload durable checkpoint artifact'
 [[ $(grep -cxF "$upload" "$lock") == 1 ]] || { echo "$lock has no step that uploads the session" >&2; exit 1; }
 sed -i "/^$upload\$/a\\        continue-on-error: true" "$lock"
 
+# gh-aw 1.4.8 checks the repository out with the App's token before the step that makes the token, so a round that opens a pull
+# request fails. Put that step first.
+python3 - "$lock" <<'EOF'
+import sys
+from pathlib import Path
+
+lock = Path(sys.argv[1])
+before, job, rest = lock.read_text().partition("\n  safe_outputs:\n")
+first, *steps = rest.split("\n      - name: ")
+names = [step.split("\n", 1)[0] for step in steps]
+if any(names.count(name) != 1 for name in ("Generate GitHub App token", "Checkout repository (gh-aw default)")):
+    sys.exit(f"{lock} has other steps in safe_outputs")
+token, checkout = names.index("Generate GitHub App token"), names.index("Checkout repository (gh-aw default)")
+if checkout < token:
+    steps.insert(checkout, steps.pop(token))
+lock.write_text(before + job + "\n      - name: ".join([first, *steps]))
+EOF
+
 code=0
 stale=()
 for source in "${sources[@]}"; do
