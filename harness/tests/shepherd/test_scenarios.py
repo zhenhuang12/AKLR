@@ -171,6 +171,22 @@ def test_only_shepherd_writes_the_comments_of_a_request():
         assert job["permissions"] == {"actions": "read", "contents": "read"}
 
 
+def test_a_job_that_calls_a_workflow_grants_what_the_jobs_of_it_need():
+    # GitHub refuses to start the whole run otherwise. What gh-aw's jobs need can change with its version.
+    workflows = ROOT / ".github/workflows"
+    called = 0
+    for name in WORKERS:
+        for caller in yaml.safe_load((workflows / f"{name}.yml").read_text())["jobs"].values():
+            if "uses" not in caller:
+                continue
+            called += 1
+            jobs = yaml.safe_load((ROOT / caller["uses"]).read_text())["jobs"]
+            for job_name, job in jobs.items():
+                for scope, access in job["permissions"].items():
+                    assert caller["permissions"].get(scope) in (access, "write"), (name, job_name, scope)
+    assert called
+
+
 def test_requests_and_wakes_start_rounds_one_after_the_other():
     jobs = EVENTS["jobs"]
     assert jobs["request"]["concurrency"] == jobs["wake"]["concurrency"]

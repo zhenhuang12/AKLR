@@ -51,6 +51,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+      # Two of gh-aw's own jobs ask for it, for their telemetry. The agent's job does not get it.
+      id-token: write
       issues: write
       pull-requests: read
     secrets: inherit
