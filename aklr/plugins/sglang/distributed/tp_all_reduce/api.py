@@ -23,14 +23,14 @@ Inside a graph capture the route takes only the custom all-reduce's calls (the q
 and of those only a width the group agreed on outside a capture: SGLang's warm-up runs of each graph, eager, call it
 first, and the op's dispatcher serves no Point inside a capture that never ran outside one. A width first called inside
 a capture stays SGLang's (``not_warmed``), with no agreement: that is a collective over the CPU group and may set up a
-kernel group. A capture does not vote (``failstop``) either: a replay runs no host code, so a wait that gave up in one is
-seen at the group's next served call outside a graph, the words being sticky.
+kernel group.
 
 The op's kernel waits inside itself on every other rank of the group, so every rank must take the dispatcher's
 verdict alike: at a width's first call, every rank's at the same point, the group agrees on its ranks' verdicts
 over its CPU group, and the serving kernel's group is set up through its package's ``runtime.setup(cpu_group,
 rank, world, device)`` (once a package, group and device; None where it cannot be), its waits given up no sooner
-than ``WAIT_SECONDS``, its ``health[0]`` voted on after every call (``failstop``). A width any rank declines, or
+than ``WAIT_SECONDS``. A rank whose wait gives up goes on with a wrong sum: no vote after a call stops the group (a
+blocking collective over the CPU group after every call costs the prefill's host time). A width any rank declines, or
 whose kernel group any rank cannot set up, stays SGLang's. ``AKLR_DISABLE=tp_all_reduce@1.0`` turns the route off.
 While exporting (``AKLR_EXPORT``) the agreement's probe is the call's own rows and every later call of a declined
 width is still asked, so the export counts every call the route takes."""
@@ -45,7 +45,6 @@ import torch.distributed as dist
 
 from aklr.core.platform import env
 from aklr.core.runtime.dispatch import FallbackReason, api
-from aklr.plugins.sglang.distributed.tp_all_reduce import failstop
 from aklr.plugins.sglang.distributed.tp_all_reduce.contract import TP_ALL_REDUCE
 from aklr.plugins.sglang.hook import sglang_route
 from aklr.plugins.sglang.models.deepseek_v41.api import serves_flash
@@ -71,11 +70,10 @@ def tp_all_reduce(inp, tp_size=4, codec="int6", out=None): ...
 
 
 def forget() -> None:
-    """Forget every width's verdict, every kernel group set up and watched (a test's fresh process)."""
+    """Forget every width's verdict and every kernel group set up (a test's fresh process)."""
     _AGREED.clear()
     _GROUPS.clear()
     _SEEN.clear()
-    failstop.WATCHES.clear()
 
 
 def _capturing() -> bool:
@@ -146,14 +144,13 @@ def _agree(group, probe: torch.Tensor, codec: str):
 
 
 def _set_up(group, device: torch.device, package: str):
-    """The kernel package's group over SGLang's group on ``device``, set up and watched once."""
+    """The kernel package's group over SGLang's group on ``device``, set up once."""
     key = (group.unique_name, device, package)
     if key not in _GROUPS:
         runtime = importlib.import_module(f"{package}.runtime")
         kernel = runtime.setup(group.cpu_group, group.rank_in_group, group.world_size, device)
         if kernel is not None:
             kernel.wait_seconds = max(kernel.wait_seconds, WAIT_SECONDS)
-            failstop.watch(kernel, group.unique_name, device)
         _GROUPS[key] = kernel
     return _GROUPS[key]
 
@@ -199,8 +196,6 @@ def _all_reduce_out_place(self, input_, outplace_all_reduce_method):
             f"aklr tp_all_reduce: this rank's dispatcher declines ({out.value}) the {codec} all-reduce every rank of "
             f"{self.unique_name} agreed to serve ({TP_ALL_REDUCE.contract_id} in AKLR_DISABLE runs SGLang's)"
         )
-    if not capturing:
-        failstop.check(self.unique_name, x.device, self.cpu_group)
     if (rows := x.shape[0]) not in _SEEN:
         _SEEN.add(rows)
         _LOGGER.info("aklr tp_all_reduce: %s rows of %s, %s", rows, x.shape[1], codec)

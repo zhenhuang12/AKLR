@@ -5,7 +5,8 @@
 all-reduce (``GroupCoordinator._all_reduce_out_place`` with method ``qr``, the prefill sums) or to aiter's custom
 all-reduce (method ``ca``, the decode sums, inside a CUDA graph), served by AKLR's ``tp_all_reduce`` at the group's
 codec (``bf16`` for the custom all-reduce): the ranks agree on the dispatcher's verdict once a width, outside a graph
-capture, the serving kernel's group is set up through its runtime and watched; every other call stays sglang's."""
+capture, the serving kernel's group is set up through its runtime, and no call votes on its give-up word; every other
+call stays sglang's."""
 
 import inspect
 import sys
@@ -66,7 +67,7 @@ class Runtime:
 
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
-    """No width agreed, no group set up or watched, DeepSeek-V4.1-Flash built, no graph captured."""
+    """No width agreed, no group set up, DeepSeek-V4.1-Flash built, no graph captured."""
     api.forget()
     monkeypatch.setattr(Built, "flash", True)
     yield
@@ -206,16 +207,14 @@ def test_auto_takes_the_call_where_sglang_resolves_it(op, runtime, resolved, cod
     assert ROUTE(coordinator(resolved="pynccl"), rows(), "auto") is FallbackReason.OUT_OF_CONTRACT
 
 
-def test_a_width_agreed_outside_a_capture_is_served_inside_it_without_a_vote(op, runtime, monkeypatch):
+def test_a_width_agreed_outside_a_capture_is_served_inside_it(op, runtime, monkeypatch):
     ROUTE(coordinator(), rows(), "ca")
-    checks = []
-    monkeypatch.setattr(failstop, "check", lambda *args: checks.append(args))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
     out = ROUTE(coordinator(), rows(48 * 6, WIDTH), "ca")
     assert out.shape == (48 * 6, WIDTH) and len(op.calls) == 2
-    # agreed once, outside the capture; the capture neither gathers nor votes
-    assert len(op.asked) == 1 and len(runtime.calls) == 1 and not checks
+    # agreed once, outside the capture; the capture does not gather
+    assert len(op.asked) == 1 and len(runtime.calls) == 1
 
 
 def test_a_width_first_called_inside_a_capture_stays_sglangs_without_an_agreement(op, runtime, capturing):
@@ -290,11 +289,13 @@ def test_a_rank_whose_dispatcher_declines_an_agreed_width_raises(monkeypatch, ru
         ROUTE(coordinator(), rows(), "qr")
 
 
-def test_a_wait_that_gave_up_stops_the_rank_at_its_next_call(op, runtime):
+def test_a_served_call_neither_watches_nor_votes_on_the_kernels_give_up_word(op, runtime, monkeypatch):
+    checks = []
+    monkeypatch.setattr(failstop, "check", lambda *args: checks.append(args))
     ROUTE(coordinator(), rows(), "qr")
     runtime.group.health[0] = 1
-    # the call after the failing one queues its word; the one after reads it
-    ROUTE(coordinator(), rows(), "qr")
-    with pytest.raises(RuntimeError, match="gave up"):
-        ROUTE(coordinator(), rows(), "qr")
-    assert failstop.WATCHES
+    # a rank whose wait gave up goes on: no vote over the CPU group, no copy of its word
+    out = ROUTE(coordinator(), rows(), "qr")
+    out = ROUTE(coordinator(), rows(), "qr")
+    assert torch.equal(out, rows() * 2) and len(op.calls) == 3
+    assert not checks and not failstop.WATCHES
