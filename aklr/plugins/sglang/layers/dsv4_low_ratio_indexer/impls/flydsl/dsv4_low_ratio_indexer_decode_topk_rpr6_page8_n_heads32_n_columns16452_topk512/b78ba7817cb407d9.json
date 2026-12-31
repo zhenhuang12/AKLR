@@ -1,0 +1,181 @@
+{
+  "schema_version": 5,
+  "name": "dsv4_low_ratio_indexer_decode_topk_rpr6_page8_n_heads32_n_columns16452_topk512",
+  "contract_id": "dsv4_low_ratio_indexer_decode_topk@1.0",
+  "description": "DeepSeek-V4.1's low-ratio indexer on decode and target verify (sglang's low_ratio_index_topk_hip_decode: aiter's row-group FP4 paged MQA logits, then the paged top-k). Row r sees the first seq_lens[r] keys of its pages, key j in slot j % 64 of page page_table[r, j // 64]. Its score of key j is sum_h weights[r, h] * relu(q[r, h] . k_j), q and k decoded as E2M1 times their E8M0 scale per 32 dims. out[r] holds the slots page_table[r, j // 64] * 64 + j % 64 of the row's selected keys, in any order, then -1: every visible key when seq_lens[r] <= topk, else the topk best scored.",
+  "op_type": "dsv4_low_ratio_indexer",
+  "axes": {
+    "n_rows": {
+      "type": "var",
+      "description": "Rows of the call: a request's rows_per_request verify rows back to back (one a request on decode)."
+    },
+    "n_heads": {
+      "type": "const",
+      "value": 32,
+      "description": "Index heads, all of them on every rank (DeepSeek-V4.1-Flash: 32)."
+    },
+    "n_pages": {
+      "type": "var",
+      "description": "64-slot pages of the ratio's index-K pool: any size (a schema serving one serves them all)."
+    },
+    "n_columns": {
+      "type": "const",
+      "value": 16452,
+      "description": "Page-table columns: the server's widest context at the ratio, in pages, padded, then four guard columns (8260 for 528384 keys)."
+    },
+    "topk": {
+      "type": "const",
+      "value": 512,
+      "description": "Keys a row selects: index_topk."
+    }
+  },
+  "attrs": {
+    "rows_per_request": 6,
+    "page8": true
+  },
+  "inputs": {
+    "q_fp4": {
+      "shape": [
+        "n_rows",
+        "n_heads",
+        128
+      ],
+      "dtype": "float4_e2m1",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Each row's index query per head, 128 dims, the lower nibble the even dim."
+    },
+    "q_scale": {
+      "shape": [
+        "n_rows",
+        1,
+        4,
+        16,
+        4
+      ],
+      "dtype": "float8_e8m0",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -5,
+        "log2_hi": -2
+      },
+      "description": "The query's E8M0 scale of head h and dims [32 c, 32 c + 32) at [row, 0, c, h % 16, h // 16]; the slots of heads past n_heads are not read."
+    },
+    "weights": {
+      "shape": [
+        "n_rows",
+        "n_heads"
+      ],
+      "dtype": "bfloat16",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "Each row's head weights, the head-weight scale already applied."
+    },
+    "k_payload": {
+      "shape": [
+        "n_pages",
+        1,
+        4,
+        64,
+        32
+      ],
+      "dtype": "float4_e2m1",
+      "distribution": {
+        "kind": "finite"
+      },
+      "description": "The index keys' E2M1 codes, 64 slots a page, in the page8 attr's byte order."
+    },
+    "k_scale": {
+      "shape": [
+        "n_pages",
+        1,
+        4,
+        64
+      ],
+      "dtype": "float8_e8m0",
+      "distribution": {
+        "kind": "log_uniform",
+        "log2_lo": -5,
+        "log2_hi": -2
+      },
+      "description": "The index keys' E8M0 scales, one a key per 32 dims, in the page8 attr's byte order."
+    },
+    "page_table": {
+      "shape": [
+        "n_rows",
+        "n_columns"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "shared_page_rows",
+        "lo": 0,
+        "hi": "n_pages - 1",
+        "group": 6
+      },
+      "description": "Each row's pages, then padding and four guard columns, every entry a page of the pool; a request's rows hold the same row, a kernel may read the first of them."
+    },
+    "seq_lens": {
+      "shape": [
+        "n_rows"
+      ],
+      "dtype": "int32",
+      "distribution": {
+        "kind": "shared_page_rows",
+        "lo": 0,
+        "hi": 9216,
+        "group": 6
+      },
+      "description": "Each row's visible keys, at most (n_columns - 4) * 64; non-decreasing over a request's rows. Drawn the same over a request's rows, up to the 9216 keys of the 8K-in / 1K-out workload."
+    }
+  },
+  "outputs": {
+    "out": {
+      "shape": [
+        "n_rows",
+        "topk"
+      ],
+      "dtype": "int32",
+      "description": "Each row's selected slots in any order, then -1."
+    }
+  },
+  "workloads": [
+    {
+      "axes": {
+        "n_rows": 96,
+        "n_pages": 1326957
+      }
+    }
+  ],
+  "layout_variants": {
+    "by_name": {
+      "row_major": {
+        "layouts": {},
+        "detect_facts": []
+      }
+    }
+  },
+  "compare": {
+    "determinism": "bounded"
+  },
+  "kernel": {
+    "language": "flydsl",
+    "targets": [
+      {
+        "arch": "gfx950",
+        "hardware": "MI355X"
+      }
+    ],
+    "requires": {
+      "flydsl": ">=0.4.2"
+    },
+    "entry_point": "kernel.py::run",
+    "sources": [
+      {
+        "path": "kernel.py",
+        "content": "\"\"\"FlyDSL DeepSeek-V4.1 low-ratio indexer on decode and target verify (gfx950): FP4 paged MQA logits of a request's\nverify rows, then each row's top-k as pool slots.\n\nscore[r, j] = sum_h weights[r, h] * relu(q[r, h] . k_j)    (32 heads x 128 E2M1 dims, E8M0 scale a 32 dims)\n\nTwo launches on the current stream:\n\n1. Logits. A workgroup's four waves take pages of one request (a wave a page, strided over the grid's slices). A\n   wave loads the page's 64 keys (page8 layout, q = s // 8, t = s % 8: chunk c of slot s at\n   q * 512 + ((t % 4) * 4 + c) * 32 + (t // 4) * 16, its scale at q * 32 + c * 8 + t; tile nt's lane (g, l) takes\n   slot (l // 2) * 8 + (l % 2) * 4 + nt, so lane (g, l)'s scale dword holds the bytes of tiles 0..3) once and scores\n   its workgroup's share of the request's rows from them (_ROW_GROUPS workgroups split a request's rows): per 16-key tile and 16-head M-tile one v_mfma_scale_f32_16x16x128_f8f6f4\n   (fp4 x fp4, the E8M0 scales applied by the MFMA), relu, times the head weights, summed over the lane's 8\n   heads, then a permlane32 / permlane16 sum over the four lane groups. Row r's scores land, as their\n   order-preserving i32 keys, in a 4-byte scratch row of (n_columns - 4) * 64 keys; a store past seq_lens[r] is dropped by its buffer descriptor.\n2. Top-k. One 1024-thread workgroup a row: a radix select over the top 23 bits of the scores' order-preserving\n   keys (a 12-bit then an 11-bit pass, an LDS histogram each, the first 9216 keys read once into VGPRs) finds\n   the bin of the k-th largest key, then a pass writes the slots of the keys above the bin and as many in it as\n   remain; positions past min(topk, seq_lens[r]) get -1. A bin spans 512 ulps, at most 2^-14 of its keys'\n   magnitude, inside the contract's tie of 2^-14 of the row's largest score. A row of at most topk keys selects\n   all of them through the same path.\n\nThe scratch is written by launch 1 before launch 2 reads it, both on one stream, and only at the keys a row sees.\n\"\"\"\n\nimport functools\n\nimport flydsl.compiler as flyc\nimport flydsl.expr as fx\nimport torch\nfrom flydsl._mlir import ir\nfrom flydsl._mlir.dialects import arith as _arith\nfrom flydsl._mlir.dialects import llvm as _llvm\nfrom flydsl._mlir.dialects import rocdl as _rocdl\nfrom flydsl.compiler import from_c_void_p\nfrom flydsl.expr import gpu, range_constexpr, rocdl\nfrom flydsl.expr.typing import T\n\n_PAGE, _HEADS, _DIM = 64, 32, 128\n_PAYLOAD_BYTES, _SCALE_BYTES = 4096, 256  # a page's E2M1 codes and E8M0 scales\n_Q_ROW_BYTES, _QS_ROW_BYTES = _HEADS * _DIM // 2, 256\n_GUARD = 4\n_WAVES, _THREADS = 2, 128\n_CONTEXT_PAGES = (\n    144  # pages of the 9216-key context: the logits grid gives each wave one of them, longer rows loop\n)\n_CONTEXT_KEYS = _CONTEXT_PAGES * _PAGE\n# the score scratch holds key i of row r at word ((i // _CONTEXT_KEYS) * n_rows + r) * _CONTEXT_KEYS + i % _CONTEXT_KEYS:\n# every row's context lies in one contiguous span, not one span per 2 MB row stride\n_ROW_GROUPS = 2  # workgroups sharing a request's pages: one reads each page from L2 once for all its rows\n_TOPK_THREADS = 1024\n# radix digits over the key's top 22 bits (a bin then spans 2^-13 of its value); every digit's\n# bin count is a multiple of the thread count\n_PASS_BITS = (12, 10)\n_RADIX_PASSES = len(_PASS_BITS)\n_BINS = 1 << max(_PASS_BITS)\n_CACHED_CHUNKS = 9  # top-k chunks a thread keeps in VGPRs: 9216 keys, the 8K-in / 1K-out context\n_VEC = 4  # consecutive cached keys a top-k thread loads at once\n_FP4 = 4  # cbsz / blgp of E2M1 operands\n_WRITE_THROUGH = 0x11  # buffer cache policy sc0 | sc1 (system scope) on gfx950\n_HIST_WORDS = _BINS\n\n\ndef _uniform(value):\n    i32 = ir.IntegerType.get_signless(32)\n    return fx.Int32(_rocdl.readfirstlane(i32, fx.as_ir_value(value)))\n\n\ndef _swap2(a, b, bit):\n    \"\"\"v_permlane{32,16}_swap with two different operands: (vdst', src0').\"\"\"\n    i32 = ir.IntegerType.get_signless(32)\n    ai = _arith.BitcastOp(i32, fx.as_ir_value(a)).result\n    bi = _arith.BitcastOp(i32, fx.as_ir_value(b)).result\n    op = _rocdl.permlane16_swap if bit == 4 else _rocdl.permlane32_swap\n    pair = op(ir.Type.parse(\"!llvm.struct<(i32, i32)>\"), ai, bi, False, True)\n    parts = [_llvm.ExtractValueOp(i32, pair, [i]).result for i in range(2)]\n    return [fx.Float32(_arith.BitcastOp(ir.F32Type.get(), v).result) for v in parts]\n\n\ndef _paired_group_sums(t):\n    \"\"\"Four tiles' sums over the four 16-lane groups: afterwards lane group j holds tile j's (key 16 j + l).\"\"\"\n    lo, hi = _swap2(t[0], t[2], 5)\n    s02 = lo + hi\n    lo, hi = _swap2(t[1], t[3], 5)\n    s13 = lo + hi\n    lo, hi = _swap2(s02, s13, 4)\n    return lo + hi\n\n\ndef _ordered_key(score):\n    \"\"\"A float32 score as an i32 whose unsigned order is the score's order (-0.0 as 0.0).\"\"\"\n    # adding +0.0 turns -0.0 into +0.0 (round to nearest) and leaves every other score unchanged\n    bits = (fx.Float32(score) + fx.Float32(0.0)).bitcast(fx.Int32)\n    return bits ^ ((bits >> fx.Int32(31)) | fx.Int32(-(1 << 31)))\n\n\ndef _operand(v4):\n    \"\"\"16 bytes of E2M1 codes (i32x4) as the MFMA's 8-dword operand, the upper half unused by fp4.\"\"\"\n    v = fx.Vector(v4)\n    return fx.Vector.from_elements([v[i] for i in range(4)] + [fx.Int32(0) for _ in range(4)], dtype=fx.Int32)\n\n\ndef _bf16_pair(word):\n    \"\"\"An i32 of two bf16 -> (low, high) as float32.\"\"\"\n    w = fx.Int32(word)\n    lo = (w << fx.Int32(16)).bitcast(fx.Float32)\n    hi = (w & fx.Int32(-65536)).bitcast(fx.Float32)\n    return lo, hi\n\n\ndef _buffer(ptr, nbytes):\n    return rocdl.get_buffer_rsrc(rocdl.make_buffer_ptr(ptr, num_records_bytes=nbytes))\n\n\ndef _score_words(n_rows, n_columns):\n    width = (n_columns - _GUARD) * _PAGE\n    return -(-width // _CONTEXT_KEYS) * n_rows * _CONTEXT_KEYS\n\n\ndef _seq_len(SL, n_rows, row):\n    \"\"\"Row's seq_lens entry through the scalar cache (one SMEM load, no VGPR round trip).\"\"\"\n    return rocdl.s_buffer_load(rocdl.make_buffer_ptr(SL, num_records_bytes=n_rows * 4), row)\n\n\n@functools.cache\ndef _build_logits(n_rows, rpr, n_columns, split, groups):\n    \"\"\"The logits kernel of n_rows rows, rpr a request, a table of n_columns columns and split slices a request,\n    its rows split over groups workgroups of each slice.\"\"\"\n    n_req = n_rows // rpr\n    rows = rpr // groups\n    width = (n_columns - _GUARD) * _PAGE\n    table_row_bytes = n_columns * 4\n    score_bytes = _score_words(n_rows, n_columns) * 4\n    q_words = rows * _Q_ROW_BYTES // 4\n    q_vecs = q_words // 4\n    assert q_vecs % _THREADS == 0\n\n    @fx.struct\n    class Shared:\n        q: fx.Array[fx.Int32, q_words, 16]\n\n    @flyc.kernel(known_block_size=[_THREADS, 1, 1])\n    def logits_kern(\n        Q: fx.Pointer,\n        QS: fx.Pointer,\n        WT: fx.Pointer,\n        KP: fx.Pointer,\n        KS: fx.Pointer,\n        PT: fx.Pointer,\n        SL: fx.Pointer,\n        LG: fx.Pointer,\n    ):\n        tid = fx.thread_idx.x\n        lane = tid % 64\n        wave = _uniform(tid // 64)\n        l = lane % 16\n        g = lane // 16\n        b = fx.block_idx.y // groups\n        row0 = b * rpr + (fx.block_idx.y % groups) * rows\n        sp = fx.block_idx.x\n        zero = fx.Int32(0)\n        q_rs = _buffer(Q, n_rows * _Q_ROW_BYTES)\n        qs_rs = _buffer(QS, n_rows * _QS_ROW_BYTES)\n        w_rs = _buffer(WT, n_rows * _HEADS * 2)\n        pt_smem = rocdl.make_buffer_ptr(\n            PT + fx.Int64(b * rpr) * fx.Int64(table_row_bytes), num_records_bytes=table_row_bytes\n        )\n        lg_rs = _buffer(LG, score_bytes)\n\n        # seq_lens never decrease over a request's rows: the group's last row is its longest\n        mx = _seq_len(SL, n_rows, row0 + (rows - 1))\n        mx = (mx < zero).select(zero, mx)\n        mx = (mx > fx.Int32(width)).select(fx.Int32(width), mx)\n        npages = (mx + (_PAGE - 1)) // _PAGE\n\n        # the group's queries are staged in LDS once, not loaded from L2 by every wave for every page\n        allocator = fx.SharedAllocator()\n        storage = allocator.allocate(Shared)\n        q_lds = storage.q.peek().view(fx.make_layout(q_words, 1))\n        q_base = row0 * _Q_ROW_BYTES\n        for k in range_constexpr(q_vecs // _THREADS):\n            vi = fx.Int32(tid) + k * _THREADS\n            words = fx.Vector(rocdl.raw_ptr_buffer_load(T.i32x4, q_rs, q_base + vi * 16, zero))\n            for e in range_constexpr(4):\n                q_lds[vi * 4 + e] = fx.Int32(words[e])\n        gpu.barrier()\n\n        zero4 = fx.Vector.filled(4, 0.0, fx.Float32)\n        fzero = fx.Float32(0.0)\n        for page in range(sp * _WAVES + wave, npages, split * _WAVES):\n            pos = fx.Int32(page)\n            # the queries' LDS reads do not depend on the page: issued first, their latency hides under the page id's\n            qa = []\n            for n in range_constexpr(rows):\n                ops = []\n                for mi in range_constexpr(2):\n                    w0 = (n * _HEADS + mi * 16 + l) * (_DIM // 8) + g * 4\n                    ops.append(\n                        fx.Vector.from_elements(\n                            [fx.Int32(q_lds[w0 + e]) for e in range(4)] + [fx.Int32(0) for _ in range(4)],\n                            dtype=fx.Int32,\n                        )\n                    )\n                qa.append(ops)\n            # the page index is wave-uniform: the scalar cache returns the id straight into an SGPR\n            pid = fx.Int32(rocdl.s_buffer_load(pt_smem, pos))\n            kp_rs = _buffer(KP + fx.Int64(pid) * _PAYLOAD_BYTES, _PAYLOAD_BYTES)\n            ks_rs = _buffer(KS + fx.Int64(pid) * _SCALE_BYTES, _SCALE_BYTES)\n            # page8: lane l's tile nt is slot (l // 2) * 8 + (l % 2) * 4 + nt, so its four tiles' chunk-g scales\n            # are one dword\n            ksc = fx.Int32(\n                rocdl.raw_ptr_buffer_load(T.i32, ks_rs, fx.Int32((l // 2) * 32 + g * 8 + (l % 2) * 4), zero)\n            )\n            kb = []\n            for nt in range_constexpr(4):\n                koff = (l // 2) * 512 + (nt * 4 + g) * 32 + (l % 2) * 16\n                kb.append(_operand(rocdl.raw_ptr_buffer_load(T.i32x4, kp_rs, fx.Int32(koff), zero)))\n            # every row's query scales and head weights, issued behind the page's K loads so the\n            # page id's wait does not cover them\n            qsc, wf = [], []\n            for n in range_constexpr(rows):\n                row = row0 + n\n                qsc.append(\n                    fx.Int32(\n                        rocdl.raw_ptr_buffer_load(\n                            T.i32, qs_rs, fx.Int32(row * _QS_ROW_BYTES + g * 64 + l * 4), zero\n                        )\n                    )\n                )\n                ws = []\n                for mi in range_constexpr(2):\n                    woff = (row * _HEADS + mi * 16 + g * 4) * 2\n                    wv = fx.Vector(rocdl.raw_ptr_buffer_load(T.i32x2, w_rs, fx.Int32(woff), zero))\n                    h0, h1 = _bf16_pair(wv[0])\n                    h2, h3 = _bf16_pair(wv[1])\n                    ws.append([h0, h1, h2, h3])\n                wf.append(ws)\n            chunk = pos // _CONTEXT_PAGES\n            inner = (pos - chunk * _CONTEXT_PAGES) * _PAGE + (l // 2) * 8 + (l % 2) * 4 + g\n            # a wave whose page loads are issued takes issue priority through its MFMAs and stores, so the CU's\n            # waves still waiting on their page do not interleave with it\n            rocdl.s_setprio(1)\n            for n in range_constexpr(rows):\n                tiles = []\n                for nt in range_constexpr(4):\n                    s = None\n                    for mi in range_constexpr(2):\n                        acc = fx.Vector(\n                            rocdl.mfma_scale_f32_16x16x128_f8f6f4(\n                                T.f32x4, [qa[n][mi], kb[nt], zero4, _FP4, _FP4, mi, qsc[n], nt, ksc]\n                            )\n                        )\n                        for e in range_constexpr(4):\n                            v = acc[e]\n                            v = (v > fzero).select(v, fzero)\n                            s = v * wf[n][mi][e] if s is None else fx.fma(v, wf[n][mi][e], s)\n                    tiles.append(s)\n                val = _ordered_key(_paired_group_sums(tiles))\n                # a score past a shorter row's length stays in its own context span; top-k never reads it\n                off = ((chunk * n_rows + row0 + n) * _CONTEXT_KEYS + inner) * 4\n                # sc0 | sc1: written through to memory, so the kernel's end has no dirty L2 lines to flush before\n                # the top-k (whose rows' workgroups sit on other XCDs) reads them\n                rocdl.raw_ptr_buffer_store(\n                    fx.as_ir_value(val),\n                    lg_rs,\n                    fx.as_ir_value(off),\n                    fx.as_ir_value(zero),\n                    aux=ir.IntegerAttr.get(ir.IntegerType.get_signless(32), _WRITE_THROUGH),\n                )\n            rocdl.s_setprio(0)\n\n    @flyc.jit\n    def launch(\n        Q: fx.Pointer,\n        QS: fx.Pointer,\n        WT: fx.Pointer,\n        KP: fx.Pointer,\n        KS: fx.Pointer,\n        PT: fx.Pointer,\n        SL: fx.Pointer,\n        LG: fx.Pointer,\n        stream: fx.Stream,\n    ):\n        logits_kern(Q, QS, WT, KP, KS, PT, SL, LG).launch(\n            grid=(split, n_req * groups, 1), block=(_THREADS, 1, 1), stream=stream\n        )\n\n    return launch\n\n\n@functools.cache\ndef _build_topk(n_rows, n_columns, topk):\n    \"\"\"The top-k kernel: one workgroup a row.\"\"\"\n    width = (n_columns - _GUARD) * _PAGE\n    table_row_bytes = n_columns * 4\n    score_bytes = _score_words(n_rows, n_columns) * 4\n    block_scan = fx.coop.BlockScan[fx.Int32, _TOPK_THREADS]\n\n    @fx.struct\n    class Shared:\n        hist: fx.Array[fx.Int32, 2 * _HIST_WORDS, 16]\n        meta: fx.Array[fx.Int32, 8, 16]\n        scan: block_scan.SharedStorage\n\n    @flyc.kernel(known_block_size=[_TOPK_THREADS, 1, 1])\n    def topk_kern(LG: fx.Pointer, PT: fx.Pointer, SL: fx.Pointer, OUT: fx.Pointer):\n        tid = fx.Int32(fx.thread_idx.x)\n        r = fx.block_idx.x\n        zero = fx.Int32(0)\n        one = fx.Int32(1)\n        sign = fx.Int32(-(1 << 31))\n        length = _seq_len(SL, n_rows, r)\n        length = (length < zero).select(zero, length)\n        length = (length > fx.Int32(width)).select(fx.Int32(width), length)\n        lg_all = _buffer(LG, score_bytes)\n        ctx_len = (length > fx.Int32(_CONTEXT_KEYS)).select(fx.Int32(_CONTEXT_KEYS), length)\n        lg_rs = _buffer(LG + fx.Int64(r) * fx.Int64(_CONTEXT_KEYS * 4), ctx_len * 4)\n        pt_rs = _buffer(PT + fx.Int64(r) * fx.Int64(table_row_bytes), table_row_bytes)\n        out_rs = _buffer(OUT + fx.Int64(r) * fx.Int64(topk * 4), topk * 4)\n        kmin = (length < fx.Int32(topk)).select(length, fx.Int32(topk))\n\n        allocator = fx.SharedAllocator()\n        storage = allocator.allocate(Shared)\n        hist = storage.hist.peek().view(fx.make_layout(2 * _HIST_WORDS, 1))\n        meta = storage.meta.peek().view(fx.make_layout(8, 1))\n        scan = storage.scan.peek()\n\n        # the logits kernel stores each score as its ordered key\n        def key_of(i):\n            chunk = i // _CONTEXT_KEYS\n            word = (chunk * n_rows + r) * _CONTEXT_KEYS + (i - chunk * _CONTEXT_KEYS)\n            return fx.Int32(rocdl.raw_ptr_buffer_load(T.i32, lg_all, word * 4, zero))\n\n        chunks = (length + (_TOPK_THREADS - 1)) // _TOPK_THREADS\n        chunks_hi = (chunks > fx.Int32(_CACHED_CHUNKS)).select(chunks, fx.Int32(_CACHED_CHUNKS))\n        # the first chunks' keys stay in VGPRs over all passes, read _VEC consecutive keys a load (one page a\n        # vector); a key past the row is never counted, whatever its load returned\n        cached_i, cached, cached_pid = [], [], []\n        for v in range_constexpr(_CACHED_CHUNKS // _VEC):\n            i0 = tid * _VEC + v * _VEC * _TOPK_THREADS\n            words = fx.Vector(rocdl.raw_ptr_buffer_load(T.i32x4, lg_rs, i0 * 4, zero))\n            for e in range_constexpr(_VEC):\n                cached_i.append(i0 + e)\n                cached.append(fx.Int32(words[e]))\n        for c in range_constexpr(_CACHED_CHUNKS // _VEC * _VEC, _CACHED_CHUNKS):\n            i = tid + c * _TOPK_THREADS\n            cached_i.append(i)\n            cached.append(fx.Int32(rocdl.raw_ptr_buffer_load(T.i32, lg_rs, i * 4, zero)))\n        # positions past the selection\n        for c in range_constexpr((topk + _TOPK_THREADS - 1) // _TOPK_THREADS):\n            i = tid + c * _TOPK_THREADS\n            if (i >= kmin) & (i < fx.Int32(topk)):\n                rocdl.raw_ptr_buffer_store(\n                    fx.as_ir_value(fx.Int32(-1)), out_rs, fx.as_ir_value(i * 4), fx.as_ir_value(zero)\n                )\n        if tid == zero:\n            meta[2] = zero\n            meta[3] = zero\n        # two histogram buffers, alternating by pass: the prologue zeroes pass 0's, pass 0 zeroes pass 1's before\n        # its atomics (pass 0's barriers order those stores before pass 1's atomics), so no pass after the first\n        # starts with a zeroing barrier\n        for z in range_constexpr((1 << _PASS_BITS[0]) // _TOPK_THREADS):\n            hist[tid + z * _TOPK_THREADS] = zero\n        # the prologue's zeroing barrier comes after the cached loads are issued, so their latency overlaps it\n        gpu.barrier()\n        hist_base = fx.get_iter(hist)\n        prefix = zero\n        mask = zero\n        kk = kmin\n        for p in range_constexpr(_RADIX_PASSES):\n            bits = _PASS_BITS[p]\n            n_bins = 1 << bits\n            per_thread = n_bins // _TOPK_THREADS  # consecutive bins a thread sums before the block scan\n            shift = 32 - sum(_PASS_BITS[: p + 1])\n            digit = fx.Int32(n_bins - 1)\n            buf = (p % 2) * _HIST_WORDS\n            res = (p % 2) * 4  # meta words of this pass's result, alternating so no pass ends with a barrier\n            hist_pass = hist_base + buf\n            if p + 1 < _RADIX_PASSES:\n                for z in range_constexpr((1 << _PASS_BITS[p + 1]) // _TOPK_THREADS):\n                    hist[tid + z * _TOPK_THREADS + (1 - p % 2) * _HIST_WORDS] = zero\n            for c in range_constexpr(_CACHED_CHUNKS):\n                i = cached_i[c]\n                u = cached[c]\n                if (i < length) & ((u & mask) == prefix):\n                    bucket = (u >> fx.Int32(shift)) & digit\n                    fx.atomic_add(hist_pass + bucket, one, syncscope=\"workgroup\")\n            for c in range(fx.Int32(_CACHED_CHUNKS), chunks_hi, one):\n                i = fx.Int32(c) * _TOPK_THREADS + tid\n                if i < length:\n                    u = key_of(i)\n                    if (u & mask) == prefix:\n                        bucket = (u >> fx.Int32(shift)) & digit\n                        fx.atomic_add(hist_pass + bucket, one, syncscope=\"workgroup\")\n            if p == 0:\n                # the cached keys' pages, loaded after pass 0's score waits so they do not queue ahead of them;\n                # the remaining passes hide their latency before the write pass reads them\n                for c in range_constexpr(_CACHED_CHUNKS):\n                    if c < _CACHED_CHUNKS // _VEC * _VEC and c % _VEC:\n                        cached_pid.append(cached_pid[-1])\n                    else:\n                        page = cached_i[c] >> fx.Int32(6)\n                        cached_pid.append(fx.Int32(rocdl.raw_ptr_buffer_load(T.i32, pt_rs, page * 4, zero)))\n            gpu.barrier()\n            hb = tid * per_thread + buf\n            bins = [hist[hb + j] for j in range_constexpr(per_thread)]\n            cnt = bins[0]\n            for j in range_constexpr(1, per_thread):\n                cnt = cnt + bins[j]\n            excl, total = block_scan.exclusive_with_aggregate(cnt, fx.ReductionOp.ADD, storage=scan)\n            if p + 2 < _RADIX_PASSES:\n                # the scan's barrier ordered every read of this buffer before these stores\n                for z in range_constexpr((1 << _PASS_BITS[p + 2]) // _TOPK_THREADS):\n                    hist[tid + z * _TOPK_THREADS + buf] = zero\n            above = total - excl - cnt  # keys in the bins above this thread's\n            for j in range_constexpr(per_thread - 1, -1, -1):\n                if (above < kk) & (kk <= above + bins[j]):\n                    meta[res] = tid * per_thread + j\n                    meta[res + 1] = kk - above\n                above = above + bins[j]\n            gpu.barrier()\n            bin_ = meta[res]\n            kk = meta[res + 1]\n            prefix = prefix | (bin_ << fx.Int32(shift))\n            field = (n_bins - 1) << shift\n            mask = mask | fx.Int32(field - (1 << 32) if field >= (1 << 31) else field)\n\n        thr = prefix ^ sign  # signed order\n        base_eq = kmin - kk\n        # cached keys above the threshold take their positions from a block scan, not one LDS atomic each; the\n        # uncached ones (rows past the cached chunks) follow them through meta[2]\n        above_c = []\n        n_above = zero\n        for c in range_constexpr(_CACHED_CHUNKS):\n            a = (cached_i[c] < length) & (((cached[c] & mask) ^ sign) > thr)\n            above_c.append(a)\n            n_above = n_above + a.select(one, zero)\n        at_above, cached_above = block_scan.exclusive_with_aggregate(\n            n_above, fx.ReductionOp.ADD, storage=scan\n        )\n        for c in range_constexpr(_CACHED_CHUNKS):\n            i = cached_i[c]\n            u = cached[c] & mask\n            slot = cached_pid[c] * _PAGE + (i & fx.Int32(_PAGE - 1))\n            if above_c[c]:\n                rocdl.raw_ptr_buffer_store(\n                    fx.as_ir_value(slot), out_rs, fx.as_ir_value(at_above * 4), fx.as_ir_value(zero)\n                )\n            at_above = at_above + above_c[c].select(one, zero)\n            if (i < length) & (u == prefix):\n                at = fx.Int32(fx.atomic_add(fx.get_iter(meta) + 3, one, syncscope=\"workgroup\"))\n                if at < kk:\n                    rocdl.raw_ptr_buffer_store(\n                        fx.as_ir_value(slot), out_rs, fx.as_ir_value((base_eq + at) * 4), fx.as_ir_value(zero)\n                    )\n        for c in range(fx.Int32(_CACHED_CHUNKS), chunks_hi, one):\n            i = fx.Int32(c) * _TOPK_THREADS + tid\n            if i < length:\n                u = key_of(i) & mask\n                pid = fx.Int32(rocdl.raw_ptr_buffer_load(T.i32, pt_rs, (i >> fx.Int32(6)) * 4, zero))\n                slot = pid * _PAGE + (i & fx.Int32(_PAGE - 1))\n                if (u ^ sign) > thr:\n                    at = (\n                        fx.Int32(fx.atomic_add(fx.get_iter(meta) + 2, one, syncscope=\"workgroup\"))\n                        + cached_above\n                    )\n                    rocdl.raw_ptr_buffer_store(\n                        fx.as_ir_value(slot), out_rs, fx.as_ir_value(at * 4), fx.as_ir_value(zero)\n                    )\n                if u == prefix:\n                    at = fx.Int32(fx.atomic_add(fx.get_iter(meta) + 3, one, syncscope=\"workgroup\"))\n                    if at < kk:\n                        rocdl.raw_ptr_buffer_store(\n                            fx.as_ir_value(slot),\n                            out_rs,\n                            fx.as_ir_value((base_eq + at) * 4),\n                            fx.as_ir_value(zero),\n                        )\n\n    @flyc.jit\n    def launch(LG: fx.Pointer, PT: fx.Pointer, SL: fx.Pointer, OUT: fx.Pointer, stream: fx.Stream):\n        topk_kern(LG, PT, SL, OUT).launch(grid=(n_rows, 1, 1), block=(_TOPK_THREADS, 1, 1), stream=stream)\n\n    return launch\n\n\n@functools.cache\ndef _launches(n_rows, rpr, n_columns, topk, device):\n    \"\"\"Both kernels of a Point, compiled at its first call on zero-length rows (nothing read but the queries).\"\"\"\n    n_req = n_rows // rpr\n    split = max(1, -(-min(_CONTEXT_PAGES, n_columns - _GUARD) // _WAVES))\n    groups = _ROW_GROUPS if rpr % _ROW_GROUPS == 0 else 1\n    logits = _build_logits(n_rows, rpr, n_columns, split, groups)\n    select = _build_topk(n_rows, n_columns, topk)\n    scratch = torch.zeros(\n        max(n_rows * _Q_ROW_BYTES, n_rows * topk * 4, n_rows * n_columns * 4, 4096),\n        dtype=torch.uint8,\n        device=device,\n    )\n    ptr = from_c_void_p(fx.Int8, scratch.data_ptr(), assumed_align=16)\n    stream = fx.Stream(torch.cuda.current_stream(device))\n    logits_c = flyc.compile[{\"fast_fp_math\": True}](logits, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, stream)\n    select_c = flyc.compile(select, ptr, ptr, ptr, ptr, stream)\n    return logits_c, select_c, scratch\n\n\ndef run(*, q_fp4, q_scale, weights, k_payload, k_scale, page_table, seq_lens, out, rows_per_request, page8):\n    \"\"\"Write each row's selected slots into out, then -1.\"\"\"\n    if not page8:\n        raise ValueError(\"kernel reads the page8 pool layout\")\n    n_rows, n_columns = page_table.shape\n    topk = out.shape[1]\n    if q_fp4.shape[1] != _HEADS or n_rows % rows_per_request:\n        raise ValueError(\"kernel needs 32 heads and whole requests\")\n    if n_rows == 0:\n        return\n    logits_c, select_c, _keep = _launches(n_rows, rows_per_request, n_columns, topk, out.device)\n    scores = torch.empty(_score_words(n_rows, n_columns), dtype=torch.float32, device=out.device)\n    stream = torch.cuda.current_stream(out.device).cuda_stream\n    logits_c(\n        q_fp4.data_ptr(),\n        q_scale.data_ptr(),\n        weights.data_ptr(),\n        k_payload.data_ptr(),\n        k_scale.data_ptr(),\n        page_table.data_ptr(),\n        seq_lens.data_ptr(),\n        scores.data_ptr(),\n        stream,\n    )\n    select_c(scores.data_ptr(), page_table.data_ptr(), seq_lens.data_ptr(), out.data_ptr(), stream)\n"
+      }
+    ]
+  }
+}
