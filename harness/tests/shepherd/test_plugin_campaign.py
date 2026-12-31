@@ -24,7 +24,7 @@ SCHEMA = "moe_gate/impls/flydsl/moe_gate_n8/0a.json"
 EMPTY_SCHEMA = '{"contract_id": "moe_gate@1.0", "kernel": {"sources": []}, "workloads": [{"axes": {"m": 8}}]}'
 
 
-@pytest.mark.parametrize("changes", [{"hotspot": {}}, {"language": "hip"}, {"id": "e2e"}])
+@pytest.mark.parametrize("changes", [{"hotspot": {}}, {"language": "hip"}, {"id": "e2e"}, {"change": 1}])
 def test_an_invalid_target_is_refused(changes):
     with pytest.raises(ValueError):
         PluginTarget.from_dict({**FIELDS, **changes})
@@ -158,6 +158,20 @@ def test_an_interface_that_the_workload_does_not_call_is_not_kept(job, monkeypat
     # The next try has to know where the calls went.
     assert "out_of_contract" in Path("results/calls.json").read_text()
     assert "no call reached" in result["reason"] and not Path("results/commit.patch").exists()
+
+
+@pytest.mark.parametrize("contract, is_kept", [("moe_gate@1.0", True), ("other@1.0", False)])
+def test_a_change_of_an_interface_is_kept_when_the_workload_is_still_served_by_it(
+    job, monkeypatch, contract, is_kept
+):
+    calls = {"served": [{"contract": contract}], "fallbacks": []}
+    monkeypatch.setattr(WorkloadCli, "list_calls", lambda self, version: calls)
+    code, result, commands = run(monkeypatch, [], change="vote less often")
+    # It has its schemas and kernels already.
+    assert code == 0 and commands == ["hook tests"]
+    assert result["outcome"] == ("success" if is_kept else "unmet")
+    assert Path("results/commit.patch").exists() == is_kept
+    assert is_kept or ("moe_gate" in result["reason"] and Path("results/calls.json").is_file())
 
 
 def test_a_failed_hook_test_ends_before_the_workload(job, monkeypatch):

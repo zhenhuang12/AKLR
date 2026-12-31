@@ -10,7 +10,7 @@ on:
         description: Issue or PR for progress (empty for run summary only)
         type: string
       targets:
-        description: 'JSON array with one target as the playbook defines it, e.g. [{"id":"plugin-moe","workload":"...","concurrency":48,"hotspot":{...}}]'
+        description: 'JSON array with one target as the playbook defines it, e.g. [{"id":"plugin-moe","workload":"...","concurrency":48,"hotspot":{...}}]. "change" changes the interface it has'
         type: string
         required: true
       reason:

@@ -13,7 +13,7 @@ from pathlib import Path
 from common.reporter import ProgressReporter, replace_file
 from common.result import RESULTS_DIRECTORY
 from scenarios.inference.version import PLUGINS, VERSION, StepError, Version, run_in_version
-from scenarios.inference.workload_cli import WorkloadCli
+from scenarios.inference.workload_cli import WorkloadCli, ops_of_interface
 
 AGENT_PATCH = Path("plugin/plugin.patch")
 AGENT_REPORT = Path("plugin/report.md")
@@ -35,12 +35,11 @@ class PluginCheck:
         self.progress = ProgressReporter()
 
     def run(self):
+        """Returns the schemas that the interface needs kernels for. A changed interface keeps those it has."""
         if AGENT_REPORT.is_file():
             replace_file(RESULTS_DIRECTORY / "agent_report.md", AGENT_REPORT.read_text())
         if not AGENT_PATCH.is_file() or not AGENT_PATCH.read_bytes():
-            raise StepError(
-                "the agent wrote no interface; agent_report.md or the summary of the run says why"
-            )
+            raise StepError("the agent changed nothing; agent_report.md or the summary of the run says why")
         subprocess.run(["git", "apply", "--index", AGENT_PATCH.resolve()], cwd=VERSION, check=True)
         changed = run_git("diff", "--cached", "--no-renames", "--name-only").splitlines()
         if refused := [path for path in changed if not path.startswith(PLUGINS)]:
@@ -51,6 +50,9 @@ class PluginCheck:
         run_in_version("hook tests", "pytest", "-q", f"tests/plugins/{framework}/test_hook.py", *own_tests)
         self._stage("running the workload")
         workload = WorkloadCli(self.target, self.directory)
+        if self.target.change:
+            check_still_served(workload.list_calls(self._commit()), ops_of_interface(changed))
+            return {}
         added = workload.export_schemas(self._commit(), self.target.language, changed)
         if not added:
             replace_file(RESULTS_DIRECTORY / CALLS, json.dumps(workload.calls, indent=2))
@@ -70,6 +72,16 @@ class PluginCheck:
         identity = ["-c", "user.name=AKLR shepherd", "-c", "user.email=shepherd@users.noreply.github.com"]
         tree = run_git("write-tree")
         return Version(run_git(*identity, "commit-tree", tree, "-p", "HEAD", "-m", "interface"))
+
+
+def check_still_served(calls, ops):
+    """Raise StepError when a changed interface serves no call of the workload any more."""
+    served = {call["contract"].split("@")[0] for call in calls["served"]}
+    names = {op.name for op in ops}
+    if not names or names - served:
+        replace_file(RESULTS_DIRECTORY / CALLS, json.dumps(calls, indent=2))
+        unserved = ", ".join(sorted(names - served)) or "any op"
+        raise StepError(f"no call is served by {unserved} after the change; {CALLS} has those that AKLR saw")
 
 
 def check_baseline(schema, report):

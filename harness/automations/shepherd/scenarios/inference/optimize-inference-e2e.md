@@ -258,7 +258,8 @@ answer. Go on with the rest.
 ## The plugin Worker
 
 `plugin_campaign` takes one target: `id` (`plugin-<hotspot id>`), `workload`, `concurrency`, `hotspot` (the hotspot's object
-from `hotspots.json`, with your corrections), `findings` (what earlier tries showed, a text) and `language` (`flydsl` by default, or `triton`). It commits the interface with its
+from `hotspots.json`, with your corrections), `findings` (what earlier tries showed, a text), `language` (`flydsl` by default, or `triton`)
+and, for an interface that is there already, `change`. It commits the interface with its
 schemas only when the workload calls it and AKLR's validation can run its baseline. When it did not, never start kernel work
 on it. A baseline that cannot run is named in `reason` of the results: pass it on in `findings`. `results/agent_report.md` has what the agent
 says about its interface. When it found no place for one, judge its reason before you try again: some calls only aiter can route. Read `results/calls.json` of the run,
@@ -266,6 +267,14 @@ the calls that AKLR's routes and ops saw and how each ended, and try once more w
 never called, so the interface has to attach to another function of the hotspot's `stack`, and `out_of_contract` or another
 reason says what declined it. Where the hotspot has no `stack`, an earlier diagnosis wrote it: say in `findings` that the
 functions on the way are not known from the trace.
+
+**An interface that costs time itself** is changed with `change`, a text that says exactly what to change and why: host code of a route
+around its kernel, for example, such as a check or a copy on every call. Show first with the trace or an experiment that this code
+costs time. Without `change` the Worker leaves an existing interface as it is. The Worker commits the change when the workload is
+still served by the op. It names no schemas, so no kernel work follows. The next round measures it in the row `new interfaces` and
+decides on it: until then the hotspot is in `deferred_hotspots.json`, unless a kernel run works on it. A change that takes away a
+protection, such as a check for wrong results, is the user's decision: ask with the evidence and what can go wrong, and
+dispatch it only after a yes.
 
 Plugin steps that would change the same op run one after another, because the second to commit would conflict. They are those
 of hotspots whose calls go through the same function or class of the engine, as `call_site` shows, or that would extend the

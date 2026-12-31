@@ -1,4 +1,4 @@
-"""A plugin campaign: an AKLR interface for a hotspot, written by an agent and confirmed on a GPU."""
+"""A plugin campaign: an AKLR interface for a hotspot, written or changed by an agent and confirmed on a GPU."""
 
 import sys
 import tempfile
@@ -33,8 +33,11 @@ class PluginScenario(Scenario[PluginTarget]):
             return Result(target=target, outcome=Outcome.UNMET, reason=describe_error(error))
         # Only these: the installation leaves files of its own in the checkout.
         save_patch(VERSION, schemas)
-        details = {"schemas": schemas, "summary": f"interface for {target.hotspot['call_site']}"}
-        return Result(target=target, outcome=Outcome.SUCCESS, reason="the workload calls it", details=details)
+        kind, reason = "interface", "the workload calls it"
+        if target.change:
+            kind, reason = "changed interface", "the workload is still served by it"
+        details = {"schemas": schemas, "summary": f"{kind} for {target.hotspot['call_site']}"}
+        return Result(target=target, outcome=Outcome.SUCCESS, reason=reason, details=details)
 
     def report_columns(self, target, result):
         details = result.details if result else {}

@@ -52,6 +52,7 @@ This is the most important constraint of the scenario.
 
 - Order by the upper bound of the end-to-end gain, not by a kernel's absolute time or how hard it is to write.
 - A hotspot with an interface goes to `kernel-campaign` directly. For one without, first add the interface with `add-aklr-plugin`, after the example of existing plugins. Once the real load is confirmed to call it, dispatch the kernel at once without waiting for an end-to-end test.
+- An interface whose own host code costs time is changed by `plugin-campaign` with `change`. The next end-to-end round decides on it. Taking away a protection needs the user's yes.
 - Every hotspot not yet handled is either dispatched or has a written reason for being postponed. None may be forgotten.
 - Kernel optimization reuses `kernel-campaign` and KernelForge, which decide on methods and when to end. The inference scenario only states the problem accurately and does not interfere.
 - Work may continue from an existing kernel and is not limited to schemas without one.

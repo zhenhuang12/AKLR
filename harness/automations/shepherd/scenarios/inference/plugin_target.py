@@ -1,4 +1,4 @@
-"""A hotspot of a workload that is to get an AKLR interface."""
+"""A hotspot of a workload that is to get an AKLR interface, or a change of the one it has."""
 
 from dataclasses import dataclass
 
@@ -13,6 +13,8 @@ class PluginTarget(WorkloadTarget):
     hotspot: dict
     # What earlier tries at the hotspot showed, for the agent.
     findings: str = ""
+    # What to change in the interface that serves the hotspot. Empty for a new interface.
+    change: str = ""
     # Of the kernel that is to be written for the interface.
     language: str = "flydsl"
 
@@ -23,4 +25,5 @@ class PluginTarget(WorkloadTarget):
             isinstance(self.hotspot, dict) and self.hotspot.get("id") and self.hotspot.get("call_site")
         )
         self.check(is_hotspot, "hotspot", "one of the diagnosis, with its id and call_site")
+        self.check(isinstance(self.change, str), "change", "a text")
         self.check(self.language in LANGUAGES, "language", f"one of {LANGUAGES}")
